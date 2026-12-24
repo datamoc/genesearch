@@ -1,5 +1,6 @@
 mod fan;
 mod place;
+mod records;
 mod tools;
 
 use std::{
@@ -19,6 +20,7 @@ use crate::{
     view_model::{BranchDirection, BranchLink, BranchNode, ProofLevel, branch, subtree_layout},
 };
 
+pub(super) use records::RecordsState;
 pub(super) use tools::MapData;
 
 use super::{GenealogyApp, private_proof_color, proof_color, theme};
@@ -32,6 +34,7 @@ pub enum ViewMode {
     FanAncestors,
     FanDescendants,
     Timeline,
+    Records,
     Statistics,
     Proofs,
     Kinship,
@@ -39,7 +42,7 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Family,
         Self::Ancestors,
         Self::Descendants,
@@ -47,6 +50,7 @@ impl ViewMode {
         Self::FanAncestors,
         Self::FanDescendants,
         Self::Timeline,
+        Self::Records,
         Self::Statistics,
         Self::Proofs,
         Self::Kinship,
@@ -81,6 +85,7 @@ impl ViewMode {
             Self::FanAncestors => "eventail",
             Self::FanDescendants => "eventail-descendants",
             Self::Timeline => "frise",
+            Self::Records => "actes",
             Self::Statistics => "statistiques",
             Self::Proofs => "preuves",
             Self::Kinship => "parente",
@@ -101,6 +106,7 @@ impl ViewMode {
             Self::FanAncestors => "Anneau ancêtres",
             Self::FanDescendants => "Anneau descendants",
             Self::Timeline => "Frise",
+            Self::Records => "Actes",
             Self::Statistics => "Statistiques",
             Self::Proofs => "Preuves",
             Self::Kinship => "Parenté / graphe",
@@ -267,12 +273,14 @@ impl GenealogyApp {
             ViewMode::FanAncestors => self.ancestor_fan_view(root, cx),
             ViewMode::FanDescendants => self.descendant_fan_view(root, cx),
             ViewMode::Timeline => self.timeline_view(root, cx),
+            ViewMode::Records => self.records_view(cx),
             ViewMode::Statistics => self.statistics_view(cx),
             ViewMode::Proofs => self.proofs_view(root, cx),
             ViewMode::Kinship => self.kinship_view(root, cx),
             ViewMode::Map => self.map_view(cx),
         };
-        let content = if view.is_zoomable() {
+        let zoomable = self.view_is_zoomable();
+        let content = if zoomable {
             self.graph_scroll_interactions(content, view, cx)
         } else {
             content
@@ -285,11 +293,9 @@ impl GenealogyApp {
             .track_scroll(&scroll_handle)
             // In a row, a drawing keeps its own width instead of the view's, so
             // that the scroll range covers all of it.
-            .when(view.is_zoomable(), |container| {
-                container.flex().items_start()
-            })
+            .when(zoomable, |container| container.flex().items_start())
             .child(content);
-        let container = if view.is_zoomable() {
+        let container = if zoomable {
             self.graph_interactions(container, view, cx)
         } else {
             container
@@ -308,10 +314,13 @@ impl GenealogyApp {
             .h_full()
             .flex()
             .flex_col()
-            .when(view.is_zoomable(), |column| {
+            .when(zoomable || view == ViewMode::Records, |column| {
                 column.child(self.view_toolbar(cx))
             })
             .child(scroll_area)
+            .when(view == ViewMode::Records, |column| {
+                column.children(self.records_ruler(cx))
+            })
     }
 
     /// Controls of the drawing, fixed above it: they never scroll out of sight.
@@ -332,7 +341,12 @@ impl GenealogyApp {
             .when(self.view == ViewMode::Map, |bar| {
                 bar.child(self.period_controls(cx))
             })
-            .child(self.zoom_controls(self.view, cx))
+            .when(self.view == ViewMode::Records, |bar| {
+                bar.children(self.records_controls(cx))
+            })
+            .when(self.view_is_zoomable(), |bar| {
+                bar.child(self.zoom_controls(self.view, cx))
+            })
             .when(generations, |bar| bar.child(self.generation_controls(cx)))
             .when(self.view == ViewMode::FanAncestors, |bar| {
                 bar.child(

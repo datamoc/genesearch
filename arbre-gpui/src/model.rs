@@ -32,6 +32,7 @@ pub struct Event {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evidence {
+    pub source_id: Option<i64>,
     pub claim: String,
     pub certainty: String,
     pub source_label: String,
@@ -40,6 +41,11 @@ pub struct Evidence {
 }
 
 impl Evidence {
+    /// Read on a record: level A.
+    pub fn is_record(&self) -> bool {
+        self.certainty.trim().eq_ignore_ascii_case("A")
+    }
+
     /// Whether this proof is explicitly marked as refuted and must therefore
     /// be excluded from the current proof level. The row remains available in
     /// the local details as historical evidence.
@@ -48,6 +54,16 @@ impl Evidence {
             .as_deref()
             .is_some_and(|notes| normalize(notes).trim_start().starts_with("[refute"))
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub id: i64,
+    pub label: String,
+    pub reference: Option<String>,
+    pub url: Option<String>,
+    /// Images kept next to the database, separated by semicolons.
+    pub local_file: Option<String>,
 }
 
 type EvidenceMap = HashMap<i64, Vec<Evidence>>;
@@ -64,6 +80,7 @@ pub struct Relative {
 /// accidentally modify the user's tree while navigating.
 pub struct Tree {
     people: BTreeMap<PersonId, Person>,
+    sources: Vec<Source>,
     events: HashMap<PersonId, Vec<Event>>,
     event_evidence: EvidenceMap,
     relation_evidence: EvidenceMap,
@@ -83,7 +100,7 @@ impl Tree {
             .with_context(|| format!("Impossible de lire la base {}", path.display()))
     }
 
-    fn from_connection(connection: &Connection) -> Result<Self> {
+    pub(crate) fn from_connection(connection: &Connection) -> Result<Self> {
         let mut people = BTreeMap::new();
         {
             let mut statement = connection.prepare(
@@ -134,6 +151,7 @@ impl Tree {
         }
 
         let (event_evidence, relation_evidence) = load_evidence(connection)?;
+        let sources = load_sources(connection)?;
         let mut parents: HashMap<PersonId, Vec<Relative>> = HashMap::new();
         let mut children: HashMap<PersonId, Vec<Relative>> = HashMap::new();
         let mut spouses: HashMap<PersonId, Vec<Relative>> = HashMap::new();
@@ -197,6 +215,7 @@ impl Tree {
         let mut tree = Self {
             private: HashSet::new(),
             people,
+            sources,
             events,
             event_evidence,
             relation_evidence,
@@ -222,6 +241,10 @@ impl Tree {
     /// Iterates over all people in ascending identifier order.
     pub fn people(&self) -> impl Iterator<Item = &Person> {
         self.people.values()
+    }
+
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
     }
 
     pub fn first_person_id(&self) -> Option<PersonId> {
@@ -361,12 +384,27 @@ fn connect_read_only(path: &Path) -> Result<Connection> {
     )?)
 }
 
+fn load_sources(connection: &Connection) -> Result<Vec<Source>> {
+    let mut statement =
+        connection.prepare("SELECT id, label, reference, url, local_file FROM sources")?;
+    let rows = statement.query_map([], |row| {
+        Ok(Source {
+            id: row.get(0)?,
+            label: row.get(1)?,
+            reference: row.get(2)?,
+            url: row.get(3)?,
+            local_file: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn load_evidence(connection: &Connection) -> Result<(EvidenceMap, EvidenceMap)> {
     let mut event_evidence: EvidenceMap = HashMap::new();
     let mut relation_evidence: EvidenceMap = HashMap::new();
     let mut statement = connection.prepare(
         "SELECT e.event_id, e.relation_id, e.claim, e.certainty, e.notes,
-                s.label, s.reference
+                s.label, s.reference, e.source_id
          FROM evidence e
          LEFT JOIN sources s ON s.id = e.source_id
          ORDER BY e.id",
@@ -376,6 +414,7 @@ fn load_evidence(connection: &Connection) -> Result<(EvidenceMap, EvidenceMap)> 
             row.get::<_, Option<i64>>(0)?,
             row.get::<_, Option<i64>>(1)?,
             Evidence {
+                source_id: row.get(7)?,
                 claim: row.get(2)?,
                 certainty: row.get(3)?,
                 notes: row.get(4)?,
@@ -468,12 +507,12 @@ pub fn normalize(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
 
-    fn fixture() -> Connection {
+    pub(crate) fn fixture() -> Connection {
         let connection = Connection::open_in_memory().unwrap();
         connection
             .execute_batch(
@@ -504,7 +543,9 @@ mod tests {
                 CREATE TABLE sources (
                     id INTEGER PRIMARY KEY,
                     label TEXT NOT NULL,
-                    reference TEXT
+                    reference TEXT,
+                    url TEXT,
+                    local_file TEXT
                 );
                 CREATE TABLE evidence (
                     id INTEGER PRIMARY KEY,
@@ -532,7 +573,7 @@ mod tests {
                     (21, 3, 1, 'parent'),
                     (22, 1, 4, 'époux'),
                     (23, 1, 5, 'parent');
-                INSERT INTO sources VALUES
+                INSERT INTO sources (id, label, reference) VALUES
                     (30, 'Acte de naissance', 'cote 42'),
                     (31, 'Arbre familial', NULL);
                 INSERT INTO evidence (id, claim, event_id, relation_id, source_id, certainty) VALUES

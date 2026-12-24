@@ -1,9 +1,13 @@
 mod geo;
 mod model;
+mod records;
 mod ui;
 mod view_model;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
 use gpui::{
@@ -79,13 +83,21 @@ fn default_database_path() -> PathBuf {
         .join("arbre.db")
 }
 
+/// Folder of the database, which also holds the images of the records.
+pub(crate) fn database_folder(database: &Path) -> &Path {
+    match database.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    }
+}
+
 fn usage() -> &'static str {
     "Usage : arbre-gpui [OPTIONS] [CHEMIN_DB]\n\
      \n\
      Options :\n\
        --racine ID   Personne affichée au démarrage (premier identifiant par défaut)\n\
        --vue NOM     Vue ouverte au démarrage : famille, ascendance, descendance, sablier,\n\
-                     eventail, eventail-descendants, frise, carte, parente, preuves,\n\
+                     eventail, eventail-descendants, frise, actes, carte, parente, preuves,\n\
                      statistiques\n\
        --check       Lire la base et afficher ses statistiques sans ouvrir de fenêtre\n\
        -h, --help    Afficher cette aide\n\
@@ -156,6 +168,21 @@ fn main() -> Result<()> {
             contradictions,
             alerts.len() - contradictions
         );
+        let records = records::Records::build(&tree, database_folder(&config.database));
+        println!(
+            "Actes lus (A) : {} dont {} avec image · {} masqué(s), personne privée",
+            records.list.len(),
+            records.with_image(),
+            records.private
+        );
+        for kind in records::RecordKind::ALL {
+            let count = records
+                .list
+                .iter()
+                .filter(|record| record.kind == kind)
+                .count();
+            println!("  {} : {count}", kind.label());
+        }
         match geo::GeoData::load_default() {
             Ok(geo) => {
                 let mut exact = 0;

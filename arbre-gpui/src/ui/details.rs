@@ -79,6 +79,30 @@ impl GenealogyApp {
                     "Preuve réfutée : exclue du niveau courant, conservée dans l’historique.",
                 ))
             })
+            .when_some(
+                evidence
+                    .source_id
+                    .filter(|source| self.records.get(*source).is_some()),
+                |this, source| {
+                    this.child(
+                        div()
+                            .id(theme::element_id(format!(
+                                "open-record-{source}-{}",
+                                evidence.claim
+                            )))
+                            .text_xs()
+                            .text_color(rgb(theme::ACCENT))
+                            .cursor_pointer()
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // The card around it would select the person.
+                                cx.stop_propagation();
+                                this.open_record(source, cx);
+                            }))
+                            .child("Voir l’acte"),
+                    )
+                },
+            )
             .children(
                 evidence
                     .notes
@@ -87,7 +111,7 @@ impl GenealogyApp {
             )
     }
 
-    fn note_view(&self, notes: &str, cx: &mut Context<Self>) -> Div {
+    pub(super) fn note_view(&self, notes: &str, cx: &mut Context<Self>) -> Div {
         let long = notes.chars().count() > NOTE_PREVIEW;
         let open = self.open_notes.contains(notes);
         let text = if long && !open {

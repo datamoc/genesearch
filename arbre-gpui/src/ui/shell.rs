@@ -62,6 +62,7 @@ const NAVIGATION: [(&str, &[ViewMode]); 3] = [
         "EXPLORER",
         &[
             ViewMode::Timeline,
+            ViewMode::Records,
             ViewMode::Map,
             ViewMode::Kinship,
             ViewMode::Proofs,
@@ -288,6 +289,7 @@ impl GenealogyApp {
         self.tree_scroll_request = self
             .view_needs_centering(mode)
             .then_some((mode, self.current_id));
+        self.close_record(cx);
         self.view = mode;
         self.search_visible = false;
         cx.notify();
@@ -299,7 +301,7 @@ impl GenealogyApp {
     }
 
     fn zoom_shortcut(&mut self, factor: f32, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view.is_zoomable() {
+        if self.view_is_zoomable() {
             self.change_zoom(self.view, factor, window, cx);
         }
     }
@@ -312,6 +314,10 @@ impl GenealogyApp {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Escape closes what is on top: the search first, then the record.
+        if !self.search_visible && self.query.is_empty() {
+            self.close_record(cx);
+        }
         self.clear_search(window, cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -320,14 +326,12 @@ impl GenealogyApp {
 
 impl gpui::Render for GenealogyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The chosen place of the map takes the side panel, even when closed.
+        self.release_record_images(window, cx);
+        // A chosen place or record takes the side panel, even when closed.
         let place_shown = self.view == ViewMode::Map && self.selected_place.is_some();
-        let side_panels = SIDEBAR_WIDTH
-            + if self.details_open || place_shown {
-                DETAILS_WIDTH
-            } else {
-                0.
-            };
+        let record_shown = self.view == ViewMode::Records && self.records_state.open.is_some();
+        let panel_shown = self.details_open || place_shown || record_shown;
+        let side_panels = SIDEBAR_WIDTH + if panel_shown { DETAILS_WIDTH } else { 0. };
         self.content_width = f32::from(window.viewport_size().width) - side_panels;
         let root = div()
             .size_full()
@@ -371,10 +375,11 @@ impl gpui::Render for GenealogyApp {
                         .flex()
                         .overflow_hidden()
                         .child(self.render_active_view(person.id, cx))
-                        .when(self.details_open || place_shown, |body| {
+                        .when(panel_shown, |body| {
                             let panel = place_shown
                                 .then(|| self.place_panel(cx))
                                 .flatten()
+                                .or_else(|| record_shown.then(|| self.record_panel(cx)).flatten())
                                 .unwrap_or_else(|| self.details_view(&person, cx));
                             body.child(
                                 div()

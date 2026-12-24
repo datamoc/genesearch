@@ -10,8 +10,8 @@ use std::{
 };
 
 use gpui::{
-    Context, Div, ElementId, Entity, FocusHandle, MouseButton, ScrollDelta, ScrollHandle,
-    SharedString, Stateful, Subscription, Window, div, point, prelude::*, px, rgb,
+    Context, Div, ElementId, Entity, FocusHandle, MouseButton, RetainAllImageCache, ScrollDelta,
+    ScrollHandle, SharedString, Stateful, Subscription, Window, div, point, prelude::*, px, rgb,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -64,6 +64,10 @@ pub struct GenealogyApp {
     proof_index: crate::view_model::ProofIndex,
     coherence_alerts: Vec<crate::view_model::CoherenceAlert>,
     geo: crate::geo::GeoData,
+    records: crate::records::Records,
+    records_state: views::RecordsState,
+    wall_images: Entity<RetainAllImageCache>,
+    open_images: Entity<RetainAllImageCache>,
     /// Keyboard shortcuts are received while the focus is inside the window.
     focus: FocusHandle,
     details_open: bool,
@@ -106,6 +110,10 @@ impl GenealogyApp {
                 _ => {}
             },
         );
+        let records = crate::records::Records::build(
+            &tree,
+            crate::database_folder(std::path::Path::new(&database_label)),
+        );
         let proof_index = crate::view_model::ProofIndex::build(&tree);
         let coherence_alerts = crate::view_model::coherence_alerts(&tree);
         let focus = cx.focus_handle();
@@ -141,6 +149,10 @@ impl GenealogyApp {
             kinship_target_pinned: false,
             selected_place: None,
             map_period: None,
+            records,
+            records_state: Default::default(),
+            wall_images: RetainAllImageCache::new(cx),
+            open_images: RetainAllImageCache::new(cx),
             proof_index,
             coherence_alerts,
             geo: crate::geo::GeoData::load_default()
@@ -275,7 +287,9 @@ impl GenealogyApp {
         element
             .capture_any_mouse_down(cx.listener(
                 move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    let shift_left = event.button == MouseButton::Left && event.modifiers.shift;
+                    // An open record has nothing to click: a plain drag moves it.
+                    let shift_left = event.button == MouseButton::Left
+                        && (event.modifiers.shift || mode == views::ViewMode::Records);
                     if event.button != MouseButton::Middle && !shift_left {
                         return;
                     }
@@ -345,6 +359,7 @@ impl GenealogyApp {
             return;
         }
         self.search_visible = false;
+        self.close_record(cx);
         if id != self.current_id {
             self.history.truncate(self.history_index + 1);
             self.history.push(id);
@@ -372,6 +387,7 @@ impl GenealogyApp {
         if self.history_index > 0 {
             self.history_index -= 1;
             self.current_id = self.history[self.history_index];
+            self.close_record(cx);
             self.tree_scroll_request = self.view.is_tree().then_some((self.view, self.current_id));
             self.clear_search(window, cx);
             cx.notify();
@@ -382,6 +398,7 @@ impl GenealogyApp {
         if self.history_index + 1 < self.history.len() {
             self.history_index += 1;
             self.current_id = self.history[self.history_index];
+            self.close_record(cx);
             self.tree_scroll_request = self.view.is_tree().then_some((self.view, self.current_id));
             self.clear_search(window, cx);
             cx.notify();

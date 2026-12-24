@@ -4,7 +4,7 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 
 ## L’interface
 
-- **Navigation latérale** : les onze vues, groupées en Arbre, Éventails et Explorer.
+- **Navigation latérale** : les douze vues, groupées en Arbre, Éventails et Explorer.
 - **Barre supérieure** : précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
 - **Panneau de détails** : identité, événements et liens de famille de la personne, chacun avec ses preuves.
 - Thème sombre prune, titres à empattements ; le jaune est réservé à la personne choisie et à ce qui demande attention.
@@ -20,7 +20,7 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 
 Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre. Sur la **carte**, un clic sur un point ou sur un lieu de la liste ouvre à droite la commune et les personnes publiques qui y sont liées. Les boutons au-dessus de la carte la filtrent par période (avant 1700, XVIIIᵉ, XIXᵉ, depuis 1900) ; les événements sans date ne figurent que sous « Toutes dates ». Les commandes de zoom et de générations restent fixées au-dessus de chaque dessin.
 
-## Les onze représentations
+## Les douze représentations
 
 | Vue | Contenu |
 | --- | --- |
@@ -31,6 +31,7 @@ Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre
 | **Anneau ancêtres** | Éventail des ancêtres, un anneau par génération, une couleur par branche de grands-parents ; mode Preuves ou Branches et compteur des liens lus sur un acte. |
 | **Anneau descendants** | Même représentation pour la descendance. |
 | **Frise** | Événements de la famille immédiate, dates sources conservées et tri approximatif par année extraite. |
+| **Actes** | Mur des actes lus (niveau A), du plus ancien au plus récent, avec leur image ; filtres par type et par personne, règle des décennies, page de l’acte zoomable. |
 | **Statistiques** | Totaux de la base et barres pour les noms, lieux, professions et types d’événements. |
 | **Preuves** | Couverture A/B/C/sans preuve des personnes, événements et relations, avec alertes de cohérence sourcées. |
 | **Parenté / graphe** | Chemin de relations le plus court, libellé de parenté et frères/sœurs déduits. |
@@ -52,6 +53,16 @@ Dans **Parenté / graphe**, l’extrémité suit la personne actuelle tant qu’
 - La frise affiche au maximum 250 événements publics. La liste de la carte affiche les 60 lieux publics les plus fréquents et les routes sont limitées à 500.
 - Les statistiques normalisent la casse, les accents et les espaces pour regrouper les valeurs publiques, sans modifier les libellés sources affichés dans les détails.
 - L’onglet Preuves affiche au maximum 50 alertes, avec le total réel. Les contrôles comparent des années issues de dates exactes et valides ; les dates partielles, approximatives, textuelles ou impossibles et les paires impliquant une personne privée sont ignorés.
+
+## Mur des actes
+
+L’onglet **Actes** montre une vignette par source qui porte au moins une preuve A non réfutée. Un clic ouvre l’acte : image à gauche (zoom, glisser pour déplacer), cote, personnes citées, transcription et faits prouvés à droite. **Échap** ou **Retour au mur** revient à la même position. Dans le panneau de détails, **Voir l’acte** ouvre directement l’acte d’une preuve.
+
+- Les images sont cherchées dans le dossier de la base, sans aucun accès réseau : d’abord `sources.local_file` (plusieurs fichiers séparés par « ; »), puis `cache_web/images/<registre>/NNN.jpg` d’après l’adresse `ark:` et la cote. Un acte sans image locale reste affiché, avec la mention « Image non conservée ».
+- L’image est celle de la page entière : le passage exact n’est pas repéré, car la base ne contient pas ses coordonnées.
+- L’année et le type viennent du libellé de la source, sinon de l’événement prouvé. Ils servent au classement et ne sont pas des preuves.
+- Un acte dont une preuve concerne une personne privée est masqué et compté à part.
+- Le mur affiche 24 actes par page, pour limiter la mémoire occupée par les images.
 
 ## Éventail des ancêtres
 
@@ -174,7 +185,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **48 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **54 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 
@@ -190,6 +201,7 @@ Leur nom peut rester visible pour la navigation locale. Aucune vue partagée n�
 
 - `src/model.rs` : chargement SQLite en lecture seule, relations, recherche et preuves ;
 - `src/view_model.rs` : branches, placement par sous-arbres, indice de preuves, alertes de cohérence, frise, statistiques, fratries, chemins et parenté ;
+- `src/records.rs` : actes lus, année, type et images locales ;
 - `src/geo.rs` : géodonnées locales et correspondances de lieux ;
 - `src/ui.rs` : état, vue Famille, zoom et déplacement ;
 - `src/ui/shell.rs` : mise en page, navigation, recherche et raccourcis ;
@@ -197,6 +209,7 @@ Leur nom peut rester visible pour la navigation locale. Aucune vue partagée n�
 - `src/ui/theme.rs` : couleurs, polices et composants communs ;
 - `src/ui/views.rs` : arbres et anneau des descendants ;
 - `src/ui/views/place.rs` : lieux de la carte et panneau d’un lieu ;
+- `src/ui/views/records.rs` : mur des actes et page d’un acte ;
 - `src/ui/views/fan.rs` : éventail des ancêtres ;
 - `src/ui/views/tools.rs` : frise, statistiques, preuves et alertes, parenté et carte Mercator ;
 - `src/main.rs` : arguments, contrôle `--check` et création de la fenêtre.

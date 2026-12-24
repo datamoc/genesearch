@@ -1189,7 +1189,9 @@ mod tests {
                 CREATE TABLE sources (
                     id INTEGER PRIMARY KEY,
                     label TEXT NOT NULL,
-                    reference TEXT
+                    reference TEXT,
+                    url TEXT,
+                    local_file TEXT
                 );
                 CREATE TABLE evidence (
                     id INTEGER PRIMARY KEY,
@@ -1402,7 +1404,7 @@ mod tests {
             "
             UPDATE events SET date = '1890-05-06' WHERE id = 10;
             UPDATE events SET date = '1890' WHERE id IN (17, 18);
-            INSERT INTO sources VALUES
+            INSERT INTO sources (id, label, reference) VALUES
                 (1, 'Acte de naissance', 'cote 1'),
                 (2, 'Arbre en ligne', 'référence 2');
             INSERT INTO evidence (id, claim, event_id, relation_id, source_id, certainty, notes) VALUES

@@ -36,7 +36,15 @@ jobs:
         working-directory: recherche-genealogique/scripts
         run: python -m unittest
 
-  tests-rust:
+  rust:
+    name: rust (${{ matrix.controle.nom }})
+    strategy:
+      matrix:
+        controle:
+          - nom: tests
+            commande: cargo test --locked
+          - nom: clippy
+            commande: cargo fmt -- --check && cargo clippy --locked --all-targets -- -D warnings
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -51,9 +59,7 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
           rustup default "$RUST_VERSION"
-      - run: cargo fmt -- --check
-      - run: cargo test --locked
-      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: ${{ matrix.controle.commande }}
 
   paquets:
     runs-on: windows-latest
@@ -84,7 +90,7 @@ jobs:
         working-directory: arbre-gpui/data
         run: |
           curl --fail --location --retry 3 -o FR.zip https://download.geonames.org/export/dump/FR.zip
-          unzip -o FR.zip FR.txt readme.txt
+          python -m zipfile -e FR.zip .
       - name: Construire les paquets
         run: python -X utf8 arbre-gpui/empaqueter.py
       - name: Essayer le paquet Windows avec un arbre fictif
@@ -92,7 +98,7 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           mkdir "$RUNNER_TEMP/essai" && cd "$RUNNER_TEMP/essai"
-          unzip -q "$GITHUB_WORKSPACE"/dist/*-windows-x64.zip
+          python -m zipfile -e "$GITHUB_WORKSPACE"/dist/*-windows-x64.zip .
           printf '%s\n' '0 HEAD' '1 CHAR UTF-8' '0 @I1@ INDI' '1 NAME Paul /EXEMPLE/' \
             '1 BIRT' '2 DATE 3 MAR 1820' '2 PLAC Rodez, Aveyron, France' '0 TRLR' > essai.ged
           python recherche-genealogique/scripts/genealogie.py init arbre.db
@@ -108,7 +114,7 @@ jobs:
 
   brouillon:
     if: github.ref_type == 'tag'
-    needs: [tests-python, tests-rust, paquets]
+    needs: [tests-python, rust, paquets]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -57,7 +57,7 @@ Les dates visiblement fausses (un mariage en 1399 pour une personne née en 1975
 - l'arbre ne contient que les liens connus : « aucun ancêtre commun » signifie « pas dans cet arbre », pas « pas de lien » ;
 - la consanguinité des ancêtres communs n'est pas prise en compte : la valeur est un plancher.
 
-**Anomalies.** Une anomalie est un signal, pas une erreur : la date a pu être mal lue, deux homonymes confondus, une source fausse. Cherche toujours l'acte avant de corriger.
+**Anomalies.** Une anomalie est un signal, pas une erreur : la date a pu être mal lue, deux homonymes confondus, une source fausse. Contrôle notamment les naissances après le décès des parents ou longtemps après celui du père, les parents très jeunes ou âgés, les intervalles de moins de neuf mois entre frères et sœurs, les remariages avant un décès et les doublons. Un père de 67 ans ou une mère de 17 ans peut être **étonnant sans être impossible** : pour chaque alerte, montre les deux sources qui se contredisent, conserve les variantes et ne corrige rien sans lecture de la pièce et accord de l'utilisateur.
 
 ## 5. Sans script (Chat, Docs)
 

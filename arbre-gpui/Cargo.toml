@@ -1,0 +1,15 @@
+[package]
+name = "arbre-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "Navigation locale et affichage d'un arbre généalogique SQLite avec GPUI"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0"
+gpui = "0.3.0"
+gpui-component = "1.1.0"
+gpui_platform = "0.3.0"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+serde_json = "1.0"
+unicode-normalization = "0.1"

@@ -40,9 +40,16 @@ python scripts/genealogie.py --lang de valider baum.db --racine "Vorname NAME" -
 python scripts/genealogie.py --lang de rapport baum.db bericht.pdf        # Belege und offene Fragen (Lebende ausgeblendet)
 python scripts/genealogie.py --lang de devolution baum.db "Erblasser"     # mögliche Erben nach Ordnung (französisches Recht, unverbindlich)
 python scripts/genealogie.py exporter baum.db baum_aus.ged
+python scripts/genealogie.py --lang de geneanet baum.db sicherung.gw baum_neu.gw   # Datei zum Hochladen bei Geneanet (sicherung.ged daneben)
+python scripts/genealogie.py --lang de comparer baum.db sicherung.gw --limite 50 --details  # GeneWeb-Verbindungen nur lesend prüfen
+python scripts/genealogie.py --lang de pistes baum.db --limite 20 --json hinweise.json  # Geneanet/Archiv-URLs für den Browser
+python scripts/genealogie.py --lang de preuves baum.db --json belegpruefung.json  # Belege, Verknüpfungen und Abdeckung nur lesend prüfen
+python scripts/consulter.py chercher NAME   # bereits gelesene Seiten, Register und Suchen
+python scripts/consigner.py baum.db batch.json --essai   # speichert belegte Fakten als Paket
+python scripts/controle_ascendance.py baum.db "First LAST"   # Widersprüche und abgebrochene Linien
 ```
 
-Die Sprache wählt `--lang fr|en|de`, sonst die Variable `GENEALOGIE_LANG`, sonst die Systemsprache (Standard: Französisch). Befehls- und Optionsnamen bleiben französische Bezeichner; englische Aliasnamen werden akzeptiert (`import`, `export`, `analyze`, `validate`, `report`, `inheritance`; `--root`, `--reader`, `--death-year`, `--all`, `--title`).
+Die Sprache wählt `--lang fr|en|de`, sonst die Variable `GENEALOGIE_LANG`, sonst die Systemsprache (Standard: Französisch). Befehls- und Optionsnamen bleiben französische Bezeichner; englische Aliasnamen werden akzeptiert (`import`, `export`, `compare`, `leads`, `proofs`, `analyze`, `validate`, `report`, `inheritance`; `--root`, `--reader`, `--death-year`, `--all`, `--title`).
 
 Die Prüfoberfläche lauscht nur auf Ihrem Rechner (lokale Adresse, durch ein Token geschützt); nichts wird online gesendet.
 

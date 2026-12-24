@@ -1,0 +1,202 @@
+# Arbre généalogique avec GPUI
+
+Application de bureau Rust qui affiche et parcourt localement une base généalogique SQLite existante avec [GPUI](https://gpui.rs/). Elle utilise GPUI 0.3, `gpui-component` pour la recherche et `rusqlite` pour la lecture de la base.
+
+## L’interface
+
+- **Navigation latérale** : les onze vues, groupées en Arbre, Éventails et Explorer.
+- **Barre supérieure** : précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
+- **Panneau de détails** : identité, événements et liens de famille de la personne, chacun avec ses preuves.
+- Thème sombre prune, titres à empattements ; le jaune est réservé à la personne choisie et à ce qui demande attention.
+
+| Raccourci | Action |
+| --- | --- |
+| Ctrl + F | Rechercher |
+| Échap | Fermer la recherche |
+| Alt + ← / → | Précédent / suivant |
+| Ctrl + = / − / 0 | Agrandir / réduire / ajuster |
+| Ctrl + D | Afficher ou masquer les détails |
+| Maj + molette | Défiler horizontalement |
+
+Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre. Sur la **carte**, un clic sur un point ou sur un lieu de la liste ouvre à droite la commune et les personnes publiques qui y sont liées. Les boutons au-dessus de la carte la filtrent par période (avant 1700, XVIIIᵉ, XIXᵉ, depuis 1900) ; les événements sans date ne figurent que sous « Toutes dates ». Les commandes de zoom et de générations restent fixées au-dessus de chaque dessin.
+
+## Les onze représentations
+
+| Vue | Contenu |
+| --- | --- |
+| **Famille** | Personne sélectionnée, parents, conjoint(s) et enfants ; couples reliés horizontalement lorsque la relation est enregistrée, avec descente vers les enfants et preuves liées. |
+| **Ascendance** | Arbre multi-générations vers les parents, groupé par sous-arbres avec connecteurs orthogonaux. |
+| **Descendance** | Arbre multi-générations vers les enfants, avec chaque parent centré au-dessus de ses branches. |
+| **Sablier** | Ascendance et descendance alignées sur la même racine, avec connecteurs orthogonaux. |
+| **Anneau ancêtres** | Éventail des ancêtres, un anneau par génération, une couleur par branche de grands-parents ; mode Preuves ou Branches et compteur des liens lus sur un acte. |
+| **Anneau descendants** | Même représentation pour la descendance. |
+| **Frise** | Événements de la famille immédiate, dates sources conservées et tri approximatif par année extraite. |
+| **Statistiques** | Totaux de la base et barres pour les noms, lieux, professions et types d’événements. |
+| **Preuves** | Couverture A/B/C/sans preuve des personnes, événements et relations, avec alertes de cohérence sourcées. |
+| **Parenté / graphe** | Chemin de relations le plus court, libellé de parenté et frères/sœurs déduits. |
+| **Carte** | Lieux et routes indicatives sur un fond Natural Earth, avec correspondance GeoNames hors ligne. |
+
+Les boutons **− / +** règlent de 2 à 8 générations pour les arbres et les anneaux. Un clic sur une personne la sélectionne dans toutes les vues ; les flèches **← / →** reprennent l’historique de navigation.
+
+Les vues **Famille**, arbres, anneaux, **Parenté / graphe** et **Carte** ont des commandes **− / pourcentage / + / Ajuster** pour zoomer de 50 à 250 %. **Ctrl + molette** ou le pincement zoom également, sans ajouter le défilement natif de la molette, et le zoom conserve autant que possible le centre du viewport. Le **bouton du milieu** ou **Maj + glisser** déplace le contenu ; un glisser avec Maj ne déclenche pas le clic de navigation de la carte au relâchement. Quitter le conteneur pendant le déplacement annule le geste et les deltas sont plafonnés pour éviter les sauts. La molette sans modificateur et les barres de défilement conservent leur comportement normal. Le zoom et la position sont propres à chaque onglet. **Ajuster** revient à 100 % et à l’origine du défilement ; dans les arbres, la racine est aussi recentrée.
+
+Les vues arbre recentrent la racine à leur première ouverture, lorsque la racine change ou après un changement de générations. Revenir sur une vue sans changement conserve sa position de défilement, indépendante pour chaque vue.
+
+Dans **Parenté / graphe**, l’extrémité suit la personne actuelle tant qu’elle n’est pas mémorisée : elle ne reste donc pas obsolète après navigation. **Mémoriser cette personne** fige l’autre bout du chemin pour rechercher ensuite une seconde personne ; **Suivre la personne actuelle** désactive cette mémorisation.
+
+### Limites de lisibilité assumées
+
+- Dans la vue Famille, les unions multiples restent verticales car la base ne contient pas d’identifiant d’union. Si le lien parent avec le conjoint manque pour un enfant, la descente graphique depuis le couple est signalée comme indicative (C).
+- Chaque branche est limitée à 1 023 nœuds et chaque personne n’y apparaît qu’une fois : les implexes ne sont pas répétés dans une branche et les cycles sont ignorés.
+- Dans les arbres larges, un défilement horizontal est nécessaire. Dans les anneaux, les étiquettes qui se chevaucheraient sont omises ; la liste sous le graphique donne accès à toutes les personnes.
+- La frise affiche au maximum 250 événements publics. La liste de la carte affiche les 60 lieux publics les plus fréquents et les routes sont limitées à 500.
+- Les statistiques normalisent la casse, les accents et les espaces pour regrouper les valeurs publiques, sans modifier les libellés sources affichés dans les détails.
+- L’onglet Preuves affiche au maximum 50 alertes, avec le total réel. Les contrôles comparent des années issues de dates exactes et valides ; les dates partielles, approximatives, textuelles ou impossibles et les paires impliquant une personne privée sont ignorés.
+
+## Éventail des ancêtres
+
+L’onglet **Anneau ancêtres** donne une couleur à chacune des quatre branches de grands-parents (les parents prennent la couleur de leur première branche). Deux modes :
+
+- **Preuves** (par défaut) : la couleur est pleine quand le lien vers l’enfant a été lu sur un acte (A), puis de plus en plus pâle pour B, C et sans preuve ;
+- **Branches** : toutes les couleurs sont pleines.
+
+Un lien privé est gris dans les deux modes, jamais pâle « non prouvé ». Le jaune est réservé à la personne choisie. Les noms sont écrits directement sur les secteurs ; un clic sélectionne la personne. Ils sont omis quand le secteur est trop étroit : la liste sous l’éventail donne accès à tout le monde.
+
+Le compteur porte sur **toutes** les générations, au-delà de celles qui sont dessinées, et compte chaque lien parent-enfant une seule fois (implexes compris). `cargo run -- --check --racine ID` affiche les mêmes nombres. L’anneau des descendants est inchangé.
+
+## Preuves et déductions
+
+Les niveaux reprennent la convention du projet :
+
+- **A** : acte vu ;
+- **B** : notice secondaire ;
+- **C** : déduction.
+
+L’onglet **Preuves** distingue trois lectures : les personnes sont classées selon leurs **propres événements**, les événements selon leurs preuves directes, et les relations parent/conjoint selon leurs preuves directes. Les catégories A, B, C, niveau non reconnu, sans preuve courante et privé sont mutuellement exclusives. Les personnes et relations privées sont comptées à part, jamais comme non prouvées.
+
+Dans les arbres et anneaux, le badge **« lien A/B/C/?/— »** représente uniquement la preuve de la relation parent-enfant qui rattache la carte à sa branche. **« Union »** concerne un conjoint et **« racine »** n’hérite d’aucun lien. Une preuve de naissance ou de décès ne prouve donc pas une filiation. Les cartes utilisent A vert, B ocre, C bleu, niveau non reconnu violet, absence de preuve courante gris et privé ardoise foncé, toujours avec un libellé textuel.
+
+Les preuves dont les notes commencent par **[RÉFUTÉ** — y compris les variantes de casse ou sans accent — sont exclues des niveaux courants. Elles restent dans l’historique du panneau de détails, explicitement étiquetées, et les cartes n’affichent que le niveau. La normalisation A/B/C est identique dans l’indice, les détails et `--check`.
+
+Les dates et les lieux sont recopiés tels quels : l’application ne transforme pas un baptême en naissance, une inhumation en décès ou une date partielle en date certaine. Les événements et relations sans preuve courante sont signalés.
+
+Les calculs suivants sont explicitement présentés comme des **déductions de niveau C** :
+
+- tri de la frise par année extraite ;
+- frères et sœurs déduits d’un parent commun ;
+- chemin de parenté et libellé de cousinage ou d’alliance ;
+- correspondance entre un libellé de lieu et une localisation GeoNames ;
+- routes entre les lieux successifs d’une personne ;
+- alertes de cohérence calculées à partir de dates suffisamment exactes.
+
+Les alertes publiques signalent une naissance après le décès du parent, un parent né après l’enfant ou un écart **entre années de naissance** hors des seuils de 16 à 60 ans. Elles conservent les dates brutes et les identifiants des événements et de la relation pour retrouver les sources ; les paires d’événements distinctes ne sont pas fusionnées. Elles ne corrigent rien automatiquement et ne déduisent ni fratries rapprochées, ni remariages, ni âges exacts. Les paires impliquant une personne privée sont exclues des alertes et de leurs compteurs.
+
+Les homonymes géographiques ambigus ne sont **pas** placés arbitrairement. Les lieux non trouvés restent non localisés. Une coordonnée affichée n’est donc pas une preuve généalogique.
+
+## Prérequis et lancement
+
+- Rust 1.100 ou plus récent ;
+- sous Windows, les outils de compilation MSVC C++ et le SDK Windows ;
+- sous Linux, les dépendances graphiques indiquées dans la [documentation GPUI](https://gpui.rs/docs/installation/).
+
+### Créer la base
+
+Le dépôt ne contient aucune base : `arbre.db` reste chez vous (il est exclu par `.gitignore`). Depuis la racine du dépôt, avec Python 3.8 ou plus :
+
+```bash
+python recherche-genealogique/scripts/genealogie.py init arbre.db                      # base vide
+python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db    # export GEDCOM de votre arbre
+```
+
+L’application a besoin d’au moins une personne : après `init`, importez un GEDCOM ou saisissez vos personnes avec les outils du dossier `recherche-genealogique`.
+
+### Télécharger les lieux GeoNames
+
+L’extrait français (environ 25 Mo) n’est pas versionné. Depuis ce dossier :
+
+```bash
+curl -L -o data/FR.zip https://download.geonames.org/export/dump/FR.zip
+unzip -o data/FR.zip -d data        # PowerShell : Expand-Archive -Force data/FR.zip data
+```
+
+Sans lui, seule la carte est indisponible.
+
+### Lancer
+
+Depuis ce dossier :
+
+```bash
+cargo run --release
+```
+
+Le chemin de la base et la personne initiale sont facultatifs :
+
+```bash
+cargo run --release -- ../arbre.db --racine 1
+```
+
+Dans la recherche, les huit premiers résultats sont proposés. **Entrée** sélectionne le premier ; un clic sur un résultat ou une carte ouvre cette personne.
+
+## Carte entièrement hors ligne
+
+L’application n’envoie aucune donnée familiale à un service de géocodage et n’effectue aucun accès réseau pendant son utilisation. La carte utilise une **projection Mercator avec échelle uniforme sur les deux axes** et centre le contenu au lieu de l’étirer ; le zoom agrandit ensuite l’ensemble sans déformer les formes. Les longitudes sont normalisées et les routes qui franchissent l’antiméridien sont scindées au lieu de tracer un trait à travers toute la carte. Les lieux et routes des personnes privées sont exclus. La carte lit uniquement :
+
+- `data/FR.txt` : lieux habités et sites GeoNames de classes `P` et `S` ;
+- `data/ne_110m_admin_0_countries.geojson` : frontières Natural Earth.
+
+Si ces fichiers sont absents ou illisibles, les autres vues restent utilisables et la carte affiche l’erreur de chargement. `FR.zip` et `readme.txt` conservent la source et la notice de l’extrait ; ils ne sont pas nécessaires au rendu.
+
+Sources et licences :
+
+- **GeoNames**, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) : attribution requise, « Données géographiques : GeoNames, CC BY 4.0 » ;
+- **Natural Earth**, [domaine public](https://www.naturalearthdata.com/about/terms-of-use/).
+
+Les URL, tailles, modifications techniques et limites sont documentées dans [`data/ATTRIBUTION.md`](data/ATTRIBUTION.md).
+
+## Lecture seule et contrôle de la base
+
+La base est ouverte avec `SQLITE_OPEN_READ_ONLY`, chargée en mémoire, puis la connexion est fermée. L’interface ne conserve aucune connexion permettant une écriture.
+
+Pour lire la base et afficher ses compteurs sans ouvrir de fenêtre :
+
+```bash
+cargo run -- --check
+```
+
+Le contrôle indique les totaux de toutes les lignes, puis les sous-ensembles réellement analysés : événements rattachés à une personne et relations parent/conjoint aux extrémités valides. Chaque couverture distingue A/B/C, niveau non reconnu, privé et sans preuve courante. Il affiche aussi les alertes publiques, les géodonnées hors ligne et les correspondances de lieux publics. Ces compteurs sont des instantanés et dépendent du contenu de la base au moment de l’exécution.
+
+## Tests et vérifications
+
+```bash
+cargo fmt -- --check
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo run -- --check
+```
+
+Les **48 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu et les gestes GPUI doivent aussi être contrôlés visuellement.
+
+## Confidentialité
+
+Sont traitées comme privées les personnes avec une année de naissance extraite à partir de 1900, y compris approximative, ou un marqueur explicite `[PRIVÉ…]` / `#apriv` sur frontière de mot. Par prudence, une date récente suffit à masquer ; aucune déduction n’est faite à partir de l’absence de décès.
+
+- leurs dates et identifiants GEDCOM sont masqués dans les cartes et la recherche, et leurs événements/preuves dans le panneau de détails ;
+- leurs événements sont exclus de la frise, les paires privées des alertes, les preuves de leurs liens dans la parenté, et leurs noms/lieux/professions/routes des statistiques et de la carte ;
+- elles ont un style « privé » distinct et sont comptées séparément, jamais comme « non prouvées ». « Lien privé » indique seulement que les preuves du lien sont conservées par la famille.
+
+Leur nom peut rester visible pour la navigation locale. Aucune vue partagée n’est fournie ; les captures et exports peuvent encore contenir des données familiales ou des informations déduites de leur présence : ne les partagez pas sans anonymisation et autorisation.
+
+## Organisation
+
+- `src/model.rs` : chargement SQLite en lecture seule, relations, recherche et preuves ;
+- `src/view_model.rs` : branches, placement par sous-arbres, indice de preuves, alertes de cohérence, frise, statistiques, fratries, chemins et parenté ;
+- `src/geo.rs` : géodonnées locales et correspondances de lieux ;
+- `src/ui.rs` : état, vue Famille, zoom et déplacement ;
+- `src/ui/shell.rs` : mise en page, navigation, recherche et raccourcis ;
+- `src/ui/details.rs` : panneau de détails et preuves ;
+- `src/ui/theme.rs` : couleurs, polices et composants communs ;
+- `src/ui/views.rs` : arbres et anneau des descendants ;
+- `src/ui/views/place.rs` : lieux de la carte et panneau d’un lieu ;
+- `src/ui/views/fan.rs` : éventail des ancêtres ;
+- `src/ui/views/tools.rs` : frise, statistiques, preuves et alertes, parenté et carte Mercator ;
+- `src/main.rs` : arguments, contrôle `--check` et création de la fenêtre.

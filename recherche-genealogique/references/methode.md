@@ -22,7 +22,7 @@ Quand la question part d'une entreprise, d'un livre ou d'un événement (« le f
 
 Commence par ce qui est peu coûteux et très discriminant, puis élargis. Entre deux pistes équivalentes, prends celle qui se lit en texte avant celle qui exige des images.
 
-1. Notices existantes (BnF, Wikipédia, Léonore, Geneawiki, arbres Geneanet) : elles donnent des pistes, jamais des preuves, tant que leur source n'est pas vue.
+1. Notices existantes (BnF, Wikipédia, Léonore, Geneawiki, arbres Geneanet) : elles peuvent étayer une notice **B** si elles sont nommées, ou rester des pistes **B−** si seul un extrait est vu ; elles ne deviennent jamais **A** sans lecture de la pièce originale. Des notices copiées entre elles comptent pour une seule source.
 2. Acte de naissance : mentions marginales (mariage, décès, reconnaissance, divorce). Leur présence dépend de l'époque et de la commune, et elles manquent souvent : les consulter coûte peu, leur absence ne prouve rien.
 3. Recensements de population à la dernière adresse connue, puis aux adresses suivantes.
 4. Tables de décès (annuelles et décennales) du lieu de naissance et du dernier domicile connu.

@@ -12,9 +12,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import i18n  # noqa: E402
 from i18n import tr  # noqa: E402
+from gedcom_relation_evidence import (  # noqa: E402
+    citation_text,
+    parent_citation_node,
+    relation_claim,
+    union_citation_node,
+)
 
 EVENT_KINDS = {
-    "BIRT": "naissance", "CHR": "baptême", "DEAT": "décès", "BURI": "inhumation",
+    "BIRT": "naissance", "CHR": "baptême", "BAPM": "baptême", "DEAT": "décès", "BURI": "inhumation",
     "MARR": "mariage", "DIV": "divorce", "OCCU": "profession", "RESI": "résidence",
     "EMIG": "émigration", "IMMI": "immigration", "CENS": "recensement",
 }
@@ -81,6 +87,27 @@ def main() -> int:
                 (f"{label} ({ged_path.name})", str(ged_path)))
     source_id = cur.lastrowid
 
+    cited = {}
+
+    def cited_source(node):
+        """Source citée par l'arbre pour ce fait (une ligne par citation distincte), sinon l'import lui-même."""
+        text = citation_text(node)   # vide aussi quand node vaut None
+        if not text:
+            return source_id
+        if text not in cited:
+            url = re.search(r"https?://[^\s)]+", text)
+            cur.execute("INSERT INTO sources(label, url, reference, local_file) VALUES (?,?,?,?)",
+                        (text, url[0] if url else None, f"citée par : {label}", str(ged_path)))
+            cited[text] = cur.lastrowid
+        return cited[text]
+
+    def add_evidence(claim, event_id, src, relation_id=None):
+        cur.execute("""INSERT INTO evidence(
+                           claim, event_id, relation_id, source_id, certainty, reader)
+                       VALUES (?,?,?,?,'B','import')""",
+                    (claim.strip(), event_id, relation_id, src))
+
+    names = {}
     person_ids = {}
     n_events = n_rel = 0
 
@@ -96,38 +123,48 @@ def main() -> int:
             "INSERT INTO persons(gedcom_id, full_name, given_names, surname, sex, notes) VALUES (?,?,?,?,?,?)",
             (rec["xref"], full, given, surname, sex["value"] if sex else None, note["value"] if note else None))
         pid = person_ids[rec["xref"]] = cur.lastrowid
+        names[pid] = full
+        if cited_source(rec) != source_id:
+            add_evidence(f"{full} : fiche", None, cited_source(rec))
         for ev in rec["children"]:
             kind = EVENT_KINDS.get(ev["tag"])
             if kind:
                 date, place, details = event_row(ev)
                 cur.execute("INSERT INTO events(person_id, kind, date, place, details) VALUES (?,?,?,?,?)",
                             (pid, kind, date, place, details))
-                eid = cur.lastrowid
-                cur.execute("INSERT INTO evidence(claim, event_id, source_id, certainty, reader, notes) "
-                            "VALUES (?,?,?,?,?,?)",
-                            (f"{full} : {kind} {date or ''} {place or ''}".strip(), eid, source_id, "B", "import", None))
+                add_evidence(f"{full} : {kind} {date or ''} {place or ''}", cur.lastrowid, cited_source(ev))
                 n_events += 1
 
     for fam in (r for r in records if r["tag"] == "FAM"):
         husb, wife = child(fam, "HUSB"), child(fam, "WIFE")
         h = person_ids.get(husb["value"]) if husb else None
         w = person_ids.get(wife["value"]) if wife else None
+        marr = child(fam, "MARR")
         if h and w:
             cur.execute("INSERT INTO relations(person_a, person_b, kind) VALUES (?,?,'époux')", (h, w))
+            relation_id = cur.lastrowid
+            citation_node = union_citation_node(fam, marr)
+            add_evidence(relation_claim("époux", names[h], names[w]), None,
+                         cited_source(citation_node), relation_id=relation_id)
             n_rel += 1
-        marr = child(fam, "MARR")
         if marr:
             date, place, details = event_row(marr)
             for spouse in (h, w):
                 if spouse:
                     cur.execute("INSERT INTO events(person_id, kind, date, place, details) VALUES (?,?,?,?,?)",
                                 (spouse, "mariage", date, place, details))
+                    add_evidence(f"{names[spouse]} : mariage {date or ''} {place or ''}", cur.lastrowid,
+                                 cited_source(marr))
                     n_events += 1
         for chil in (c for c in fam["children"] if c["tag"] == "CHIL"):
             cid = person_ids.get(chil["value"])
             for parent in (h, w):
                 if parent and cid:
                     cur.execute("INSERT INTO relations(person_a, person_b, kind) VALUES (?,?,'parent')", (parent, cid))
+                    relation_id = cur.lastrowid
+                    citation_node = parent_citation_node(fam, chil)
+                    add_evidence(relation_claim("parent", names[parent], names[cid]), None,
+                                 cited_source(citation_node), relation_id=relation_id)
                     n_rel += 1
 
     conn.commit()

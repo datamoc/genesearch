@@ -4,7 +4,7 @@ Table des matières : 1. Principe · 2. Sauvegarder un arbre Geneanet (méthode 
 
 ## 1. Principe
 
-La base locale est la maison de l'enquête : personnes, événements, relations, et pour chaque fait sa source et son niveau (A/B/C). Le site (Geneanet, etc.) en est un miroir pratique. **GEDCOM** est le format d'échange. Toujours préférer la méthode d'export que le site propose lui-même ; ne lis page à page que s'il n'y en a pas (§5).
+La base locale est la maison de l'enquête : personnes, événements, relations, et pour chaque fait sa source et son niveau (A/B/C). Le site (Geneanet, etc.) en est un miroir pratique. **GEDCOM** est le format d'échange, et `.gw` celui de Geneanet, plus complet. Toujours préférer la méthode d'export que le site propose lui-même ; ne lis page à page que s'il n'y en a pas (§5).
 
 Un arbre importé arrive au niveau **B** : c'est la transcription de quelqu'un, pas un acte vu. Les enquêtes qui suivent promeuvent les faits en A quand l'acte est lu.
 
@@ -30,13 +30,50 @@ Crée personnes, événements (naissance, baptême, décès, inhumation, mariage
 
 **Limite connue de l'export** (mesurée sur un arbre de 3 271 personnes) : `gedcom_export.py` ne recrée pas les familles d'un seul conjoint sans enfant ni relation (5 sur 1 582 dans ce cas, avec leur événement de mariage). Les personnes, elles, sont toutes conservées. Le fichier `.ged` d'origine reste donc la sauvegarde de référence ; l'export depuis la base sert à republier ou à échanger, et son contenu se compare toujours à l'original avant usage.
 
+### Comparer le GeneWeb à la base sans modification automatique
+
+```
+python scripts/genealogie.py comparer arbre.db sauvegardes/…/arbre.gw --limite 50 --details
+python scripts/genealogie.py comparer arbre.db sauvegardes/…/arbre.gw --json sauvegardes/comparaison.json
+```
+
+`export_compare.py` lit la base en mode `ro` et propose seulement des liens parent/enfant ou conjoints absents, à vérifier humainement. Un nom seul ne suffit pas : une date ou un lieu concordant est requis ; les homonymes, informations insuffisantes et contradictions sont listés séparément avec `--details` et dans le JSON. Les noms composés et les noms explicites des enfants GeneWeb sont reconnus prudemment. **Aucune relation n'est importée et aucune personne n'est fusionnée automatiquement.** Une proposition est une piste de niveau B, pas un acte lu. Le rapport contient des données personnelles : le garder local et le masquer avant tout partage. Les tests synthétiques se lancent avec :
+
+```
+PYTHONPATH=scripts python -m unittest -v scripts/test_export_compare.py
+```
+
+### Préparer des recherches dans le Chrome déjà connecté
+
+```
+python scripts/genealogie.py pistes arbre.db --limite 20 --json sauvegardes/pistes.json
+python scripts/genealogie.py pistes arbre.db --racine "Prénom NOM" --limite 20
+```
+
+`geneanet_pistes.py` sélectionne les ancêtres sans parents connus, exclut par défaut les personnes probablement vivantes ou sans date suffisante, et produit des URL d’index Geneanet ainsi qu’un renvoi vers les archives départementales correspondant au lieu **recopié** de la base. Il ne fait **aucune requête réseau** et n’envoie aucune donnée : ouvrez les URL vous-même dans la session Chrome déjà connectée. Une URL ou un extrait d’index est une piste, pas une preuve ; complétez avec les registres, tables, recensements et autres sources, puis lisez l’acte avant de passer au niveau A. Le JSON est local et sensible. Tests : `PYTHONPATH=scripts python -m unittest -v scripts/test_geneanet_pistes.py`.
+
+### Contrôler les niveaux de preuve sans correction automatique
+
+```
+python scripts/genealogie.py preuves arbre.db --json sauvegardes/controle-preuves.json
+```
+
+`controle_preuves.py` ouvre SQLite en mode `ro` et signale les notes commençant par une déduction mais marquées A, les preuves A sans transcription entre guillemets, source, lecteur ou cible, les références orphelines, les fichiers locaux manquants et les événements ou relations sans preuve. Il priorise les relations sans preuve directe selon les événements pertinents : naissance/baptême de l’enfant pour une filiation, mariage pour une union ; un décès ou un autre événement sans rapport ne suffit pas. Pour une union, un indice A n’est retenu que si l’autre conjoint est nommé ou identifié explicitement comme « personne n°… » dans la claim ou la note ; les indices B/C restent des pistes et un numéro d’acte ne suffit pas. Les relations ayant uniquement des preuves directes C sont listées séparément dans `relation_C_a_verifier`, sans devenir des liens prouvés ni des `relation_sans_preuve`. La liste `relations_priorite_A` et les transcriptions à relire sont dans le JSON, sans conclure automatiquement qu’un lien est prouvé. La liste `dates_A_divergentes` signale seulement les divergences entre deux dates complètes exactes du même type d’événement : année seule, date approximative, claim ambigu ou type différent sont ignorés, et les notes ne sont pas analysées. Il ne corrige rien : toute modification demande une revue humaine, une annonce de coordination et une sauvegarde. Les noms et détails des faits non étayés peuvent concerner des personnes vivantes : ils ne sont pas affichés dans la console et restent dans le JSON local sensible. Tests : `PYTHONPATH=scripts python -m unittest -v scripts/test_controle_preuves.py`.
+
 ## 4. Republier vers un site
 
 À faire seulement sur demande explicite, car cela peut **remplacer** l'arbre en ligne.
 1. **Sauvegarde d'abord** (§2), toujours, même si l'utilisateur dit qu'il en a une.
-2. `python scripts/gedcom_export.py arbre.db arbre_exporte.ged` produit un GEDCOM 5.5.1 UTF-8.
-3. Relis le fichier avec l'utilisateur (nombre de personnes, quelques fiches).
-4. L'import se fait sur la page « Mise à jour GEDCOM » (`gw.geneanet.org/my-tree/operations/update`), par l'utilisateur ou avec son accord explicite à chaque étape. Ne clique pas sur la confirmation finale sans accord.
+2. **Pour mettre à jour un arbre Geneanet**, produis un fichier `.gw` (GeneWeb) à partir des deux exports du même jour :
+   ```
+   python scripts/genealogie.py geneanet arbre.db sauvegardes/…/arbre.gw sauvegardes/…/arbre_maj.gw --rapport sauvegardes/…/rapport.json
+   ```
+   `geneanet_maj.py` lit l'arbre téléchargé (`arbre.gw`, et `arbre.ged` du même dossier ou `--ged`), applique ce qui a changé dans la base et recopie le reste à l'identique : confidentialité, numéros d'homonymes (donc adresses des fiches), notes, images. Il relit ensuite le résultat et n'écrit rien s'il diffère de la base. N'édite pas un `.gw` à la main. **Préfère ce format au GEDCOM** : un `.ged` ne porte pas les marques « privé », que l'envoi ferait donc perdre.
+   Les niveaux de preuve deviennent une mention après la source (« acte lu », « arbre ou notice », « déduction »). Les transcriptions, les notes de recherche et le journal restent dans la base.
+   Pour un autre logiciel ou un autre site : `python scripts/gedcom_export.py arbre.db arbre_exporte.ged` (GEDCOM 5.5.1 UTF-8, sans confidentialité ni notes de l'original).
+   **Essai facultatif avant l'envoi**, si GeneWeb est installé (version compilée des publications officielles, décompressée dans un dossier fixe ; accord avant de télécharger) : `gwc -f -o essai essai.gw`, puis `gwu essai -o essai.re.gw`, sur une copie et depuis le dossier de cette copie. N'utilise pas `-bd` avec un chemin absolu Windows : `gwc` 7.1.0-beta2 boucle jusqu'à saturer la mémoire. GeneWeb public refuse aussi les lignes `comm` répétées des exports Geneanet : réunis-les dans la copie d'essai seulement. Compare le nombre de personnes et lis les avertissements d'âge.
+3. Relis le rapport avec l'utilisateur : personnes ajoutées et retirées, faits corrigés, quelques fiches.
+4. L'envoi se fait sur la page « Mise à jour GEDCOM » (`gw.geneanet.org/my-tree/operations/update`), qui accepte `.ged` et `.gw`, par l'utilisateur ou avec son accord explicite à chaque étape. Choix **« Remplacer l'arbre »** : les données en ligne sont effacées et remplacées, les photos conservées ; toute saisie en ligne faite après l'export serait perdue, et la liste des doublons ignorés est effacée. « Ajouter une branche » créerait des doublons à fusionner un par un. Ne clique pas sur la confirmation finale sans accord.
 5. Rouvre l'arbre ensuite et compare le nombre de personnes avec la base.
 
 ## 5. Site sans export : lecture page à page

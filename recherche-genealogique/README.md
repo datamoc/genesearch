@@ -40,9 +40,16 @@ python scripts/genealogie.py valider tree.db --racine "First LAST" --lecteur "Yo
 python scripts/genealogie.py rapport tree.db report.pdf           # proofs and open questions (living people hidden)
 python scripts/genealogie.py devolution tree.db "Deceased"        # possible heirs by order (French law, indicative)
 python scripts/genealogie.py exporter tree.db tree_out.ged
+python scripts/genealogie.py geneanet tree.db backup.gw updated.gw   # file to upload to Geneanet (backup.ged alongside)
+python scripts/genealogie.py comparer tree.db backup.gw --limite 50 --details  # review GeneWeb links, read-only
+python scripts/genealogie.py pistes tree.db --limite 20 --json leads.json  # Geneanet/archive URLs for your browser
+python scripts/genealogie.py preuves tree.db --json evidence-check.json  # read-only evidence, link and coverage checks
+python scripts/consulter.py chercher NAME   # pages already read, registers and past searches
+python scripts/consigner.py tree.db batch.json --essai   # records a batch of sourced facts
+python scripts/controle_ascendance.py tree.db "First LAST"   # contradictions and stopped lines
 ```
 
-The validation interface only listens on your machine (local address protected by a token); nothing is sent online. Choose the language with `--lang fr|en|de` (or the `GENEALOGIE_LANG` variable); otherwise the system language is used, then French. Command and option names are French identifiers with English aliases (`import`, `export`, `analyze`, `validate`, `report`, `inheritance`; `--root`, `--reader`, `--death-year`, `--all`, `--title`).
+The validation interface only listens on your machine (local address protected by a token); nothing is sent online. Choose the language with `--lang fr|en|de` (or the `GENEALOGIE_LANG` variable); otherwise the system language is used, then French. Command and option names are French identifiers with English aliases (`import`, `export`, `compare`, `leads`, `proofs`, `analyze`, `validate`, `report`, `inheritance`; `--root`, `--reader`, `--death-year`, `--all`, `--title`).
 
 ## Privacy
 

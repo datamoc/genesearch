@@ -31,9 +31,16 @@ python scripts/genealogie.py valider arbre.db --racine "Prénom NOM" --lecteur "
 python scripts/genealogie.py rapport arbre.db rapport.pdf       # PDF des preuves et des questions ouvertes
 python scripts/genealogie.py devolution arbre.db "Défunt" # héritiers possibles par ordre (droit français, indicatif)
 python scripts/genealogie.py exporter arbre.db arbre_exporte.ged
+python scripts/genealogie.py geneanet arbre.db sauvegarde.gw arbre_maj.gw   # fichier à charger dans Geneanet (sauvegarde.ged à côté)
+python scripts/genealogie.py comparer arbre.db sauvegarde.gw --limite 50 --details  # liens GeneWeb à revoir, sans écrire dans la base
+python scripts/genealogie.py pistes arbre.db --limite 20 --json pistes.json  # URL Geneanet/archives à ouvrir dans Chrome
+python scripts/genealogie.py preuves arbre.db --json controle-preuves.json  # contrôle preuves, rattachements et faits non étayés, sans correction
+python scripts/consulter.py chercher NOM                   # pages déjà lues, registres et recherches faites
+python scripts/consigner.py arbre.db lot.json --essai       # enregistre un lot de faits sourcés
+python scripts/controle_ascendance.py arbre.db "Prénom NOM"  # contradictions et lignées arrêtées
 ```
 
-Langue des outils : `--lang fr|en|de`, ou la variable `GENEALOGIE_LANG`, ou la langue du système (français par défaut). Les noms de commandes et d'options restent des identifiants français, avec des alias anglais (`import`, `export`, `analyze`, `validate`, `report`, `inheritance` ; `--root`, `--reader`, `--death-year`, `--all`, `--title`).
+Langue des outils : `--lang fr|en|de`, ou la variable `GENEALOGIE_LANG`, ou la langue du système (français par défaut). Les noms de commandes et d'options restent des identifiants français, avec des alias anglais (`import`, `export`, `compare`, `leads`, `proofs`, `analyze`, `validate`, `report`, `inheritance` ; `--root`, `--reader`, `--death-year`, `--all`, `--title`).
 
 L'interface de validation s'ouvre sur votre poste uniquement (adresse locale protégée par un jeton) ; rien n'est envoyé en ligne. Le rapport PDF masque par défaut les personnes probablement vivantes.
 

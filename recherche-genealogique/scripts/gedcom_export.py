@@ -29,8 +29,12 @@ def build_families(conn):
     for r in conn.execute("SELECT person_a, person_b FROM relations WHERE kind='parent'"):
         parents_of.setdefault(r["person_b"], set()).add(r["person_a"])
     fams, used = [], set()
-    for r in conn.execute("SELECT person_a, person_b FROM relations WHERE kind='époux'"):
+    seen = set()
+    for r in conn.execute("SELECT person_a, person_b FROM relations WHERE kind IN ('époux', 'union') ORDER BY id"):
         pair = frozenset((r["person_a"], r["person_b"]))
+        if pair in seen:
+            continue
+        seen.add(pair)
         children = sorted(c for c, ps in parents_of.items() if pair <= ps)
         used.update(children)
         fams.append((sorted(pair), children))

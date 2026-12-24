@@ -1,0 +1,5 @@
+/target/
+# Données GeoNames, à télécharger (voir README.md)
+/data/FR.txt
+/data/FR.zip
+/data/readme.txt

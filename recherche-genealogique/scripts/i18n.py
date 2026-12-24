@@ -16,7 +16,7 @@ DEFAULT = "fr"
 
 COMMAND_ALIASES = {
     "task": "tache", "frontier": "frontiere", "missing": "manquants", "kinship": "parente", "find": "trouver",
-    "import": "importer", "export": "exporter", "analyze": "analyse", "validate": "valider", "report": "rapport",
+    "import": "importer", "export": "exporter", "compare": "comparer", "leads": "pistes", "proofs": "preuves", "analyze": "analyse", "validate": "valider", "report": "rapport",
     "inheritance": "devolution",
 }
 TASK_ALIASES = {
@@ -25,7 +25,7 @@ TASK_ALIASES = {
 }
 OPTION_ALIASES = {
     "--root": "--racine", "--reader": "--lecteur", "--death-year": "--deces", "--all": "--tous",
-    "--title": "--titre", "--everything": "--tout",
+    "--title": "--titre", "--everything": "--tout", "--report": "--rapport",
 }
 _LANGUAGE_NAMES = {"french": "fr", "english": "en", "german": "de", "deutsch": "de", "francais": "fr"}
 

@@ -134,7 +134,7 @@ Sans lui, seule la carte est indisponible.
 
 ### Version Windows prête à l’emploi
 
-La page des [versions](https://github.com/datamoc/genesearch/releases) propose un paquet `…-windows-x64.zip` avec le skill, l’exécutable et les lieux GeoNames. Décompressez-le, placez `arbre.db` dans le dossier et double-cliquez sur `arbre-gpui.exe`. Pour le construire vous-même : `python arbre-gpui/empaqueter.py`, depuis la racine du dépôt.
+La page des [versions](https://github.com/datamoc/genesearch/releases) propose un paquet `…-windows-x64.zip` avec le skill, l’exécutable et les lieux GeoNames. Décompressez-le, placez `arbre.db` dans le dossier et double-cliquez sur `arbre-gpui.exe`. Pour le construire vous-même : `python arbre-gpui/empaqueter.py`, depuis la racine du dépôt. Pousser une étiquette `vX.Y.Z` fait la même chose sur GitHub Actions et prépare une release en brouillon.
 
 ### Lancer
 

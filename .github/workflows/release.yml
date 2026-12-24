@@ -1,0 +1,134 @@
+# Construit et prépare une version.
+#
+# - Étiquette « v1.2.3 » poussée : tests, paquets, puis release en brouillon,
+#   à relire et à publier depuis la page des releases.
+# - Lancement manuel (onglet Actions) : tests et paquets seulement, à récupérer
+#   dans les artefacts de l'exécution.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  RUST_VERSION: "1.100.1"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests-python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Tests des scripts
+        working-directory: recherche-genealogique/scripts
+        run: python -m unittest
+
+  tests-rust:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: arbre-gpui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Installer Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - run: cargo fmt -- --check
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  paquets:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Vérifier que l'étiquette correspond à la version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' recherche-genealogique/SKILL.md)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Étiquette $GITHUB_REF_NAME, mais SKILL.md annonce $version"
+            exit 1
+          fi
+      - name: Installer Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - name: Télécharger les lieux GeoNames
+        working-directory: arbre-gpui/data
+        run: |
+          curl --fail --location --retry 3 -o FR.zip https://download.geonames.org/export/dump/FR.zip
+          unzip -o FR.zip FR.txt readme.txt
+      - name: Construire les paquets
+        run: python -X utf8 arbre-gpui/empaqueter.py
+      - name: Essayer le paquet Windows avec un arbre fictif
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          mkdir "$RUNNER_TEMP/essai" && cd "$RUNNER_TEMP/essai"
+          unzip -q "$GITHUB_WORKSPACE"/dist/*-windows-x64.zip
+          printf '%s\n' '0 HEAD' '1 CHAR UTF-8' '0 @I1@ INDI' '1 NAME Paul /EXEMPLE/' \
+            '1 BIRT' '2 DATE 3 MAR 1820' '2 PLAC Rodez, Aveyron, France' '0 TRLR' > essai.ged
+          python recherche-genealogique/scripts/genealogie.py init arbre.db
+          python recherche-genealogique/scripts/genealogie.py importer essai.ged arbre.db
+          arbre-gpui/arbre-gpui.exe --check | tee controle.txt
+          grep -q '^1 personnes' controle.txt
+          grep -q '^Géodonnées hors ligne' controle.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paquets
+          path: dist/
+          if-no-files-found: error
+
+  brouillon:
+    if: github.ref_type == 'tag'
+    needs: [tests-python, tests-rust, paquets]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: paquets
+          path: dist
+      - name: Créer la release en brouillon
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          {
+            echo "SHA-256 :"
+            echo '```'
+            sha256sum *
+            echo '```'
+          } > ../notes.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes \
+            --title "$GITHUB_REF_NAME" --notes-file ../notes.md *

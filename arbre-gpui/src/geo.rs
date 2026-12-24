@@ -89,9 +89,11 @@ pub struct GeoData {
 
 impl GeoData {
     /// Charge `FR.txt` et `ne_110m_admin_0_countries.geojson` depuis le
-    /// répertoire `data` du crate. Aucun accès réseau n'est effectué.
+    /// répertoire `data` placé à côté de l'exécutable ou au-dessus. Aucun accès réseau n'est effectué.
     pub fn load_default() -> Result<Self> {
-        let data_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        let data_dir = crate::portable::find("data/ne_110m_admin_0_countries.geojson")
+            .and_then(|file| file.parent().map(Path::to_path_buf))
+            .context("Dossier data introuvable à côté de l’application")?;
         Self::load_from_dir(&data_dir)
     }
 

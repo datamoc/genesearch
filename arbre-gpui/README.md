@@ -132,6 +132,10 @@ unzip -o data/FR.zip -d data        # PowerShell : Expand-Archive -Force data/FR
 
 Sans lui, seule la carte est indisponible.
 
+### Version Windows prête à l’emploi
+
+La page des [versions](https://github.com/datamoc/genesearch/releases) propose un paquet `…-windows-x64.zip` avec le skill, l’exécutable et les lieux GeoNames. Décompressez-le, placez `arbre.db` dans le dossier et double-cliquez sur `arbre-gpui.exe`. Pour le construire vous-même : `python arbre-gpui/empaqueter.py`, depuis la racine du dépôt.
+
 ### Lancer
 
 Depuis ce dossier :
@@ -140,7 +144,7 @@ Depuis ce dossier :
 cargo run --release
 ```
 
-Le chemin de la base et la personne initiale sont facultatifs :
+Sans chemin, `arbre.db` est cherchée dans le dossier courant, à côté de l’exécutable, puis dans les dossiers au-dessus. Le chemin de la base et la personne initiale sont facultatifs :
 
 ```bash
 cargo run --release -- ../arbre.db --racine 1
@@ -185,7 +189,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **54 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **55 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 
@@ -212,4 +216,6 @@ Leur nom peut rester visible pour la navigation locale. Aucune vue partagée n�
 - `src/ui/views/records.rs` : mur des actes et page d’un acte ;
 - `src/ui/views/fan.rs` : éventail des ancêtres ;
 - `src/ui/views/tools.rs` : frise, statistiques, preuves et alertes, parenté et carte Mercator ;
+- `src/portable.rs` : recherche des fichiers autour de l’exécutable et messages sous Windows ;
+- `empaqueter.py` : paquets d’une version ;
 - `src/main.rs` : arguments, contrôle `--check` et création de la fenêtre.

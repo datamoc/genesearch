@@ -1,5 +1,6 @@
 mod geo;
 mod model;
+mod portable;
 mod records;
 mod ui;
 mod view_model;
@@ -78,9 +79,7 @@ impl Config {
 }
 
 fn default_database_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("arbre.db")
+    portable::find("arbre.db").unwrap_or_else(|| PathBuf::from("arbre.db"))
 }
 
 /// Folder of the database, which also holds the images of the records.
@@ -102,7 +101,8 @@ fn usage() -> &'static str {
        --check       Lire la base et afficher ses statistiques sans ouvrir de fenêtre\n\
        -h, --help    Afficher cette aide\n\
      \n\
-     Sans CHEMIN_DB, l’application utilise ../arbre.db par rapport à son dossier."
+     Sans CHEMIN_DB, l’application cherche arbre.db dans le dossier courant, à côté\n\
+     d’elle, puis dans les dossiers au-dessus."
 }
 
 fn print_usage() {
@@ -110,9 +110,25 @@ fn print_usage() {
 }
 
 fn main() -> Result<()> {
+    match run() {
+        Err(error) if portable::show_error(&format!("{error:#}")) => std::process::exit(1),
+        result => result,
+    }
+}
+
+fn run() -> Result<()> {
     let Some(config) = Config::parse(std::env::args().skip(1))? else {
         return Ok(());
     };
+    if !config.database.is_file() {
+        bail!(
+            "Base introuvable : {}\n\nPlacez votre base arbre.db à côté de l’application, ou glissez \
+             un fichier .db sur elle. Pour en créer une :\n  \
+             python recherche-genealogique/scripts/genealogie.py init arbre.db\n  \
+             python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db",
+            config.database.display()
+        );
+    }
     let tree = Arc::new(Tree::load(&config.database)?);
 
     if config.check {
@@ -234,6 +250,7 @@ fn main() -> Result<()> {
     let database_label = config.database.display().to_string();
     let initial_view = config.view;
 
+    portable::close_own_console();
     application().run(move |cx: &mut App| {
         gpui_component::init(cx);
         ui::init(cx);

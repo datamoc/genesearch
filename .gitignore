@@ -21,3 +21,4 @@ __pycache__/
 
 # Pages et images consultées, partagées entre agents (consulter.py)
 /cache_web/
+dist/

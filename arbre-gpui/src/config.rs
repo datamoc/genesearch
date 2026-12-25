@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
-use crate::{model::PersonId, services};
+use crate::services;
 
 pub const CONFIG_FILE_NAME: &str = "arbre-gpui.json";
 pub const MAX_RECENT_DATABASES: usize = 10;
@@ -72,22 +72,35 @@ impl RecentDatabase {
 pub struct AppConfig {
     pub last_database: Option<String>,
     pub recent_databases: Vec<RecentDatabase>,
-    pub root_person_ids: BTreeMap<String, PersonId>,
     pub generations_by_view: BTreeMap<String, usize>,
 }
 
 impl AppConfig {
     /// Load configuration from the portable location (beside the executable),
     /// falling back to `%APPDATA%/arbre-gpui/arbre-gpui.json` (or XDG on Unix).
-    pub fn load() -> Self {
-        for candidate in candidate_config_paths() {
-            if candidate.is_file()
-                && let Ok(config) = Self::load_from(&candidate)
-            {
-                return config;
+    ///
+    /// Also returns a message when an unreadable file had to be set aside.
+    pub fn load() -> (Self, Option<String>) {
+        Self::load_first(&candidate_config_paths())
+    }
+
+    fn load_first(candidates: &[PathBuf]) -> (Self, Option<String>) {
+        let mut warning = None;
+        for candidate in candidates.iter().filter(|path| path.is_file()) {
+            match Self::load_from(candidate) {
+                Ok(config) => return (config, warning),
+                Err(error) => {
+                    // Kept under another name: saving must not erase it.
+                    let kept = candidate.with_extension("illisible.json");
+                    let _ = fs::rename(candidate, &kept);
+                    warning = Some(format!(
+                        "Réglages illisibles, repris à zéro. L’ancien fichier est gardé : {} ({error:#})",
+                        kept.display()
+                    ));
+                }
             }
         }
-        Self::default()
+        (Self::default(), warning)
     }
 
     pub fn load_from(path: &Path) -> Result<Self> {
@@ -135,11 +148,7 @@ impl AppConfig {
                 temp_path.display()
             )
         })?;
-        // On Windows, `fs::rename` fails if the destination already exists.
-        #[cfg(windows)]
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
+        // `fs::rename` replaces an existing file, on Windows too.
         if let Err(error) = fs::rename(&temp_path, path) {
             let _ = fs::remove_file(&temp_path);
             return Err(error).with_context(|| {
@@ -188,19 +197,6 @@ impl AppConfig {
         self.sort_and_cap_recent();
     }
 
-    pub fn root_person_id(&self, path: &Path) -> Option<PersonId> {
-        let key = normalize_path_string(path);
-        self.root_person_ids
-            .iter()
-            .find(|(stored, _)| paths_equal(stored, &key))
-            .map(|(_, &id)| id)
-    }
-
-    pub fn set_root_person_id(&mut self, path: &Path, person_id: PersonId) {
-        let key = normalize_path_string(path);
-        self.root_person_ids.insert(key, person_id);
-    }
-
     fn sort_and_cap_recent(&mut self) {
         let mut pinned = Vec::new();
         let mut others = Vec::new();
@@ -217,10 +213,6 @@ impl AppConfig {
     }
 
     fn to_json(&self) -> Value {
-        let mut root_ids = Map::new();
-        for (path, id) in &self.root_person_ids {
-            root_ids.insert(path.clone(), json!(id));
-        }
         let mut generations = Map::new();
         for (view, count) in &self.generations_by_view {
             generations.insert(view.clone(), json!(count));
@@ -232,7 +224,6 @@ impl AppConfig {
                 .iter()
                 .map(RecentDatabase::to_json)
                 .collect::<Vec<_>>(),
-            "root_person_ids": Value::Object(root_ids),
             "generations_par_vue": Value::Object(generations),
         })
     }
@@ -258,15 +249,6 @@ impl AppConfig {
             })
             .unwrap_or_default();
         recent_databases.truncate(MAX_RECENT_DATABASES);
-        let root_person_ids = obj
-            .get("root_person_ids")
-            .and_then(Value::as_object)
-            .map(|map| {
-                map.iter()
-                    .filter_map(|(k, v)| v.as_i64().map(|id| (k.clone(), id)))
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default();
         let generations_by_view = obj
             .get("generations_par_vue")
             .and_then(Value::as_object)
@@ -283,7 +265,6 @@ impl AppConfig {
         let mut config = Self {
             last_database,
             recent_databases,
-            root_person_ids,
             generations_by_view,
         };
         config.sort_and_cap_recent();
@@ -437,6 +418,22 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_settings_are_set_aside() {
+        let folder =
+            std::env::temp_dir().join(format!("arbre-gpui-config-bad-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join(CONFIG_FILE_NAME);
+        fs::write(&path, "{ coupé").expect("write");
+        let (config, warning) = AppConfig::load_first(std::slice::from_ref(&path));
+        assert_eq!(config, AppConfig::default());
+        assert!(warning.is_some());
+        assert!(!path.exists());
+        let kept = folder.join("arbre-gpui.illisible.json");
+        assert_eq!(fs::read_to_string(kept).expect("kept"), "{ coupé");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
     fn atomic_save_and_load_round_trip() {
         let temp_dir =
             std::env::temp_dir().join(format!("arbre-gpui-config-io-{}", std::process::id()));
@@ -446,13 +443,11 @@ mod tests {
         let mut config = AppConfig::default();
         let db_path = PathBuf::from("ma_base.db");
         config.record_opened_at(&db_path, "2026-12-25T16:00:00Z".into());
-        config.set_root_person_id(&db_path, 42);
         config.generations_by_view.insert("eventail".into(), 7);
         config.save_to(&config_path).expect("save config");
 
         let loaded = AppConfig::load_from(&config_path).expect("load config");
         assert_eq!(loaded, config);
-        assert_eq!(loaded.root_person_id(&db_path), Some(42));
         assert!(!config_path.with_file_name(".arbre-gpui.json.tmp").exists());
 
         let _ = fs::remove_dir_all(&temp_dir);

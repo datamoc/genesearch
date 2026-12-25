@@ -15,7 +15,8 @@ use crate::model::PersonId;
 
 pub const SCHEMA_SQL: &str = include_str!("../data/schema.sql");
 
-pub const REQUIRED_TABLES: [&str; 8] = [
+/// `parametres` is absent from older databases and created when needed.
+pub const REQUIRED_TABLES: [&str; 7] = [
     "persons",
     "sources",
     "events",
@@ -23,7 +24,6 @@ pub const REQUIRED_TABLES: [&str; 8] = [
     "evidence",
     "research_log",
     "help_requests",
-    "parametres",
 ];
 
 /// Ensure a new database path uses the `.db` extension when none is provided.
@@ -35,17 +35,13 @@ pub fn ensure_db_extension(path: &Path) -> PathBuf {
     }
 }
 
-/// Check that `path` is a readable SQLite database containing all 8 required
-/// tables from `schema.sql`.
+/// Check that `path` is a readable SQLite database containing the required
+/// tables of `schema.sql`.
 pub fn validate_database(path: &Path) -> Result<()> {
     if !path.is_file() {
         bail!("Fichier introuvable : {}", path.display());
     }
-    let connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("Impossible d’ouvrir {} comme base SQLite", path.display()))?;
+    let connection = open_read_only(path)?;
     let mut statement = connection
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .with_context(|| {
@@ -81,16 +77,14 @@ pub fn validate_database(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create a new SQLite database initialized with the embedded `schema.sql` in a
-/// single transaction and record a creation entry in `research_log`.
+/// Create an empty database. Returns the new path of the file it replaced, if any.
 ///
-/// Refuses to overwrite an existing file unless `overwrite` is explicitly true.
-pub fn create_database(path: &Path, overwrite: bool) -> Result<()> {
-    if path.exists() && !overwrite {
-        bail!(
-            "Le fichier {} existe déjà. Confirmation requise pour l’écraser.",
-            path.display()
-        );
+/// The database is built beside the destination and put in place only once
+/// complete: a failure leaves the previous file untouched, and a replaced file
+/// is renamed, never deleted. The database being displayed is refused.
+pub fn create_database(path: &Path, displayed: Option<&Path>) -> Result<Option<PathBuf>> {
+    if displayed.is_some_and(|open| same_file(open, path)) {
+        bail!("Cette base est ouverte dans l’application : choisissez un autre nom.");
     }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -98,11 +92,13 @@ pub fn create_database(path: &Path, overwrite: bool) -> Result<()> {
         fs::create_dir_all(parent)
             .with_context(|| format!("Impossible de créer le dossier {}", parent.display()))?;
     }
-    if path.exists() && overwrite {
-        fs::remove_file(path)
-            .with_context(|| format!("Impossible de remplacer {}", path.display()))?;
-    }
-    let mut connection = Connection::open(path)
+    let draft = draft_path(path)?;
+    let built = build_empty_database(&draft, path);
+    finish_draft(&draft, path, built)
+}
+
+fn build_empty_database(draft: &Path, path: &Path) -> Result<()> {
+    let mut connection = Connection::open(draft)
         .with_context(|| format!("Impossible de créer la base {}", path.display()))?;
     let tx = connection
         .transaction()
@@ -125,8 +121,146 @@ pub fn create_database(path: &Path, overwrite: bool) -> Result<()> {
     )
     .context("Impossible d’écrire dans research_log")?;
     tx.commit()
-        .context("Impossible de valider la transaction de création")?;
+        .context("Impossible de valider la transaction de création")
+}
+
+/// Copy a database, even while another program is writing to it: SQLite makes a
+/// consistent snapshot, which is checked before being put in place.
+/// Returns the new path of the file it replaced, if any.
+pub fn backup_database(source: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+    validate_database(source)?;
+    if same_file(source, destination) {
+        bail!("La copie doit porter un autre nom que la base elle-même.");
+    }
+    let draft = draft_path(destination)?;
+    let copied = copy_database(source, &draft);
+    finish_draft(&draft, destination, copied)
+}
+
+fn copy_database(source: &Path, draft: &Path) -> Result<()> {
+    let count = |connection: &Connection| -> rusqlite::Result<i64> {
+        connection.query_row("SELECT COUNT(*) FROM persons", [], |row| row.get(0))
+    };
+    let original = open_read_only(source)?;
+    let target = draft
+        .to_str()
+        .context("Nom de fichier non pris en charge")?;
+    let expected = count(&original)?;
+    original
+        .execute("VACUUM INTO ?1", params![target])
+        .context("Impossible de copier la base")?;
+    let copy = open_read_only(draft)?;
+    let state: String = copy.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if state != "ok" || count(&copy)? < expected {
+        bail!("La copie est incomplète : elle n’a pas été gardée ({state}).");
+    }
     Ok(())
+}
+
+fn open_read_only(path: &Path) -> Result<Connection> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("Impossible d’ouvrir {} comme base SQLite", path.display()))
+}
+
+/// Path of the file being prepared beside `path`; removes one left by a crash.
+fn draft_path(path: &Path) -> Result<PathBuf> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Nom de fichier absent ou non pris en charge")?;
+    let draft = path.with_file_name(format!(".{name}.en-preparation"));
+    if draft.exists() {
+        fs::remove_file(&draft)
+            .with_context(|| format!("Impossible de retirer {}", draft.display()))?;
+    }
+    Ok(draft)
+}
+
+/// Put a prepared file in place, or drop it when its preparation failed.
+fn finish_draft(draft: &Path, path: &Path, prepared: Result<()>) -> Result<Option<PathBuf>> {
+    let result = prepared.and_then(|()| install(draft, path));
+    if result.is_err() {
+        let _ = fs::remove_file(draft);
+    }
+    result
+}
+
+fn install(draft: &Path, path: &Path) -> Result<Option<PathBuf>> {
+    if !path.exists() {
+        fs::rename(draft, path)
+            .with_context(|| format!("Impossible d’écrire {}", path.display()))?;
+        return Ok(None);
+    }
+    // These files hold recent changes: renaming the database alone would lose them.
+    for suffix in ["-wal", "-journal"] {
+        if sidecar(path, suffix).exists() {
+            bail!(
+                "{} est utilisé par un autre programme. Fermez-le, puis recommencez.",
+                path.display()
+            );
+        }
+    }
+    let kept = kept_path(path);
+    fs::rename(path, &kept)
+        .with_context(|| format!("Impossible de mettre de côté {}", path.display()))?;
+    if let Err(error) = fs::rename(draft, path) {
+        let _ = fs::rename(&kept, path);
+        return Err(error).with_context(|| format!("Impossible d’écrire {}", path.display()));
+    }
+    Ok(Some(kept))
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Unused name for a replaced file: `arbre.avant-remplacement-20261225-164500.db`.
+fn kept_path(path: &Path) -> PathBuf {
+    let text = |part: Option<&std::ffi::OsStr>| {
+        part.and_then(|part| part.to_str())
+            .unwrap_or("db")
+            .to_string()
+    };
+    let (stem, extension) = (text(path.file_stem()), text(path.extension()));
+    let stamp: String = now_iso()
+        .replace('T', "_")
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '_')
+        .collect::<String>()
+        .replace('_', "-");
+    (0..)
+        .map(|n| match n {
+            0 => format!("{stem}.avant-remplacement-{stamp}.{extension}"),
+            _ => format!("{stem}.avant-remplacement-{stamp}-{n}.{extension}"),
+        })
+        .map(|name| path.with_file_name(name))
+        .find(|candidate| !candidate.exists())
+        .expect("an unused name exists")
+}
+
+fn same_file(left: &Path, right: &Path) -> bool {
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// State of a database on disk, to notice changes made by other programs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskState([Option<(SystemTime, u64)>; 2]);
+
+pub fn disk_state(path: &Path) -> DiskState {
+    let state = |path: &Path| {
+        let metadata = fs::metadata(path).ok()?;
+        // An empty -wal file comes and goes with mere readers.
+        (metadata.len() > 0).then_some((metadata.modified().ok()?, metadata.len()))
+    };
+    DiskState([state(path), state(&sidecar(path, "-wal"))])
 }
 
 /// Persist `parametres.racine_person_id` and log the change in `research_log`.
@@ -144,6 +278,10 @@ pub fn set_root_person_id(path: &Path, person_id: PersonId) -> Result<()> {
             |row| row.get(0),
         )
         .with_context(|| format!("La personne n° {person_id} n’existe pas dans la base"))?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)",
+    )
+    .context("Impossible de préparer la table parametres")?;
     tx.execute(
         "INSERT INTO parametres (cle, valeur) VALUES ('racine_person_id', ?1)
          ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
@@ -228,7 +366,7 @@ mod tests {
             let norm = |s: &str| s.replace("\r\n", "\n");
             assert_eq!(norm(SCHEMA_SQL), norm(&expected));
         }
-        for table in REQUIRED_TABLES {
+        for table in REQUIRED_TABLES.into_iter().chain(["parametres"]) {
             assert!(
                 SCHEMA_SQL.contains(&format!("CREATE TABLE IF NOT EXISTS {table}")),
                 "missing table {table} in embedded schema"
@@ -240,7 +378,7 @@ mod tests {
     fn create_database_builds_valid_empty_schema_and_logs() {
         let path = temp_db_path("create");
         let _ = fs::remove_file(&path);
-        create_database(&path, false).expect("create db");
+        assert_eq!(create_database(&path, None).expect("create db"), None);
         validate_database(&path).expect("validate db");
 
         let tree = Tree::load(&path).expect("load empty db");
@@ -252,9 +390,6 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM research_log", [], |row| row.get(0))
             .expect("count log");
         assert_eq!(log_count, 1);
-
-        // Must refuse silent overwrite.
-        assert!(create_database(&path, false).is_err());
 
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
@@ -279,8 +414,10 @@ mod tests {
     fn set_root_person_id_persists_in_parametres() {
         let path = temp_db_path("root");
         let _ = fs::remove_file(&path);
-        create_database(&path, false).expect("create db");
+        create_database(&path, None).expect("create db");
         let conn = Connection::open(&path).expect("open db");
+        // Older databases have no `parametres` table: they stay readable.
+        conn.execute("DROP TABLE parametres", []).expect("drop");
         conn.execute(
             "INSERT INTO persons (id, full_name) VALUES (7, 'Jeanne Dupont')",
             [],
@@ -293,6 +430,55 @@ mod tests {
         assert_eq!(tree.default_racine(), Some(7));
         assert!(set_root_person_id(&path, 999).is_err());
 
+        let _ = fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    fn add_person(path: &Path) {
+        Connection::open(path)
+            .and_then(|conn| {
+                conn.execute("INSERT INTO persons (full_name) VALUES ('Luc Test')", [])
+            })
+            .expect("insert person");
+    }
+
+    #[test]
+    fn replacing_a_database_keeps_the_old_one() {
+        let path = temp_db_path("replace");
+        let folder = path.parent().expect("parent").to_path_buf();
+        create_database(&path, None).expect("create db");
+        add_person(&path);
+
+        assert!(create_database(&path, Some(&path)).is_err());
+        assert_eq!(Tree::load(&path).expect("untouched").len(), 1);
+
+        // Unsaved changes of another program: nothing moves.
+        let journal = sidecar(&path, "-journal");
+        fs::write(&journal, b"x").expect("write journal");
+        assert!(create_database(&path, None).is_err());
+        fs::remove_file(&journal).expect("remove journal");
+        assert_eq!(Tree::load(&path).expect("untouched").len(), 1);
+
+        let kept = create_database(&path, None).expect("replace");
+        assert_eq!(Tree::load(&path).expect("new").len(), 0);
+        assert_eq!(Tree::load(&kept.expect("kept")).expect("old").len(), 1);
+        assert_eq!(fs::read_dir(&folder).expect("folder").count(), 2);
+        let _ = fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn backup_is_complete_and_never_overwrites_the_source() {
+        let path = temp_db_path("backup");
+        create_database(&path, None).expect("create db");
+        add_person(&path);
+        let before = disk_state(&path);
+        let copy = path.with_file_name("l’été.db");
+        assert_eq!(backup_database(&path, &copy).expect("backup"), None);
+        assert_eq!(Tree::load(&copy).expect("copy").len(), 1);
+        assert_eq!(disk_state(&path), before);
+        assert!(backup_database(&path, &path).is_err());
+
+        add_person(&path);
+        assert_ne!(disk_state(&path), before);
         let _ = fs::remove_dir_all(path.parent().expect("parent"));
     }
 

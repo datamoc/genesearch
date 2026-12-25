@@ -44,6 +44,9 @@ pub struct GenealogyApp {
     tree: Arc<Tree>,
     database_path: Option<PathBuf>,
     database_label: SharedString,
+    disk_state: crate::services::DiskState,
+    /// Another program changed the database since it was read.
+    database_changed: bool,
     app_config: crate::config::AppConfig,
     file_menu_open: bool,
     root_picker_open: bool,
@@ -65,6 +68,8 @@ pub struct GenealogyApp {
     generation_limit: usize,
     /// Ancestor fan: fade links that were not read on a record.
     fan_shows_proofs: bool,
+    /// Ancestor fan: draw a dotted cell for each unknown parent.
+    fan_shows_missing: bool,
     kinship_target: Option<PersonId>,
     kinship_target_pinned: bool,
     selected_place: Option<String>,
@@ -84,11 +89,12 @@ pub struct GenealogyApp {
     content_width: f32,
     /// Proof notes shown in full.
     open_notes: HashSet<String>,
-    /// Computed on first use: the tree never changes while the window is open.
+    /// Computed on first use, and again after a reload.
     statistics: OnceCell<crate::view_model::Statistics>,
     map_data: OnceCell<views::MapData>,
     _search_subscription: Subscription,
     _root_search_subscription: Subscription,
+    _activation_subscription: Subscription,
 }
 
 impl GenealogyApp {
@@ -144,6 +150,15 @@ impl GenealogyApp {
             .as_deref()
             .map(|path| path.display().to_string())
             .unwrap_or_default();
+        let disk_state = database_path
+            .as_deref()
+            .map(crate::services::disk_state)
+            .unwrap_or_default();
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.check_database_on_disk(cx);
+            }
+        });
         let records = match database_path.as_deref() {
             Some(path) => crate::records::Records::build(&tree, crate::database_folder(path)),
             None => crate::records::Records::build(&tree, std::path::Path::new(".")),
@@ -165,6 +180,8 @@ impl GenealogyApp {
             tree,
             database_path,
             database_label: database_label.into(),
+            disk_state,
+            database_changed: false,
             app_config,
             file_menu_open: false,
             root_picker_open: false,
@@ -188,6 +205,7 @@ impl GenealogyApp {
             pan: None,
             generation_limit: 4,
             fan_shows_proofs: true,
+            fan_shows_missing: true,
             kinship_target: current_id,
             kinship_target_pinned: false,
             selected_place: None,
@@ -202,6 +220,7 @@ impl GenealogyApp {
                 .unwrap_or_else(|error| crate::geo::GeoData::unavailable(error.to_string())),
             _search_subscription: search_subscription,
             _root_search_subscription: root_search_subscription,
+            _activation_subscription: activation_subscription,
         }
     }
 

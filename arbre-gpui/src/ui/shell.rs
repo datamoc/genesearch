@@ -22,7 +22,9 @@ actions!(
         ZoomOut,
         ZoomReset,
         ToggleDetails,
-        OpenDatabase
+        OpenDatabase,
+        NewDatabase,
+        ReloadDatabase
     ]
 );
 
@@ -43,6 +45,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-0", ZoomReset, Some(CONTEXT)),
         KeyBinding::new("ctrl-d", ToggleDetails, Some(CONTEXT)),
         KeyBinding::new("ctrl-o", OpenDatabase, Some(CONTEXT)),
+        KeyBinding::new("ctrl-n", NewDatabase, Some(CONTEXT)),
+        KeyBinding::new("f5", ReloadDatabase, Some(CONTEXT)),
     ]);
 }
 
@@ -161,7 +165,7 @@ impl GenealogyApp {
                     .when(!folder.is_empty(), |box_el| {
                         box_el.child(div().truncate().child(folder))
                     })
-                    .child("Lecture seule"),
+                    .child("Les fiches ne sont pas modifiables ici"),
             )
     }
 
@@ -395,26 +399,35 @@ impl gpui::Render for GenealogyApp {
             .on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_details(cx)))
             .on_action(cx.listener(|this, _: &OpenDatabase, window, cx| {
                 this.prompt_open_database(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewDatabase, window, cx| {
+                this.prompt_new_database(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ReloadDatabase, window, cx| {
+                this.reload_database(window, cx);
             }));
 
         if self.database_path.is_none() {
             return root
                 .flex_col()
-                .when_some(self.status_banner(cx), |el, banner| el.child(banner))
+                .children(self.database_changed_banner(cx))
+                .children(self.status_banner(cx))
                 .child(self.welcome_screen(cx));
         }
 
         if self.tree.is_empty() {
             return root
                 .flex_col()
-                .when_some(self.status_banner(cx), |el, banner| el.child(banner))
+                .children(self.database_changed_banner(cx))
+                .children(self.status_banner(cx))
                 .child(self.empty_database_screen(cx));
         }
 
         let Some(person) = self.tree.person(self.current_id).cloned() else {
             return root
                 .flex_col()
-                .when_some(self.status_banner(cx), |el, banner| el.child(banner))
+                .children(self.database_changed_banner(cx))
+                .children(self.status_banner(cx))
                 .child(
                     div()
                         .flex_1()
@@ -433,7 +446,8 @@ impl gpui::Render for GenealogyApp {
                     .flex()
                     .flex_col()
                     .child(self.top_bar(cx))
-                    .when_some(self.status_banner(cx), |el, banner| el.child(banner))
+                    .children(self.database_changed_banner(cx))
+                    .children(self.status_banner(cx))
                     .child(
                         div()
                             .flex_1()

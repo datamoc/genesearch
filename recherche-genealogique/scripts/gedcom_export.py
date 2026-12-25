@@ -3,400 +3,339 @@
 
 Usage: python gedcom_export.py investigation.db tree_out.ged [--complet] [--vivants] [--journal]
 
-Default export: persons, events and relations (époux, parent); certainty levels A/B/C stay in
-the database. With --complet the export also carries sources (SOUR records), proofs as source
-citations (QUAY mapped from A/B/C, claim, reader and transcription in NOTE/CONT), every event
-kind (unknown kinds as EVEN/TYPE), event details, birth names, original GEDCOM ids, images
-(OBJE FILE) and relation proofs. A proof without source keeps its certainty level in the NOTE
-text. Probably living people are MASKED by default (name, dates,
-places, sensitive links and texts mentioning them); --vivants disables masking for a local
-backup only. --journal adds research log and help requests as custom _LOG/_HELP records.
+Probably living people are MASKED by default in every mode (name, dates, places, links and
+texts naming them); --vivants disables masking, for a local file only.
+
+Default export: persons, events and relations; certainty levels A/B/C stay in the database.
+With --complet the export also carries sources (SOUR records), proofs as source citations
+(QUAY mapped from A/B/C), every event kind (unknown kinds as EVEN/TYPE), event details, birth
+names, original GEDCOM ids and images (OBJE FILE). Tags starting with an underscore repeat what
+GEDCOM cannot say (_CERT, _CLAIM, _READER, _NOTES, _REL, _FOR…): other programs ignore them and
+`gedcom_import.py --restaurer` reads them back. --journal adds research log and help requests.
 """
+import os
 import sqlite3
 import sys
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import i18n  # noqa: E402
+from gedcom_masque import FuiteDetectee, Masque  # noqa: E402
+from gedcom_texte import (  # noqa: E402
+    QUAY, TAGS, UNIONS, build_families, clean, identifiants, ligne_note, mariages_par_famille,
+)
 from i18n import tr  # noqa: E402
 
-TAGS = {
-    "naissance": "BIRT", "baptême": "CHR", "décès": "DEAT", "inhumation": "BURI",
-    "profession": "OCCU", "résidence": "RESI", "émigration": "EMIG", "immigration": "IMMI",
-    "recensement": "CENS",
-}
-
-QUAY = {"A": "3", "B": "2", "C": "1"}  # primary / secondary / questionable
-
-LARGEUR = 200  # caractères max par ligne GEDCOM (CONT pour la suite)
+ENTETE = ["0 HEAD", "1 SOUR recherche-genealogique", "1 GEDC", "2 VERS 5.5.1",
+          "2 FORM LINEAGE-LINKED", "1 CHAR UTF-8"]
 
 
-def clean(text) -> str:
-    return " ".join(str(text).split()) if text else ""
+def chemin_base(conn) -> str:
+    return next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
 
 
-def ligne_note(niveau: int, tag: str, texte: str) -> list:
-    """Émet une ligne NOTE/TITL... découpée en CONT si trop étendue (coupure aux espaces,
-    puis forcée pour les mots dépassant la limite, ex. URL)."""
-    texte = clean(texte)
-    if not texte:
-        return []
-    morceaux, courant = [], ""
-    for mot in texte.split(" "):
-        while len(mot) > LARGEUR:  # mot insécable au-delà de la limite : coupure forcée
-            if courant:
-                morceaux.append(courant)
-                courant = ""
-            morceaux.append(mot[:LARGEUR])
-            mot = mot[LARGEUR:]
-        if len(courant) + len(mot) + 1 > LARGEUR:
-            morceaux.append(courant)
-            courant = mot
-        else:
-            courant = f"{courant} {mot}".strip()
-    if courant:
-        morceaux.append(courant)
-    lignes = [f"{niveau} {tag} {morceaux[0]}"]
-    lignes += [f"{niveau + 1} CONT {m}" for m in morceaux[1:]]
-    return lignes
+def ecrire(lines: list, out_path: Path, masque: Masque) -> None:
+    """Écrit à côté, contrôle, puis met en place : un export refusé ne laisse aucun fichier."""
+    out_path = Path(out_path)
+    provisoire = out_path.with_name(out_path.name + ".provisoire")
+    try:
+        provisoire.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        masque.controler(provisoire)
+        os.replace(provisoire, out_path)
+    finally:
+        provisoire.unlink(missing_ok=True)
 
 
-def build_families(conn):
-    """Regroupe en familles : un couple (époux) + enfants communs, ou parent(s) seul(s) + enfants."""
-    parents_of = {}
-    for r in conn.execute("SELECT person_a, person_b FROM relations WHERE kind='parent'"):
-        parents_of.setdefault(r["person_b"], set()).add(r["person_a"])
-    fams, used = [], set()
-    seen = set()
-    for r in conn.execute("SELECT person_a, person_b FROM relations WHERE kind IN ('époux', 'union') ORDER BY id"):
-        pair = frozenset((r["person_a"], r["person_b"]))
-        if pair in seen:
+class Lecture:
+    """Tables utiles, chargées une fois, et familles dont les membres masqués sont retirés."""
+
+    def __init__(self, conn, masque: Masque):
+        self.persons = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM persons ORDER BY id")}
+        self.evenements = {}
+        for r in conn.execute("SELECT * FROM events ORDER BY id"):
+            self.evenements.setdefault(r["person_id"], []).append(dict(r))
+        self.fams = build_families(conn)
+        self.mariages, self.mariages_restants = mariages_par_famille(self.fams, self.evenements)
+        self.valides, self.fams_of, self.famc_of = {}, {}, {}
+        for i, (members, children) in enumerate(self.fams, 1):
+            membres = [m for m in members if m not in masque.vivants]
+            enfants = [c for c in children if c not in masque.vivants]
+            if not membres and not enfants:
+                continue
+            self.valides[i] = (membres, enfants)
+            for m in membres:
+                self.fams_of.setdefault(m, []).append(i)
+            for c in enfants:
+                self.famc_of.setdefault(c, []).append(i)
+
+    def role(self, pid) -> str:
+        return "WIFE" if self.persons[pid]["sex"] == "F" else "HUSB"
+
+
+def lignes_nom(p) -> list:
+    # La barre oblique délimite le nom de famille en GEDCOM : elle ne peut pas en faire partie.
+    given, surname = (clean(p[c]).replace("/", "-") for c in ("given_names", "surname"))
+    if not (given or surname):
+        given = clean(p["full_name"]).replace("/", "-")
+    return ligne_note(1, "NAME", f"{given} /{surname}/")
+
+
+def lignes_date_lieu(e, masque: Masque) -> list:
+    return (ligne_note(2, "DATE", masque.texte(clean(e["date"])))
+            + ligne_note(2, "PLAC", masque.texte(clean(e["place"]))))
+
+
+def export_simple(conn, out_path: Path, mask: bool = True) -> tuple:
+    """Export par défaut : personnes, événements standards, familles, notes. Vivants masqués."""
+    masque = Masque(chemin_base(conn), mask)
+    base = Lecture(conn, masque)
+    lines = list(ENTETE)
+    for pid, p in base.persons.items():
+        lines.append(f"0 @I{pid}@ INDI")
+        if pid in masque.vivants:
+            lines.append(f"1 NAME {tr('exp.masked.name')}")
             continue
-        seen.add(pair)
-        children = sorted(c for c, ps in parents_of.items() if pair <= ps)
-        used.update(children)
-        fams.append((sorted(pair), children))
-    singles = {}
-    for c, ps in parents_of.items():
-        if c not in used:
-            singles.setdefault(frozenset(ps), []).append(c)
-    fams += [(sorted(ps), sorted(children)) for ps, children in singles.items()]
-    return fams
-
-
-def export_simple(conn, out_path: Path) -> tuple:
-    """Export par défaut (inchangé) : personnes, événements standards, familles, notes."""
-    persons = conn.execute("SELECT * FROM persons ORDER BY id").fetchall()
-    sex = {p["id"]: p["sex"] for p in persons}
-    fams = build_families(conn)
-    fams_of, famc_of = {}, {}
-    for i, (members, children) in enumerate(fams, 1):
-        for m in members:
-            fams_of.setdefault(m, []).append(i)
-        for c in children:
-            famc_of.setdefault(c, []).append(i)
-
-    lines = ["0 HEAD", "1 SOUR recherche-genealogique", "1 GEDC", "2 VERS 5.5.1", "2 FORM LINEAGE-LINKED",
-             "1 CHAR UTF-8"]
-
-    for p in persons:
-        given, surname = clean(p["given_names"]), clean(p["surname"])
-        if not (given or surname):
-            given = clean(p["full_name"])
-        lines.append(f"0 @I{p['id']}@ INDI")
-        lines += ligne_note(1, "NAME", f"{given} /{surname}/")
+        lines += lignes_nom(p)
         if p["sex"]:
             lines.append(f"1 SEX {p['sex']}")
-        for e in conn.execute("SELECT * FROM events WHERE person_id=? ORDER BY id", (p["id"],)):
+        for e in base.evenements.get(pid, []):
             tag = TAGS.get(e["kind"])
-            if not tag:
+            if e["id"] in base.mariages_restants:
+                lines += ["1 EVEN", f"2 TYPE {e['kind']}"]
+            elif not tag:
                 continue  # le mariage est exporté dans la famille (FAM)
-            if tag == "OCCU" and e["details"]:
-                lines += ligne_note(1, tag, e["details"])
             else:
-                lines.append(f"1 {tag}")
-            if e["date"]:
-                lines += ligne_note(2, "DATE", e["date"])
-            if e["place"]:
-                lines += ligne_note(2, "PLAC", e["place"])
-        for f in fams_of.get(p["id"], []):
-            lines.append(f"1 FAMS @F{f}@")
-        for f in famc_of.get(p["id"], []):
-            lines.append(f"1 FAMC @F{f}@")
-        if p["notes"]:
-            lines.append(f"1 NOTE {clean(p['notes'])}")
-
-    for i, (members, children) in enumerate(fams, 1):
+                metier = ligne_note(1, tag, masque.texte(e["details"])) if tag == "OCCU" else []
+                lines += metier or [f"1 {tag}"]
+            lines += lignes_date_lieu(e, masque)
+        lines += [f"1 FAMS @F{f}@" for f in base.fams_of.get(pid, [])]
+        lines += [f"1 FAMC @F{f}@" for f in base.famc_of.get(pid, [])]
+        lines += ligne_note(1, "NOTE", masque.texte(p["notes"]))
+    for i, (membres, enfants) in base.valides.items():
         lines.append(f"0 @F{i}@ FAM")
-        for m in members:
-            lines.append(f"1 {'WIFE' if sex.get(m) == 'F' else 'HUSB'} @I{m}@")
-        for c in children:
-            lines.append(f"1 CHIL @I{c}@")
-        if len(members) == 2:
-            marr = conn.execute(
-                "SELECT date, place FROM events WHERE kind='mariage' AND person_id IN (?,?) ORDER BY id LIMIT 1",
-                members).fetchone()
-            if marr:
+        lines += [f"1 {base.role(m)} @I{m}@" for m in membres]
+        lines += [f"1 CHIL @I{c}@" for c in enfants]
+        if len(membres) == 2:
+            for groupe in base.mariages.get(i, []):
                 lines.append("1 MARR")
-                if marr["date"]:
-                    lines += ligne_note(2, "DATE", marr["date"])
-                if marr["place"]:
-                    lines += ligne_note(2, "PLAC", marr["place"])
-
+                lines += lignes_date_lieu(groupe[0], masque)
     lines.append("0 TRLR")
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(persons), len(fams)
+    ecrire(lines, out_path, masque)
+    return len(base.persons), len(base.valides)
+
+
+class ExportComplet:
+    def __init__(self, conn, masque: Masque):
+        self.conn, self.masque = conn, masque
+        self.base = Lecture(conn, masque)
+        self.sources = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM sources")}
+        self.refs = identifiants(self.base.persons)
+        self.n_citations = 0
+        self.preuves_event, self.preuves_rel, self.preuves_libres = {}, {}, []
+        for row in map(dict, conn.execute("SELECT * FROM evidence ORDER BY id")):
+            if row["event_id"] is not None:
+                self.preuves_event.setdefault(row["event_id"], []).append(row)
+            elif row["relation_id"] is not None:
+                self.preuves_rel.setdefault(row["relation_id"], []).append(row)
+            else:
+                self.preuves_libres.append(row)
+
+    def racine(self):
+        """Personne racine (sosa 1), ou None : table absente (base ancienne) ou valeur invalide."""
+        try:
+            row = self.conn.execute(
+                "SELECT valeur FROM parametres WHERE cle='racine_person_id'").fetchone()
+            return int(row["valeur"]) if row and row["valeur"] else None
+        except (sqlite3.OperationalError, ValueError):
+            return None
+
+    def citation(self, preuve, niveau: int, extra=()) -> list:
+        """Une preuve : lisible par tout logiciel (SOUR, PAGE, QUAY, NOTE), et relisible à l'identique."""
+        self.n_citations += 1
+        masque, n = self.masque, niveau + 1
+        certitude = (preuve["certainty"] or "").strip().upper()
+        notes = preuve["notes"] or ""
+        refutee = notes.lstrip().upper().startswith(("[RÉFUTÉ", "[REFUTE"))
+        corps = " ".join(x for x in (preuve["claim"], f"({preuve['reader']})" if preuve["reader"] else "",
+                                     notes) if x)
+        source = self.sources.get(preuve["source_id"])
+        if source:
+            lignes = [f"{niveau} SOUR @S{source['id']}@"]
+            lignes += ligne_note(n, "PAGE", masque.texte(clean(source["reference"])))
+            if certitude in QUAY:
+                # Une preuve réfutée ne doit pas passer pour bonne dans un autre logiciel.
+                lignes.append(f"{n} QUAY {'0' if refutee else QUAY[certitude]}")
+        else:
+            # Pas de source : pas de citation possible, donc une NOTE qui garde le niveau.
+            lignes, n = [f"{niveau} SOUR {tr('exp.nosource')}"], niveau + 1
+            if certitude:
+                corps = f"{tr('exp.certainty', level=certitude)} — {corps}"
+        lignes += ligne_note(n, "NOTE", masque.texte(corps))
+        if certitude:
+            lignes.append(f"{n} _CERT {certitude}")
+        for tag, valeur in (("_CLAIM", preuve["claim"]), ("_READER", preuve["reader"]), ("_NOTES", notes)):
+            lignes += ligne_note(n, tag, masque.texte(valeur))
+        return lignes + [f"{n} {x}" for x in extra]
+
+    def evenement(self, e) -> list:
+        tag, details = TAGS.get(e["kind"]), self.masque.texte(e["details"])
+        if tag == "OCCU" and details:
+            lignes = ligne_note(1, tag, details)  # le métier est la valeur même de OCCU
+        else:
+            lignes = [f"1 {tag}"] if tag else ["1 EVEN"] + ligne_note(2, "TYPE", self.masque.texte(e["kind"]))
+        lignes += lignes_date_lieu(e, self.masque)
+        if tag != "OCCU":
+            lignes += ligne_note(2, "NOTE", details)
+        for preuve in self.preuves_event.get(e["id"], []):
+            lignes += self.citation(preuve, 2)
+        return lignes
+
+    def personne(self, pid, p, racine) -> list:
+        lignes = [f"0 {self.refs[pid]} INDI"]
+        if pid == racine:
+            lignes.append("1 _ROOT Y")
+        if pid in self.masque.vivants:
+            return lignes + [f"1 NAME {tr('exp.masked.name')}"]
+        lignes += lignes_nom(p)
+        if p["birth_name"] and clean(p["birth_name"]) != clean(p["full_name"]):
+            lignes += ligne_note(2, "NICK", self.masque.texte(p["birth_name"]))
+        compose = " ".join(x for x in (clean(p["given_names"]), clean(p["surname"]).upper())
+                           if x).replace("/", "-")
+        if p["full_name"] != compose:
+            lignes += ligne_note(2, "_FULL", self.masque.texte(p["full_name"]))
+        if p["sex"]:
+            lignes.append(f"1 SEX {p['sex']}")
+        for e in self.base.evenements.get(pid, []):
+            if e["kind"] != "mariage" or e["id"] in self.base.mariages_restants:
+                lignes += self.evenement(e)
+        lignes += [f"1 FAMS @F{f}@" for f in self.base.fams_of.get(pid, [])]
+        lignes += [f"1 FAMC @F{f}@" for f in self.base.famc_of.get(pid, [])]
+        return lignes + ligne_note(1, "NOTE", self.masque.texte(p["notes"]))
+
+    def mariage(self, groupe) -> list:
+        """Un mariage du couple ; _FOR dit chez quel époux chaque événement est enregistré."""
+        lignes = ["1 MARR"] + lignes_date_lieu(groupe[0], self.masque)
+        for e in groupe:
+            ref = self.refs[e["person_id"]]
+            lignes.append(f"2 _FOR {ref}")
+            details = ligne_note(3, "NOTE", self.masque.texte(e["details"]))
+            lignes += details
+            for preuve in self.preuves_event.get(e["id"], []):
+                lignes += self.citation(preuve, 2, [f"_FOR {ref}"])
+        textes = dict.fromkeys(self.masque.texte(e["details"]) for e in groupe if e["details"])
+        for texte in textes:
+            lignes += ligne_note(2, "NOTE", texte)
+        return lignes
+
+    def familles(self) -> list:
+        base, vivants, lignes = self.base, self.masque.vivants, []
+        relations, unis = {}, set()
+        paires = {frozenset(m): i for i, (m, _) in enumerate(base.fams, 1) if len(m) == 2}
+        filiations = {(m, c): i for i, (ms, cs) in enumerate(base.fams, 1) for c in cs for m in ms}
+        for r in self.conn.execute("SELECT id, person_a, person_b, kind FROM relations ORDER BY id"):
+            a, b = r["person_a"], r["person_b"]
+            if a in vivants or b in vivants:
+                continue  # la preuve décrirait le lien d'une personne masquée
+            i = paires.get(frozenset((a, b))) if r["kind"] in UNIONS else filiations.get((a, b))
+            if i and r["kind"] in UNIONS:
+                unis.add(i)
+            if i:
+                relations.setdefault(i, []).append(r)
+        for i, (membres, enfants) in base.valides.items():
+            lignes.append(f"0 @F{i}@ FAM")
+            lignes += [f"1 {base.role(m)} {self.refs[m]}" for m in membres]
+            lignes += [f"1 CHIL {self.refs[c]}" for c in enfants]
+            if len(membres) == 2:
+                if i not in unis:
+                    lignes.append("1 _COPARENTS Y")  # parents du même enfant, sans union dans la base
+                for groupe in base.mariages.get(i, []):
+                    lignes += self.mariage(groupe)
+            for r in relations.get(i, []):
+                lien = f"_REL {r['kind']} {self.refs[r['person_a']]} {self.refs[r['person_b']]}"
+                for preuve in self.preuves_rel.get(r["id"], []):
+                    lignes += self.citation(preuve, 1, [lien])
+        return lignes
+
+    def notices_sources(self) -> list:
+        lignes, masque = [], self.masque
+        for sid, src in self.sources.items():
+            lignes.append(f"0 @S{sid}@ SOUR")
+            if masque.nomme_un_vivant(src["label"], src["reference"], src["url"], src["local_file"]):
+                lignes.append(f"1 TITL {tr('exp.masked.note')}")
+                continue
+            lignes += ligne_note(1, "TITL", src["label"] or src["reference"] or f"Source {sid}")
+            lignes += ligne_note(1, "ABBR", src["reference"])
+            lignes += ligne_note(1, "NOTE", src["url"])
+            lignes += ligne_note(1, "_URL", src["url"])
+            lignes += ligne_note(1, "_CONSULTED", src["consulted"])
+            for f in (f.strip() for f in (src["local_file"] or "").split(";") if f.strip()):
+                lignes += ["1 OBJE"] + ligne_note(2, "FILE", f)
+        return lignes
+
+    def journal(self) -> list:
+        lignes = []
+        for table, prefixe, tag, jour, champs in (
+                ("research_log", "L", "_LOG", "searched_on", ("base", "query", "period", "result", "next_step")),
+                ("help_requests", "H", "_HELP", "asked_on", ("request", "answer", "status"))):
+            for r in self.conn.execute(f"SELECT * FROM {table} ORDER BY id"):
+                lignes.append(f"0 @{prefixe}{r['id']}@ {tag}")
+                lignes += ligne_note(1, "DATE", clean(r[jour]))
+                lignes += ligne_note(1, "NOTE", self.masque.texte(" | ".join(r[c] for c in champs if r[c])))
+        return lignes
 
 
 def export_complet(conn, db_path: Path, out_path: Path, mask: bool, journal: bool) -> dict:
-    """Export complet : sources, preuves (QUAY + transcriptions), tous les événements,
-    images, identifiants d'origine ; vivants masqués sauf si mask=False."""
-    from analyse_arbre import Tree
-    from rapport_preuves import living_people, name_pattern, fold
-
-    tree = Tree(str(db_path))
-    try:
-        vivant = living_people(tree, date.today().year) if mask else set()
-        pattern = name_pattern(tree, vivant) if mask and vivant else None
-    finally:
-        tree.db.close()  # Tree loads everything in __init__; release the file lock
-
-    def sensible(*textes) -> bool:
-        return bool(pattern) and any(pattern.search(fold(t)) for t in textes if t)
-
-    def texte_brut(text) -> str:
-        """Texte nettoyé, ou marqueur de masquage s'il nomme une personne vivante."""
-        if not text:
-            return ""
-        return tr("exp.masked.note") if sensible(text) else clean(text)
-
-    # Preuves indexées par événement et par relation
-    prev_event, prev_rel = {}, {}
-    for row in conn.execute(
-            "SELECT id, claim, event_id, relation_id, source_id, certainty, reader, notes "
-            "FROM evidence ORDER BY id"):
-        row = dict(row)
-        if row["event_id"] is not None:
-            prev_event.setdefault(row["event_id"], []).append(row)
-        if row["relation_id"] is not None:
-            prev_rel.setdefault(row["relation_id"], []).append(row)
-
-    sources = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM sources")}
-    persons = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM persons ORDER BY id")}
-    sex = {pid: p["sex"] for pid, p in persons.items()}
-
-    racine = None  # personne racine (sosa 1), tag custom _ROOT dans l'export
-    try:
-        row = conn.execute("SELECT valeur FROM parametres WHERE cle='racine_person_id'").fetchone()
-        racine = int(row["valeur"]) if row and row["valeur"] else None
-    except (sqlite3.OperationalError, ValueError):
-        pass  # table parametres absente (bases anciennes) ou valeur invalide
-
-    def ref_indi(pid) -> str:
-        gid = (persons[pid]["gedcom_id"] or "").strip().strip("@")
-        return f"@{gid}@" if gid else f"@I{pid}@"
-
-    def ref_source(sid) -> str:
-        return f"@S{sid}@"
-
-    def citation(preuve, niveau: int) -> list:
-        """Citation d'une preuve : SOUR + PAGE + QUAY + NOTE (claim, lecteur, transcription)."""
-        corps = " ".join(x for x in (preuve["claim"],
-                                    f"({preuve['reader']})" if preuve["reader"] else "",
-                                    preuve["notes"] or "") if x)
-        lignes = []
-        sid = preuve["source_id"]
-        if sid and sid in sources:
-            lignes.append(f"{niveau} SOUR {ref_source(sid)}")
-            src = sources[sid]
-            if src["reference"] and not sensible(src["reference"]):
-                lignes += ligne_note(niveau + 1, "PAGE", src["reference"])
-            quay = QUAY.get((preuve["certainty"] or "").upper())
-            if quay:
-                lignes.append(f"{niveau + 1} QUAY {quay}")
-            lignes += ligne_note(niveau + 1, "NOTE", texte_brut(corps))
-        else:
-            # No source: no SOUR citation is possible, so keep the certainty
-            # level in the NOTE text instead of losing it.
-            if preuve["certainty"]:
-                corps = f"{tr('exp.certainty', level=preuve['certainty'])} — {corps}"
-            lignes += ligne_note(niveau + 1, "NOTE", texte_brut(corps))
-        return lignes
-
-    # Familles + table relation -> famille
-    fams = build_families(conn)
-    pair_fam, parent_fam = {}, {}
-    for i, (members, children) in enumerate(fams, 1):
-        if len(members) == 2:
-            pair_fam[frozenset(members)] = i
-        for c in children:
-            for m in members:
-                parent_fam[(m, c)] = i
-    rel_par_fam = {}
-    for r in conn.execute("SELECT id, person_a, person_b, kind FROM relations"):
-        if r["kind"] in ("époux", "union"):
-            f = pair_fam.get(frozenset((r["person_a"], r["person_b"])))
-        elif r["kind"] == "parent":
-            f = parent_fam.get((r["person_a"], r["person_b"]))
-        else:
-            f = None
-        if f:
-            rel_par_fam.setdefault(f, []).append(r["id"])
-
-    # Première passe : familles valides (membres/enfants non masqués) et liens INDI
-    fams_valides, fams_of, famc_of = {}, {}, {}
-    for i, (members, children) in enumerate(fams, 1):
-        membres = [m for m in members if m not in vivant]
-        enfants = [c for c in children if c not in vivant]
-        if not membres and not enfants:
-            continue
-        fams_valides[i] = (membres, enfants)
-        for m in membres:
-            fams_of.setdefault(m, []).append(i)
-        for c in enfants:
-            famc_of.setdefault(c, []).append(i)
-
-    lines = ["0 HEAD", "1 SOUR recherche-genealogique", "1 GEDC", "2 VERS 5.5.1",
-             "2 FORM LINEAGE-LINKED", "1 CHAR UTF-8"]
-    n_citations = 0
-
-    # --- Personnes (avec liens FAMS/FAMC vers les familles valides) ---
-    for pid, p in persons.items():
-        lines.append(f"0 {ref_indi(pid)} INDI")
-        if pid == racine:
-            lines.append("1 _ROOT Y")  # personne racine (sosa 1), tag custom
-        if pid in vivant:
-            lines.append(f"1 NAME {tr('exp.masked.name')}")
-            continue
-        given, surname = clean(p["given_names"]), clean(p["surname"])
-        if not (given or surname):
-            given = clean(p["full_name"])
-        lines += ligne_note(1, "NAME", f"{given} /{surname}/")
-        if p["birth_name"] and clean(p["birth_name"]) != clean(p["full_name"]):
-            lines += ligne_note(2, "NICK", p["birth_name"])
-        if p["sex"]:
-            lines.append(f"1 SEX {p['sex']}")
-        for e in conn.execute("SELECT * FROM events WHERE person_id=? ORDER BY id", (pid,)):
-            e = dict(e)
-            if e["kind"] == "mariage":
-                continue  # exporté dans la famille (FAM)
-            tag = TAGS.get(e["kind"])
-            if tag:
-                lines.append(f"1 {tag}")
-            else:
-                lines.append("1 EVEN")
-                lines += ligne_note(2, "TYPE", e["kind"])
-            if e["date"]:
-                lines += ligne_note(2, "DATE", e["date"])
-            if e["place"]:
-                lines += ligne_note(2, "PLAC", e["place"])
-            if e["details"]:
-                lines += ligne_note(2, "NOTE", texte_brut(e["details"]))
-            for preuve in prev_event.get(e["id"], []):
-                lines += citation(preuve, 2)
-                n_citations += 1
-        for f in fams_of.get(pid, []):
-            lines.append(f"1 FAMS @F{f}@")
-        for f in famc_of.get(pid, []):
-            lines.append(f"1 FAMC @F{f}@")
-        if p["notes"]:
-            lines += ligne_note(1, "NOTE", texte_brut(p["notes"]))
-
-    # --- Familles ---
-    for i, (membres, enfants) in fams_valides.items():
-        lines.append(f"0 @F{i}@ FAM")
-        for m in membres:
-            lines.append(f"1 {'WIFE' if sex.get(m) == 'F' else 'HUSB'} {ref_indi(m)}")
-        for c in enfants:
-            lines.append(f"1 CHIL {ref_indi(c)}")
-        if len(membres) == 2:
-            marr = conn.execute(
-                "SELECT id, date, place FROM events WHERE kind='mariage' AND person_id IN (?,?) "
-                "ORDER BY id LIMIT 1", membres).fetchone()
-            if marr and not sensible(marr["date"], marr["place"]):
-                lines.append("1 MARR")
-                if marr["date"]:
-                    lines += ligne_note(2, "DATE", marr["date"])
-                if marr["place"]:
-                    lines += ligne_note(2, "PLAC", marr["place"])
-                for preuve in prev_event.get(marr["id"], []):
-                    lines += citation(preuve, 2)
-                    n_citations += 1
-        for rid in rel_par_fam.get(i, []):
-            for preuve in prev_rel.get(rid, []):
-                lines += citation(preuve, 1)
-                n_citations += 1
-
-    # --- Sources ---
-    n_sources = 0
-    for sid, src in sources.items():
-        lines.append(f"0 {ref_source(sid)} SOUR")
-        if sensible(src["label"], src["reference"], src["url"]):
-            lines.append(f"1 TITL {tr('exp.masked.note')}")
-            n_sources += 1
-            continue
-        lines += ligne_note(1, "TITL", src["label"] or src["reference"] or f"Source {sid}")
-        if src["reference"]:
-            lines += ligne_note(1, "ABBR", src["reference"])
-        if src["url"]:
-            lines += ligne_note(1, "NOTE", src["url"])
-        if src["consulted"]:
-            lines += ligne_note(1, "NOTE", src["consulted"])
-        for f in (f.strip() for f in (src["local_file"] or "").split(";") if f.strip()):
-            lines.append("1 OBJE")
-            lines += ligne_note(2, "FILE", f)
-        n_sources += 1
-
-    # --- Journal de recherche et demandes d'aide (option) ---
-    n_journal = 0
-    if journal:
-        for r in conn.execute("SELECT * FROM research_log ORDER BY id"):
-            corps = " | ".join(x for x in (r["base"], r["query"], r["period"] or "",
-                                           r["result"], r["next_step"] or "") if x)
-            lines.append(f"0 @L{r['id']}@ _LOG")
-            if r["searched_on"]:
-                lines.append(f"1 DATE {clean(r['searched_on'])}")
-            lines += ligne_note(1, "NOTE", texte_brut(corps))
-            n_journal += 1
-        for r in conn.execute("SELECT * FROM help_requests ORDER BY id"):
-            corps = " | ".join(x for x in (r["request"], r["answer"] or "", r["status"] or "") if x)
-            lines.append(f"0 @H{r['id']}@ _HELP")
-            if r["asked_on"]:
-                lines.append(f"1 DATE {clean(r['asked_on'])}")
-            lines += ligne_note(1, "NOTE", texte_brut(corps))
-            n_journal += 1
-
-    lines.append("0 TRLR")
-    out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {"persons": len(persons), "masked": len(vivant), "fams": len(fams_valides),
-            "sources": n_sources, "citations": n_citations, "journal": n_journal}
+    """Export complet : sources, preuves, tous les événements ; vivants masqués sauf si mask=False."""
+    masque = Masque(db_path, mask)
+    export = ExportComplet(conn, masque)
+    racine, lines = export.racine(), list(ENTETE)
+    for pid, p in export.base.persons.items():
+        lines += export.personne(pid, p, racine)
+    lines += export.familles()
+    if not mask:
+        # Preuves rattachées ni à un événement ni à une relation : gardées dans le fichier privé.
+        for preuve in export.preuves_libres:
+            lines += [f"0 @E{preuve['id']}@ _EVID"] + export.citation(preuve, 1)
+    lines += export.notices_sources()
+    notices = export.journal() if journal else []
+    lines += notices + ["0 TRLR"]
+    ecrire(lines, out_path, masque)
+    return {"persons": len(export.base.persons), "masked": len(masque.vivants),
+            "fams": len(export.base.valides), "sources": len(export.sources),
+            "citations": export.n_citations, "journal": sum(ligne.startswith("0 ") for ligne in notices),
+            "free": len(export.preuves_libres) if mask else 0}
 
 
 def main() -> int:
     args = i18n.init(sys.argv[1:])
     options = {a for a in args if a.startswith("--")}
-    posisi = [a for a in args if not a.startswith("--")]
-    if len(posisi) != 2 or options - {"--complet", "--vivants", "--journal"}:
+    fichiers = [a for a in args if not a.startswith("--")]
+    if len(fichiers) != 2 or options - {"--complet", "--vivants", "--journal"}:
         print(tr("exp.help"), file=sys.stderr)
         return 2
-    db_path, out_path = Path(posisi[0]), Path(posisi[1])
+    db_path, out_path = Path(fichiers[0]), Path(fichiers[1])
+    if not db_path.is_file():  # sqlite3.connect créerait une base vide
+        print(tr("exp.nodb", db=db_path), file=sys.stderr)
+        return 2
+    mask = "--vivants" not in options
+    if not mask:
+        print(tr("exp.warning.vivants"), file=sys.stderr)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
         if "--complet" not in options:
-            persons, fams = export_simple(conn, out_path)
+            persons, fams = export_simple(conn, out_path, mask)
             print(tr("exp.done", persons=persons, fams=fams, out=out_path))
             return 0
-        if "--vivants" in options:
-            print(tr("exp.warning.vivants"), file=sys.stderr)
-        stats = export_complet(conn, db_path, out_path,
-                               mask="--vivants" not in options,
-                               journal="--journal" in options)
-        print(tr("exp.complet.done", persons=stats["persons"], masked=stats["masked"],
-                 fams=stats["fams"], sources=stats["sources"],
-                 citations=stats["citations"], journal=stats["journal"], out=out_path))
+        stats = export_complet(conn, db_path, out_path, mask, "--journal" in options)
+        print(tr("exp.complet.done", out=out_path,
+                 **{k: stats[k] for k in ("persons", "masked", "fams", "sources", "citations", "journal")}))
+        if stats["free"]:
+            print(tr("exp.free", n=stats["free"]))
         return 0
+    except FuiteDetectee as fuite:
+        print(fuite, file=sys.stderr)
+        return 1
     finally:
         conn.close()
 

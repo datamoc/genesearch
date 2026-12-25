@@ -122,7 +122,7 @@ fn run() -> Result<()> {
     let Some(cli) = CliOptions::parse(std::env::args().skip(1))? else {
         return Ok(());
     };
-    let mut app_config = config::AppConfig::load();
+    let (mut app_config, config_warning) = config::AppConfig::load();
     let env_database = std::env::var_os("CHEMIN_DB")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
@@ -167,11 +167,7 @@ fn run() -> Result<()> {
                             }
                             Some(id)
                         }
-                        None => app_config
-                            .root_person_id(&path)
-                            .filter(|id| tree.person(*id).is_some())
-                            .or_else(|| tree.default_racine())
-                            .or_else(|| tree.first_person_id()),
+                        None => tree.default_racine().or_else(|| tree.first_person_id()),
                     };
                     app_config.record_opened(&path);
                     let _ = app_config.save();
@@ -189,6 +185,7 @@ fn run() -> Result<()> {
         _ => (None, Arc::new(Tree::empty()), None, None),
     };
 
+    let startup_error = startup_error.or(config_warning);
     let initial_view = cli.view;
     portable::close_own_console();
     application().run(move |cx: &mut App| {

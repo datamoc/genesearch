@@ -120,10 +120,10 @@ impl GenealogyApp {
                         PromptLevel::Warning,
                         "Le fichier existe déjà",
                         Some(&format!(
-                            "Voulez-vous vraiment écraser « {name} » ? \
-                             Choisissez Annuler pour sélectionner un autre nom."
+                            "Remplacer « {name} » par une base vide ? L’ancien fichier \
+                             sera gardé à côté, sous un autre nom."
                         )),
-                        &["Écraser", "Annuler"],
+                        &["Remplacer", "Annuler"],
                         cx,
                     )
                 });
@@ -138,10 +138,13 @@ impl GenealogyApp {
                 return;
             }
             let _ = this.update_in(cx, |app, window, cx| {
-                match services::create_database(&path, exists) {
-                    Ok(()) => {
+                match services::create_database(&path, app.database_path.as_deref()) {
+                    Ok(kept) => {
                         app.open_database_path(path, window, cx);
-                        app.set_status_info("Nouvelle base créée et ouverte.");
+                        app.set_status_info(format!(
+                            "Nouvelle base créée et ouverte.{}",
+                            kept_note(kept.as_deref())
+                        ));
                         cx.notify();
                     }
                     Err(error) => {
@@ -154,13 +157,116 @@ impl GenealogyApp {
         .detach();
     }
 
-    pub(super) fn show_import_gedcom_note(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prompt_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_menu_open = false;
-        self.set_status_info(
-            "L’import GEDCOM intégré arrive en P1 (jalon M3). En attendant : \
-             python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db",
-        );
         cx.notify();
+        let Some(source) = self.database_path.clone() else {
+            return;
+        };
+        let stem = source
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("arbre");
+        let suggestion = format!("{stem}_{}.db", services::today_iso());
+        let folder = crate::database_folder(&source).to_path_buf();
+        let receiver = cx.prompt_for_new_path(&folder, Some(&suggestion));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let destination = services::ensure_db_extension(&path);
+            let target = destination.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { services::backup_database(&source, &target) })
+                .await;
+            let _ = this.update_in(cx, |app, _, cx| {
+                match result {
+                    Ok(kept) => app.set_status_info(format!(
+                        "Copie enregistrée et vérifiée : {}{}",
+                        destination.display(),
+                        kept_note(kept.as_deref())
+                    )),
+                    Err(error) => app.set_status_error(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Read the same database again, keeping the person, the view and the zoom.
+    pub(super) fn reload_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_menu_open = false;
+        let Some(path) = self.database_path.clone() else {
+            return;
+        };
+        let disk = services::disk_state(&path);
+        let tree = match services::validate_database(&path).and_then(|()| Tree::load(&path)) {
+            Ok(tree) => tree,
+            Err(error) => {
+                self.set_status_error(format!("Rechargement impossible : {error:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        self.install_tree(tree, &path, disk);
+        let (history, index) = surviving_history(&self.history, self.history_index, |id| {
+            self.tree.person(id).is_some()
+        });
+        let current = history
+            .get(index)
+            .copied()
+            .or_else(|| self.tree.default_racine())
+            .or_else(|| self.tree.first_person_id());
+        self.history = if history.is_empty() {
+            current.into_iter().collect()
+        } else {
+            history
+        };
+        self.history_index = index;
+        let lost = current != Some(self.current_id);
+        self.current_id = current.unwrap_or(0);
+        self.kinship_target = self
+            .kinship_target
+            .filter(|id| self.tree.person(*id).is_some())
+            .or(current);
+        self.close_record(cx);
+        self.root_picker_open = false;
+        self.set_status_info(if lost && current.is_some() {
+            "Base rechargée. La personne affichée n’existe plus : en voici une autre."
+        } else {
+            "Base rechargée."
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Everything computed from the tree. The view state is left to the caller.
+    fn install_tree(&mut self, tree: Tree, path: &Path, disk: services::DiskState) {
+        self.records = crate::records::Records::build(&tree, crate::database_folder(path));
+        self.proof_index = crate::view_model::ProofIndex::build(&tree);
+        self.coherence_alerts = crate::view_model::coherence_alerts(&tree);
+        self.statistics = OnceCell::new();
+        self.map_data = OnceCell::new();
+        self.tree_roots = HashMap::new();
+        self.tree_scroll_request = None;
+        self.pan = None;
+        self.tree = Arc::new(tree);
+        self.disk_state = disk;
+        self.database_changed = false;
+    }
+
+    /// Called when the window comes back to the front.
+    pub(super) fn check_database_on_disk(&mut self, cx: &mut Context<Self>) {
+        let changed = self
+            .database_path
+            .as_deref()
+            .is_some_and(|path| services::disk_state(path) != self.disk_state);
+        if changed != self.database_changed {
+            self.database_changed = changed;
+            cx.notify();
+        }
     }
 
     pub(super) fn handle_dropped_paths(
@@ -189,9 +295,9 @@ impl GenealogyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = services::validate_database(&path).and_then(|()| Tree::load(&path));
-        let tree = match result {
-            Ok(tree) => Arc::new(tree),
+        let disk = services::disk_state(&path);
+        let tree = match services::validate_database(&path).and_then(|()| Tree::load(&path)) {
+            Ok(tree) => tree,
             Err(error) => {
                 // Keep the currently loaded database untouched on error.
                 self.set_status_error(format!("{error:#}"));
@@ -199,26 +305,12 @@ impl GenealogyApp {
                 return;
             }
         };
-        let root = self
-            .app_config
-            .root_person_id(&path)
-            .filter(|id| tree.person(*id).is_some())
-            .or_else(|| tree.default_racine())
-            .or_else(|| tree.first_person_id());
-
-        let folder = crate::database_folder(&path);
-        self.records = crate::records::Records::build(&tree, folder);
-        self.proof_index = crate::view_model::ProofIndex::build(&tree);
-        self.coherence_alerts = crate::view_model::coherence_alerts(&tree);
-        self.statistics = OnceCell::new();
-        self.map_data = OnceCell::new();
+        let root = tree.default_racine().or_else(|| tree.first_person_id());
+        self.install_tree(tree, &path, disk);
         self.open_notes = HashSet::new();
         self.selected_place = None;
         self.map_period = None;
         self.records_state = Default::default();
-        self.tree_roots = HashMap::new();
-        self.tree_scroll_request = None;
-        self.pan = None;
         self.file_menu_open = false;
         self.root_picker_open = false;
         self.search_visible = false;
@@ -226,7 +318,6 @@ impl GenealogyApp {
         self.search
             .update(cx, |input, cx| input.set_value("", window, cx));
 
-        self.tree = tree;
         self.database_label = path.display().to_string().into();
         self.database_path = Some(path.clone());
         if let Some(root_id) = root {
@@ -264,8 +355,8 @@ impl GenealogyApp {
             cx.notify();
             return;
         }
-        self.app_config.set_root_person_id(&db_path, person_id);
-        let _ = self.app_config.save();
+        // Our own change: no need to offer a reload.
+        self.disk_state = services::disk_state(&db_path);
         self.root_picker_open = false;
         let name = self
             .tree
@@ -328,6 +419,36 @@ impl GenealogyApp {
         )
     }
 
+    pub(super) fn database_changed_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.database_changed.then(|| {
+            div()
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .bg(rgb(theme::HIGHLIGHT_SOFT))
+                .border_b_1()
+                .border_color(rgb(theme::HIGHLIGHT))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(rgb(theme::TEXT))
+                        .child("La base a changé depuis son ouverture."),
+                )
+                .child(
+                    theme::button("reload-database", "Recharger (F5)", true).on_click(
+                        cx.listener(|this, _, window, cx| this.reload_database(window, cx)),
+                    ),
+                )
+        })
+    }
+
     pub(super) fn file_menu_popover(&self, cx: &mut Context<Self>) -> Div {
         let has_people = !self.tree.is_empty();
         let recents = self.app_config.recent_databases.clone();
@@ -352,7 +473,7 @@ impl GenealogyApp {
             .child(self.menu_item(
                 "menu-new-db",
                 "Nouvelle base…",
-                "",
+                "Ctrl+N",
                 true,
                 cx.listener(|this, _, window, cx| this.prompt_new_database(window, cx)),
             ))
@@ -368,11 +489,18 @@ impl GenealogyApp {
                 }),
             ))
             .child(self.menu_item(
-                "menu-import-gedcom",
-                "Importer un GEDCOM…",
-                "P1",
+                "menu-reload",
+                "Recharger la base",
+                "F5",
                 true,
-                cx.listener(|this, _, _, cx| this.show_import_gedcom_note(cx)),
+                cx.listener(|this, _, window, cx| this.reload_database(window, cx)),
+            ))
+            .child(self.menu_item(
+                "menu-backup",
+                "Sauvegarder une copie…",
+                "",
+                true,
+                cx.listener(|this, _, window, cx| this.prompt_backup(window, cx)),
             ))
             .child(div().h(px(1.)).my_1().bg(rgb(theme::BORDER)))
             .child(div().px_2().child(theme::overline("BASES RÉCENTES")));
@@ -557,7 +685,7 @@ impl GenealogyApp {
                             ),
                     )
                     .child(div().text_xs().text_color(rgb(theme::MUTED)).child(
-                        "Écrit parametres.racine_person_id dans la base (transaction + journal).",
+                        "Cette personne s’affiche à l’ouverture. Le choix est enregistré dans la base.",
                     ))
                     .child(
                         Input::new(&self.root_search)
@@ -682,12 +810,6 @@ impl GenealogyApp {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.prompt_new_database(window, cx);
                                     })),
-                            )
-                            .child(
-                                theme::button("welcome-import", "Importer un GEDCOM…", false)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_import_gedcom_note(cx);
-                                    })),
                             ),
                     )
                     .child(
@@ -737,27 +859,19 @@ impl GenealogyApp {
                             .child(format!("Base ouverte : {path_label}")),
                     )
                     .child(div().text_xs().text_color(rgb(theme::MUTED)).child(
-                        "Les 8 tables du schéma sont prêtes. Importez un fichier GEDCOM \
-                                 ou ouvrez une autre base existante.",
+                        "Pour y charger un arbre GEDCOM, lancez cette commande, puis appuyez sur F5 : \
+                         python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db",
                     ))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_3()
-                            .child(
-                                theme::button("empty-import", "Importer un GEDCOM…", true)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_import_gedcom_note(cx);
-                                    })),
-                            )
-                            .child(
-                                theme::button("empty-root", "Définir la personne racine…", false)
-                                    .opacity(0.6)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_root_picker(window, cx);
-                                    })),
-                            )
+                            .child(theme::button("empty-reload", "Recharger", true).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.reload_database(window, cx);
+                                }),
+                            ))
                             .child(
                                 theme::button("empty-open", "Ouvrir une autre base…", false)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -767,6 +881,27 @@ impl GenealogyApp {
                     ),
             )
     }
+}
+
+fn kept_note(kept: Option<&Path>) -> String {
+    kept.map(|path| format!(" L’ancien fichier est gardé : {}", path.display()))
+        .unwrap_or_default()
+}
+
+/// History without the people who left the database, and the index of the
+/// current person, or of the closest earlier one.
+fn surviving_history(
+    history: &[PersonId],
+    index: usize,
+    exists: impl Fn(PersonId) -> bool,
+) -> (Vec<PersonId>, usize) {
+    let kept_until_index = history
+        .iter()
+        .take(index + 1)
+        .filter(|id| exists(**id))
+        .count();
+    let kept = history.iter().copied().filter(|id| exists(*id)).collect();
+    (kept, kept_until_index.saturating_sub(1))
 }
 
 fn is_database_extension(path: &Path) -> bool {
@@ -782,4 +917,27 @@ fn is_database_extension(path: &Path) -> bool {
 
 fn short_date(timestamp: &str) -> &str {
     timestamp.split('T').next().unwrap_or(timestamp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_survives_a_reload() {
+        assert_eq!(
+            surviving_history(&[1, 2, 3], 1, |_| true),
+            (vec![1, 2, 3], 1)
+        );
+        assert_eq!(
+            surviving_history(&[1, 2, 3], 1, |id| id != 2),
+            (vec![1, 3], 0)
+        );
+        assert_eq!(
+            surviving_history(&[1, 2, 3], 2, |id| id != 1),
+            (vec![2, 3], 1)
+        );
+        assert_eq!(surviving_history(&[1, 2], 0, |id| id != 1), (vec![2], 0));
+        assert_eq!(surviving_history(&[1], 0, |_| false), (vec![], 0));
+    }
 }

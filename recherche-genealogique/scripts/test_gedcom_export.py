@@ -139,7 +139,7 @@ class GedcomExportTest(unittest.TestCase):
     def out(self, name: str) -> Path:
         return self.dir / name
 
-    # --- default export (unchanged behaviour) ---
+    # --- default export ---
     def test_simple_export(self):
         out = self.out("simple.ged")
         persons, fams = ge.export_simple(self.conn, out)
@@ -188,18 +188,18 @@ class GedcomExportTest(unittest.TestCase):
         ged, _ = self.complet()
         b1 = block(ged, "@I001@")
         self.assertIn("1 OCCU", b1)
-        self.assertIn("2 NOTE métier fictif", b1)  # details as NOTE
+        self.assertIn("1 OCCU métier fictif", b1)  # the occupation is the value of OCCU
         self.assertIn("1 EVEN", b1)            # unknown kind fallback
         self.assertIn("2 TYPE testament", b1)
         self.assertIn("2 PLAC Paris", b1)
-        # details étendus wrapped with CONT, no line over the GEDCOM 255-char limit,
+        # long details cut with CONC, no line over the GEDCOM 255-char limit,
         # even for an unbreakable token over the wrap width
-        cont = [l for l in b1.splitlines() if " CONT " in l]
+        cont = [l for l in b1.splitlines() if " CONC " in l]
         self.assertTrue(cont)
         for line in ged.splitlines():
             self.assertLessEqual(len(line), 255)
         reconstruit = "".join(l.split(" ", 2)[2] for l in b1.splitlines()
-                              if l.startswith(("2 NOTE x", "3 CONT x")))
+                              if l.startswith(("2 NOTE x", "3 CONC x")))
         self.assertIn("x" * 300, reconstruit)
 
     def test_complet_birth_name_and_gedcom_id(self):

@@ -67,3 +67,11 @@ CREATE TABLE IF NOT EXISTS help_requests (
   answer      TEXT,
   status      TEXT DEFAULT 'ouverte'
 );
+
+-- Paramètres durables de l'enquête, lus par les outils.
+-- cle 'racine_person_id' : personne racine (sosa 1) utilisee par defaut
+-- pour les calculs (frontiere, manquants, tache) quand --racine est absent.
+CREATE TABLE IF NOT EXISTS parametres (
+  cle     TEXT PRIMARY KEY,
+  valeur  TEXT NOT NULL
+);

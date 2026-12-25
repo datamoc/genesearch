@@ -123,6 +123,20 @@ class Tree:
             return {pid: 0 for pid in self.people}
         return self.ancestors(self.one(racine))
 
+    def default_racine(self):
+        """Racine par défaut (sosa 1) lue dans la table parametres, si elle existe.
+
+        Rend None si la table est absente (bases créées avant ce paramètre) ou
+        si la clé racine_person_id n'y figure pas ; l'option --racine reste
+        prioritaire dans tous les cas.
+        """
+        try:
+            row = self.db.execute(
+                "SELECT valeur FROM parametres WHERE cle='racine_person_id'").fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return row["valeur"] if row else None
+
 
 def cmd_stats(t):
     n = len(t.people)
@@ -412,6 +426,8 @@ def main():
         forced = argv[i + 1]
         del argv[i:i + 2]
     t, cmd, args = Tree(argv[0]), i18n.command(argv[1]), argv[2:]
+    if racine is None:
+        racine = t.default_racine()  # sosa 1 mémorisé dans la table parametres
     if cmd == "stats":
         cmd_stats(t)
     elif cmd == "tache":

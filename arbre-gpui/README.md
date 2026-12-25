@@ -4,19 +4,39 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 
 ## L’interface
 
-- **Navigation latérale** : les douze vues, groupées en Arbre, Éventails et Explorer.
-- **Barre supérieure** : précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
+- **Navigation latérale** : les douze vues, groupées en Arbre, Éventails et Explorer, avec affichage permanent du nom et du dossier de la base courante en bas.
+- **Barre supérieure** : menu **Fichier** (ouvrir, créer, définir la personne racine, bases récentes), précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
 - **Panneau de détails** : identité, événements et liens de famille de la personne, chacun avec ses preuves.
 - Thème sombre prune, titres à empattements ; le jaune est réservé à la personne choisie et à ce qui demande attention.
 
 | Raccourci | Action |
 | --- | --- |
+| Ctrl + O | Ouvrir une base SQLite |
 | Ctrl + F | Rechercher |
-| Échap | Fermer la recherche |
+| Échap | Fermer le menu, la fenêtre de racine, la recherche ou l’acte ouvert |
 | Alt + ← / → | Précédent / suivant |
 | Ctrl + = / − / 0 | Agrandir / réduire / ajuster |
 | Ctrl + D | Afficher ou masquer les détails |
 | Maj + molette | Défiler horizontalement |
+
+## Ouvrir, créer et choisir la base
+
+L’application fonctionne avec une base SQLite au schéma `data/schema.sql` (embarqué dans le binaire et synchronisé avec `recherche-genealogique/scripts/schema.sql`) :
+
+- **Fichier › Ouvrir une base…** (`Ctrl + O`) : ouvre un dialogue natif (`*.db`, `*.sqlite`, `*.sqlite3`), vérifie la présence des 8 tables du schéma et conserve la base courante en cas d’erreur.
+- **Glisser-déposer** : déposer un fichier `.db`, `.sqlite` ou `.sqlite3` sur la fenêtre l’ouvre directement.
+- **Bases récentes (MRU)** : les **10 dernières bases** ouvertes sont mémorisées dans `arbre-gpui.json` (à côté de l’exécutable en mode portable, sinon dans `%APPDATA%/arbre-gpui/` ou `$XDG_CONFIG_HOME/arbre-gpui/`), avec option **Épingler** pour garder une base en tête de liste. L’écriture du fichier de configuration est atomique.
+- **Fichier › Nouvelle base…** : crée une base vide à partir du schéma embarqué en une transaction unique (extension `.db` ajoutée si absente, confirmation explicite avant tout écrasement, trace dans `research_log`) et l’ouvre aussitôt sur l’écran **Base vide — 0 personne**.
+- **Fichier › Définir la personne racine…** : recherche une personne et enregistre `parametres.racine_person_id` dans la base (transaction unique + trace dans `research_log`).
+- **Écran d’accueil** : affiché lorsqu’aucune base n’est trouvée au démarrage (actions Ouvrir / Nouvelle base / Importer un GEDCOM [note P1], liste des bases récentes et rappel CLI/Python).
+
+Ordre de résolution du chemin au démarrage :
+
+1. argument positionnel `CHEMIN_DB` ;
+2. variable d’environnement `CHEMIN_DB` ;
+3. dernière base ouverte enregistrée dans `arbre-gpui.json` (si le fichier existe encore) ;
+4. `arbre.db` dans le dossier courant, à côté de l’exécutable ou dans les dossiers parents ;
+5. sinon, ouverture de l’écran d’accueil.
 
 Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre. Sur la **carte**, un clic sur un point ou sur un lieu de la liste ouvre à droite la commune et les personnes publiques qui y sont liées. Les boutons au-dessus de la carte la filtrent par période (avant 1700, XVIIIᵉ, XIXᵉ, depuis 1900) ; les événements sans date ne figurent que sous « Toutes dates ». Les commandes de zoom et de générations restent fixées au-dessus de chaque dessin.
 
@@ -111,14 +131,14 @@ Les homonymes géographiques ambigus ne sont **pas** placés arbitrairement. Les
 
 ### Créer la base
 
-Le dépôt ne contient aucune base : `arbre.db` reste chez vous (il est exclu par `.gitignore`). Depuis la racine du dépôt, avec Python 3.8 ou plus :
+Le dépôt ne contient aucune base : `arbre.db` reste chez vous (il est exclu par `.gitignore`). Vous pouvez créer une base vide directement depuis l’application (**Fichier › Nouvelle base…**), ou depuis la racine du dépôt avec Python 3.8 ou plus :
 
 ```bash
 python recherche-genealogique/scripts/genealogie.py init arbre.db                      # base vide
 python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db    # export GEDCOM de votre arbre
 ```
 
-L’application a besoin d’au moins une personne : après `init`, importez un GEDCOM ou saisissez vos personnes avec les outils du dossier `recherche-genealogique`.
+Une base vide s’ouvre désormais sans erreur (écran **Base vide — 0 personne** et `--check` vert) ; pour parcourir les vues, importez ensuite un GEDCOM ou saisissez vos personnes avec les outils du dossier `recherche-genealogique`.
 
 ### Télécharger les lieux GeoNames
 
@@ -143,7 +163,7 @@ Depuis ce dossier :
 cargo run --release
 ```
 
-Sans chemin, `arbre.db` est cherchée dans le dossier courant, à côté de l’exécutable, puis dans les dossiers au-dessus. Le chemin de la base et la personne initiale sont facultatifs :
+Sans chemin, l’application suit l’ordre de résolution indiqué plus haut (variable `CHEMIN_DB`, dernière base ouverte dans `arbre-gpui.json`, `arbre.db` à côté de l’exécutable ou dans les dossiers au-dessus, sinon écran d’accueil). Le chemin de la base et la personne initiale sont facultatifs :
 
 ```bash
 cargo run --release -- ../arbre.db --racine 1
@@ -167,9 +187,9 @@ Sources et licences :
 
 Les URL, tailles, modifications techniques et limites sont documentées dans [`data/ATTRIBUTION.md`](data/ATTRIBUTION.md).
 
-## Lecture seule et contrôle de la base
+## Lecture seule et écritures explicites
 
-La base est ouverte avec `SQLITE_OPEN_READ_ONLY`, chargée en mémoire, puis la connexion est fermée. L’interface ne conserve aucune connexion permettant une écriture.
+Pour toute la navigation, la base est ouverte avec `SQLITE_OPEN_READ_ONLY`, chargée en mémoire, puis la connexion est fermée. Seules deux actions utilisateur explicites (`src/services.rs`) ouvrent une connexion en écriture, dans une transaction unique journalisée dans `research_log` : la création d’une nouvelle base (**Fichier › Nouvelle base…**) et la définition de la personne racine (**Fichier › Définir la personne racine…**).
 
 Pour lire la base et afficher ses compteurs sans ouvrir de fenêtre :
 
@@ -188,7 +208,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **55 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **63 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, l’enregistrement de `racine_person_id`, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 
@@ -198,11 +218,14 @@ Aucune vue partagée n’est fournie ; les captures et exports peuvent contenir 
 
 ## Organisation
 
-- `src/model.rs` : chargement SQLite en lecture seule, relations, recherche et preuves ;
+- `src/config.rs` : configuration `arbre-gpui.json`, bases récentes (MRU) et résolution du chemin au démarrage ;
+- `src/services.rs` : validation des 8 tables, création de base à partir de `data/schema.sql` embarqué, écriture de `parametres.racine_person_id` et horodatage ISO ;
+- `src/model.rs` : chargement SQLite en lecture seule, `parametres.racine_person_id`, relations, recherche et preuves ;
 - `src/view_model.rs` : branches, placement par sous-arbres, indice de preuves, alertes de cohérence, frise, statistiques, fratries, chemins et parenté ;
 - `src/records.rs` : actes lus, année, type et images locales ;
 - `src/geo.rs` : géodonnées locales et correspondances de lieux ;
 - `src/ui.rs` : état, vue Famille, zoom et déplacement ;
+- `src/ui/database.rs` : menu Fichier, dialogues natifs ouvrir/créer, glisser-déposer, écran d’accueil, base vide et sélection de la personne racine ;
 - `src/ui/shell.rs` : mise en page, navigation, recherche et raccourcis ;
 - `src/ui/details.rs` : panneau de détails et preuves ;
 - `src/ui/theme.rs` : couleurs, polices et composants communs ;

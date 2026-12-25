@@ -1,7 +1,9 @@
+mod config;
 mod geo;
 mod model;
 mod portable;
 mod records;
+mod services;
 mod ui;
 mod view_model;
 
@@ -18,14 +20,14 @@ use gpui_platform::application;
 use model::{PersonId, Tree};
 use ui::GenealogyApp;
 
-struct Config {
-    database: PathBuf,
+struct CliOptions {
+    database: Option<PathBuf>,
     root: Option<PersonId>,
     check: bool,
     view: Option<ui::ViewMode>,
 }
 
-impl Config {
+impl CliOptions {
     fn parse(arguments: impl Iterator<Item = String>) -> Result<Option<Self>> {
         let mut database = None;
         let mut root = None;
@@ -70,16 +72,12 @@ impl Config {
         }
 
         Ok(Some(Self {
-            database: database.unwrap_or_else(default_database_path),
+            database,
             root,
             check,
             view,
         }))
     }
-}
-
-fn default_database_path() -> PathBuf {
-    portable::find("arbre.db").unwrap_or_else(|| PathBuf::from("arbre.db"))
 }
 
 /// Folder of the database, which also holds the images of the records.
@@ -94,15 +92,19 @@ fn usage() -> &'static str {
     "Usage : arbre-gpui [OPTIONS] [CHEMIN_DB]\n\
      \n\
      Options :\n\
-       --racine ID   Personne affichée au démarrage (premier identifiant par défaut)\n\
+       --racine ID   Personne affichée au démarrage (personne racine ou premier identifiant)\n\
        --vue NOM     Vue ouverte au démarrage : famille, ascendance, descendance, sablier,\n\
                      eventail, eventail-descendants, frise, actes, carte, parente, preuves,\n\
                      statistiques\n\
        --check       Lire la base et afficher ses statistiques sans ouvrir de fenêtre\n\
        -h, --help    Afficher cette aide\n\
      \n\
-     Sans CHEMIN_DB, l’application cherche arbre.db dans le dossier courant, à côté\n\
-     d’elle, puis dans les dossiers au-dessus."
+     Ordre de résolution de CHEMIN_DB :\n\
+       1. argument positionnel CHEMIN_DB\n\
+       2. variable d’environnement CHEMIN_DB\n\
+       3. dernière base ouverte (arbre-gpui.json)\n\
+       4. arbre.db à côté de l’exécutable ou dans les dossiers parents\n\
+       5. sinon, ouverture de l’écran d’accueil"
 }
 
 fn print_usage() {
@@ -117,142 +119,86 @@ fn main() -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    let Some(config) = Config::parse(std::env::args().skip(1))? else {
+    let Some(cli) = CliOptions::parse(std::env::args().skip(1))? else {
         return Ok(());
     };
-    if !config.database.is_file() {
-        bail!(
-            "Base introuvable : {}\n\nPlacez votre base arbre.db à côté de l’application, ou glissez \
-             un fichier .db sur elle. Pour en créer une :\n  \
-             python recherche-genealogique/scripts/genealogie.py init arbre.db\n  \
-             python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db",
-            config.database.display()
-        );
-    }
-    let tree = Arc::new(Tree::load(&config.database)?);
+    let mut app_config = config::AppConfig::load();
+    let env_database = std::env::var_os("CHEMIN_DB")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let explicit_db = cli.database.is_some() || env_database.is_some();
+    let resolved_db = config::resolve_startup_database(
+        cli.database,
+        env_database,
+        &app_config,
+        portable::find("arbre.db"),
+    );
 
-    if config.check {
-        println!("Base lue en lecture seule : {}", config.database.display());
-        println!(
-            "{} personnes · {} événements (toutes lignes) · {} relations (tous types)",
-            tree.len(),
-            tree.event_count,
-            tree.relation_count
-        );
-        let proofs = view_model::ProofIndex::build(&tree);
-        if let Some(root) = config.root.or_else(|| tree.first_person_id()) {
-            let ancestors = view_model::ancestor_coverage(&tree, &proofs, root);
-            println!(
-                "Ascendance du n° {root} : {} lien(s) parent-enfant, dont {} lus sur un acte",
-                ancestors.public, ancestors.read
+    if cli.check {
+        let Some(db_path) = resolved_db else {
+            bail!(
+                "Aucune base trouvée. Passez CHEMIN_DB ou créez une base :\n  \
+                 python recherche-genealogique/scripts/genealogie.py init arbre.db"
+            );
+        };
+        if !db_path.is_file() {
+            bail!("Base introuvable : {}", db_path.display());
+        }
+        return run_check(&db_path, cli.root);
+    }
+
+    let (startup_db, startup_tree, startup_root, startup_error) = match resolved_db {
+        Some(path) if explicit_db && !path.is_file() => {
+            bail!(
+                "Base introuvable : {}\n\nPlacez votre base arbre.db à côté de l’application, ou \
+                 glissez un fichier .db sur elle. Pour en créer une :\n  \
+                 python recherche-genealogique/scripts/genealogie.py init arbre.db\n  \
+                 python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db",
+                path.display()
             );
         }
-        println!(
-            "Preuves personnes (événements propres) : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
-            proofs.people.a,
-            proofs.people.b,
-            proofs.people.c,
-            proofs.people.unrecognized,
-            proofs.people.unlinked
-        );
-        println!(
-            "Preuves événements rattachés à une personne : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
-            proofs.events.a,
-            proofs.events.b,
-            proofs.events.c,
-            proofs.events.unrecognized,
-            proofs.events.unlinked
-        );
-        println!(
-            "Preuves relations parent/conjoint aux extrémités valides : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
-            proofs.relations.a,
-            proofs.relations.b,
-            proofs.relations.c,
-            proofs.relations.unrecognized,
-            proofs.relations.unlinked
-        );
-        let alerts = view_model::coherence_alerts(&tree);
-        let contradictions = alerts
-            .iter()
-            .filter(|alert| alert.severity == view_model::AlertSeverity::Contradiction)
-            .count();
-        println!(
-            "Alertes de cohérence (C) : {} contradictions · {} à revoir",
-            contradictions,
-            alerts.len() - contradictions
-        );
-        let records = records::Records::build(&tree, database_folder(&config.database));
-        println!(
-            "Actes lus (A) : {} dont {} avec image",
-            records.list.len(),
-            records.with_image()
-        );
-        for kind in records::RecordKind::ALL {
-            let count = records
-                .list
-                .iter()
-                .filter(|record| record.kind == kind)
-                .count();
-            println!("  {} : {count}", kind.label());
-        }
-        match geo::GeoData::load_default() {
-            Ok(geo) => {
-                let mut exact = 0;
-                let mut approximate = 0;
-                let mut ambiguous = 0;
-                let mut not_found = 0;
-                for place in view_model::raw_place_counts(&tree).keys() {
-                    match geo.locate(place) {
-                        geo::GeoMatch::Exact { .. } => exact += 1,
-                        geo::GeoMatch::Approximate { .. } => approximate += 1,
-                        geo::GeoMatch::Ambiguous { .. } => ambiguous += 1,
-                        geo::GeoMatch::NotFound { .. } => not_found += 1,
-                    }
+        Some(path) if path.is_file() => {
+            match services::validate_database(&path).and_then(|()| Tree::load(&path)) {
+                Ok(tree) => {
+                    let root = match cli.root {
+                        Some(id) => {
+                            if tree.person(id).is_none() {
+                                bail!("La personne racine {id} n’existe pas dans la base");
+                            }
+                            Some(id)
+                        }
+                        None => app_config
+                            .root_person_id(&path)
+                            .filter(|id| tree.person(*id).is_some())
+                            .or_else(|| tree.default_racine())
+                            .or_else(|| tree.first_person_id()),
+                    };
+                    app_config.record_opened(&path);
+                    let _ = app_config.save();
+                    (Some(path), Arc::new(tree), root, None)
                 }
-                println!(
-                    "Géodonnées hors ligne : {} lieux P/S · {} frontières",
-                    geo.places().len(),
-                    geo.boundaries().len()
-                );
-                println!(
-                    "Correspondances (niveau {}) : {} exactes · {} approximatives · {} ambiguës · {} non trouvées",
-                    geo::CERTAINTY_LEVEL,
-                    exact,
-                    approximate,
-                    ambiguous,
-                    not_found
-                );
+                Err(error) if explicit_db => return Err(error),
+                Err(error) => (
+                    None,
+                    Arc::new(Tree::empty()),
+                    None,
+                    Some(format!("{error:#}")),
+                ),
             }
-            Err(error) => eprintln!("Géodonnées indisponibles : {error:#}"),
         }
-        return Ok(());
-    }
-
-    let initial_root = match config.root {
-        Some(id) => {
-            if tree.person(id).is_none() {
-                bail!("La personne racine {id} n’existe pas dans la base");
-            }
-            id
-        }
-        None => tree.first_person_id().with_context(|| {
-            format!(
-                "La base ne contient aucune personne. Importez un arbre :\n  \
-                     python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged {}",
-                config.database.display()
-            )
-        })?,
+        _ => (None, Arc::new(Tree::empty()), None, None),
     };
-    let database_label = config.database.display().to_string();
-    let initial_view = config.view;
 
+    let initial_view = cli.view;
     portable::close_own_console();
     application().run(move |cx: &mut App| {
         gpui_component::init(cx);
         ui::init(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
-        let tree = Arc::clone(&tree);
-        let database_label = database_label.clone();
+        let tree = Arc::clone(&startup_tree);
+        let startup_db = startup_db.clone();
+        let app_config = app_config.clone();
+        let startup_error = startup_error.clone();
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Maximized(bounds)),
@@ -265,10 +211,23 @@ fn run() -> Result<()> {
             },
             move |window, cx| {
                 let tree = Arc::clone(&tree);
-                let database_label = database_label.clone();
+                let startup_db = startup_db.clone();
+                let app_config = app_config.clone();
+                let startup_error = startup_error.clone();
                 cx.new(|cx| {
                     let app = cx.new(|cx| {
-                        GenealogyApp::new(window, cx, tree, database_label, initial_root)
+                        let mut app = GenealogyApp::new(
+                            window,
+                            cx,
+                            tree,
+                            startup_db,
+                            startup_root,
+                            app_config,
+                        );
+                        if let Some(error) = startup_error {
+                            app.set_status_error(error);
+                        }
+                        app
                     });
                     if let Some(view) = initial_view {
                         app.update(cx, |app, cx| app.show_view(view, cx));
@@ -280,5 +239,111 @@ fn run() -> Result<()> {
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+    Ok(())
+}
+
+fn run_check(db_path: &Path, requested_root: Option<PersonId>) -> Result<()> {
+    services::validate_database(db_path)?;
+    let tree = Tree::load(db_path)?;
+    println!("Base lue en lecture seule : {}", db_path.display());
+    println!(
+        "{} personnes · {} événements (toutes lignes) · {} relations (tous types)",
+        tree.len(),
+        tree.event_count,
+        tree.relation_count
+    );
+    if tree.is_empty() {
+        println!("Base vide (0 personne) : contrôle OK.");
+        return Ok(());
+    }
+    let proofs = view_model::ProofIndex::build(&tree);
+    if let Some(root) = requested_root
+        .or_else(|| tree.default_racine())
+        .or_else(|| tree.first_person_id())
+    {
+        let ancestors = view_model::ancestor_coverage(&tree, &proofs, root);
+        println!(
+            "Ascendance du n° {root} : {} lien(s) parent-enfant, dont {} lus sur un acte",
+            ancestors.public, ancestors.read
+        );
+    }
+    println!(
+        "Preuves personnes (événements propres) : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
+        proofs.people.a,
+        proofs.people.b,
+        proofs.people.c,
+        proofs.people.unrecognized,
+        proofs.people.unlinked
+    );
+    println!(
+        "Preuves événements rattachés à une personne : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
+        proofs.events.a,
+        proofs.events.b,
+        proofs.events.c,
+        proofs.events.unrecognized,
+        proofs.events.unlinked
+    );
+    println!(
+        "Preuves relations parent/conjoint aux extrémités valides : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
+        proofs.relations.a,
+        proofs.relations.b,
+        proofs.relations.c,
+        proofs.relations.unrecognized,
+        proofs.relations.unlinked
+    );
+    let alerts = view_model::coherence_alerts(&tree);
+    let contradictions = alerts
+        .iter()
+        .filter(|alert| alert.severity == view_model::AlertSeverity::Contradiction)
+        .count();
+    println!(
+        "Alertes de cohérence (C) : {} contradictions · {} à revoir",
+        contradictions,
+        alerts.len() - contradictions
+    );
+    let records = records::Records::build(&tree, database_folder(db_path));
+    println!(
+        "Actes lus (A) : {} dont {} avec image",
+        records.list.len(),
+        records.with_image()
+    );
+    for kind in records::RecordKind::ALL {
+        let count = records
+            .list
+            .iter()
+            .filter(|record| record.kind == kind)
+            .count();
+        println!("  {} : {count}", kind.label());
+    }
+    match geo::GeoData::load_default() {
+        Ok(geo) => {
+            let mut exact = 0;
+            let mut approximate = 0;
+            let mut ambiguous = 0;
+            let mut not_found = 0;
+            for place in view_model::raw_place_counts(&tree).keys() {
+                match geo.locate(place) {
+                    geo::GeoMatch::Exact { .. } => exact += 1,
+                    geo::GeoMatch::Approximate { .. } => approximate += 1,
+                    geo::GeoMatch::Ambiguous { .. } => ambiguous += 1,
+                    geo::GeoMatch::NotFound { .. } => not_found += 1,
+                }
+            }
+            println!(
+                "Géodonnées hors ligne : {} lieux P/S · {} frontières",
+                geo.places().len(),
+                geo.boundaries().len()
+            );
+            println!(
+                "Correspondances (niveau {}) : {} exactes · {} approximatives · {} ambiguës · {} non trouvées",
+                geo::CERTAINTY_LEVEL,
+                exact,
+                approximate,
+                ambiguous,
+                not_found
+            );
+        }
+        Err(error) => eprintln!("Géodonnées indisponibles : {error:#}"),
+    }
     Ok(())
 }

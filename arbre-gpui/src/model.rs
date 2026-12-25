@@ -87,9 +87,26 @@ pub struct Tree {
     spouses: HashMap<PersonId, Vec<Relative>>,
     pub event_count: usize,
     pub relation_count: usize,
+    default_racine: Option<PersonId>,
 }
 
 impl Tree {
+    pub fn empty() -> Self {
+        Self {
+            people: BTreeMap::new(),
+            sources: Vec::new(),
+            events: HashMap::new(),
+            event_evidence: HashMap::new(),
+            relation_evidence: HashMap::new(),
+            parents: HashMap::new(),
+            children: HashMap::new(),
+            spouses: HashMap::new(),
+            event_count: 0,
+            relation_count: 0,
+            default_racine: None,
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let connection = connect_read_only(path)
             .with_context(|| format!("Impossible d’ouvrir {} en lecture seule", path.display()))?;
@@ -209,6 +226,8 @@ impl Tree {
             }
         }
 
+        let default_racine = read_default_racine(connection, &people);
+
         let tree = Self {
             people,
             sources,
@@ -220,12 +239,21 @@ impl Tree {
             spouses,
             event_count,
             relation_count,
+            default_racine,
         };
         Ok(tree)
     }
 
     pub fn len(&self) -> usize {
         self.people.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.people.is_empty()
+    }
+
+    pub fn default_racine(&self) -> Option<PersonId> {
+        self.default_racine
     }
 
     /// Iterates over all people in ascending identifier order.
@@ -347,6 +375,21 @@ fn connect_read_only(path: &Path) -> Result<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?)
+}
+
+fn read_default_racine(
+    connection: &Connection,
+    people: &BTreeMap<PersonId, Person>,
+) -> Option<PersonId> {
+    let raw: String = connection
+        .query_row(
+            "SELECT valeur FROM parametres WHERE cle = 'racine_person_id'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let id = raw.trim().parse::<PersonId>().ok()?;
+    people.contains_key(&id).then_some(id)
 }
 
 fn load_sources(connection: &Connection) -> Result<Vec<Source>> {

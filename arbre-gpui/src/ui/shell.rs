@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use gpui::{
-    App, Context, Div, Focusable, KeyBinding, Stateful, Window, actions, deferred, div, prelude::*,
-    px, rgb,
+    App, Context, Div, ExternalPaths, Focusable, KeyBinding, Stateful, Window, actions, deferred,
+    div, prelude::*, px, rgb,
 };
 use gpui_component::input::Input;
 
@@ -21,7 +21,8 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        ToggleDetails
+        ToggleDetails,
+        OpenDatabase
     ]
 );
 
@@ -41,6 +42,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl--", ZoomOut, Some(CONTEXT)),
         KeyBinding::new("ctrl-0", ZoomReset, Some(CONTEXT)),
         KeyBinding::new("ctrl-d", ToggleDetails, Some(CONTEXT)),
+        KeyBinding::new("ctrl-o", OpenDatabase, Some(CONTEXT)),
     ]);
 }
 
@@ -78,6 +80,12 @@ impl GenealogyApp {
             .and_then(|name| name.to_str())
             .unwrap_or("base locale")
             .to_string();
+        let folder = self
+            .database_path
+            .as_deref()
+            .map(crate::database_folder)
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default();
         let groups = NAVIGATION.map(|(heading, modes)| {
             let items = modes
                 .iter()
@@ -144,9 +152,15 @@ impl GenealogyApp {
             .child(
                 div()
                     .px_3()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
                     .text_xs()
                     .text_color(rgb(theme::FAINT))
-                    .child(file)
+                    .child(div().truncate().text_color(rgb(theme::MUTED)).child(file))
+                    .when(!folder.is_empty(), |box_el| {
+                        box_el.child(div().truncate().child(folder))
+                    })
                     .child("Lecture seule"),
             )
     }
@@ -240,6 +254,18 @@ impl GenealogyApp {
             .border_color(rgb(theme::BORDER))
             .bg(rgb(theme::BAR))
             .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(
+                        theme::button("file-menu-toggle", "Fichier", self.file_menu_open)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_file_menu(cx))),
+                    )
+                    .when(self.file_menu_open, |anchor| {
+                        anchor.child(deferred(self.file_menu_popover(cx)))
+                    }),
+            )
+            .child(
                 theme::control_group()
                     .child(
                         theme::button("history-back", "←", false)
@@ -314,7 +340,16 @@ impl GenealogyApp {
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Escape closes what is on top: the search first, then the record.
+        // Escape closes what is on top: menu / root picker / search / record.
+        if self.file_menu_open {
+            self.file_menu_open = false;
+            cx.notify();
+            return;
+        }
+        if self.root_picker_open {
+            self.close_root_picker(window, cx);
+            return;
+        }
         if !self.search_visible && self.query.is_empty() {
             self.close_record(cx);
         }
@@ -335,11 +370,15 @@ impl gpui::Render for GenealogyApp {
         self.content_width = f32::from(window.viewport_size().width) - side_panels;
         let root = div()
             .size_full()
+            .relative()
             .flex()
             .bg(rgb(theme::BG))
             .text_color(rgb(theme::TEXT))
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_dropped_paths(paths, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &Back, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &Forward, window, cx| this.go_forward(window, cx)))
             .on_action(
@@ -353,52 +392,84 @@ impl gpui::Render for GenealogyApp {
                 this.zoom_shortcut(1. / GRAPH_ZOOM_STEP, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.reset_graph(this.view, cx)))
-            .on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_details(cx)));
+            .on_action(cx.listener(|this, _: &ToggleDetails, _, cx| this.toggle_details(cx)))
+            .on_action(cx.listener(|this, _: &OpenDatabase, window, cx| {
+                this.prompt_open_database(window, cx);
+            }));
+
+        if self.database_path.is_none() {
+            return root
+                .flex_col()
+                .when_some(self.status_banner(cx), |el, banner| el.child(banner))
+                .child(self.welcome_screen(cx));
+        }
+
+        if self.tree.is_empty() {
+            return root
+                .flex_col()
+                .when_some(self.status_banner(cx), |el, banner| el.child(banner))
+                .child(self.empty_database_screen(cx));
+        }
+
         let Some(person) = self.tree.person(self.current_id).cloned() else {
             return root
-                .items_center()
-                .justify_center()
-                .child("La personne sélectionnée n’existe plus dans la base");
-        };
-        root.child(self.sidebar(cx)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
                 .flex_col()
-                .child(self.top_bar(cx))
+                .when_some(self.status_banner(cx), |el, banner| el.child(banner))
                 .child(
                     div()
                         .flex_1()
-                        .w_full()
                         .flex()
-                        .overflow_hidden()
-                        .child(self.render_active_view(person.id, cx))
-                        .when(panel_shown, |body| {
-                            let panel = place_shown
-                                .then(|| self.place_panel(cx))
-                                .flatten()
-                                .or_else(|| record_shown.then(|| self.record_panel(cx)).flatten())
-                                .unwrap_or_else(|| self.details_view(&person, cx));
-                            body.child(
-                                div()
-                                    .w(px(DETAILS_WIDTH))
-                                    .h_full()
-                                    .flex_none()
-                                    .border_l_1()
-                                    .border_color(rgb(theme::BORDER))
-                                    .bg(rgb(theme::BAR))
-                                    .child(
-                                        div()
-                                            .id("details-scroll")
-                                            .size_full()
-                                            .overflow_y_scroll()
-                                            .child(panel),
-                                    ),
-                            )
-                        }),
-                ),
-        )
+                        .items_center()
+                        .justify_center()
+                        .child("La personne sélectionnée n’existe plus dans la base"),
+                );
+        };
+        root.child(self.sidebar(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.top_bar(cx))
+                    .when_some(self.status_banner(cx), |el, banner| el.child(banner))
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .flex()
+                            .overflow_hidden()
+                            .child(self.render_active_view(person.id, cx))
+                            .when(panel_shown, |body| {
+                                let panel = place_shown
+                                    .then(|| self.place_panel(cx))
+                                    .flatten()
+                                    .or_else(|| {
+                                        record_shown.then(|| self.record_panel(cx)).flatten()
+                                    })
+                                    .unwrap_or_else(|| self.details_view(&person, cx));
+                                body.child(
+                                    div()
+                                        .w(px(DETAILS_WIDTH))
+                                        .h_full()
+                                        .flex_none()
+                                        .border_l_1()
+                                        .border_color(rgb(theme::BORDER))
+                                        .bg(rgb(theme::BAR))
+                                        .child(
+                                            div()
+                                                .id("details-scroll")
+                                                .size_full()
+                                                .overflow_y_scroll()
+                                                .child(panel),
+                                        ),
+                                )
+                            }),
+                    ),
+            )
+            .when(self.root_picker_open, |el| {
+                el.child(deferred(self.root_picker_overlay(cx)))
+            })
     }
 }

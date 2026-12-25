@@ -1,3 +1,4 @@
+mod database;
 mod details;
 mod shell;
 mod theme;
@@ -6,6 +7,7 @@ mod views;
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -40,7 +42,14 @@ struct PanState {
 
 pub struct GenealogyApp {
     tree: Arc<Tree>,
+    database_path: Option<PathBuf>,
     database_label: SharedString,
+    app_config: crate::config::AppConfig,
+    file_menu_open: bool,
+    root_picker_open: bool,
+    root_search: Entity<InputState>,
+    root_picker_query: String,
+    status_message: Option<(SharedString, database::StatusMessage)>,
     current_id: PersonId,
     history: Vec<PersonId>,
     history_index: usize,
@@ -79,6 +88,7 @@ pub struct GenealogyApp {
     statistics: OnceCell<crate::view_model::Statistics>,
     map_data: OnceCell<views::MapData>,
     _search_subscription: Subscription,
+    _root_search_subscription: Subscription,
 }
 
 impl GenealogyApp {
@@ -86,8 +96,9 @@ impl GenealogyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
         tree: Arc<Tree>,
-        database_label: String,
-        current_id: PersonId,
+        database_path: Option<PathBuf>,
+        current_id: Option<PersonId>,
+        app_config: crate::config::AppConfig,
     ) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Rechercher un nom ou un n°  (Ctrl + F)")
@@ -110,14 +121,39 @@ impl GenealogyApp {
                 _ => {}
             },
         );
-        let records = crate::records::Records::build(
-            &tree,
-            crate::database_folder(std::path::Path::new(&database_label)),
+        let root_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Rechercher la personne racine…"));
+        let root_search_subscription = cx.subscribe_in(
+            &root_search,
+            window,
+            |this, input, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.root_picker_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(person) = this.tree.search(&this.root_picker_query, 1).first() {
+                        let id = person.id;
+                        this.choose_root_person(id, window, cx);
+                    }
+                }
+                _ => {}
+            },
         );
+        let database_label = database_path
+            .as_deref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        let records = match database_path.as_deref() {
+            Some(path) => crate::records::Records::build(&tree, crate::database_folder(path)),
+            None => crate::records::Records::build(&tree, std::path::Path::new(".")),
+        };
         let proof_index = crate::view_model::ProofIndex::build(&tree);
         let coherence_alerts = crate::view_model::coherence_alerts(&tree);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let history = current_id.into_iter().collect::<Vec<_>>();
+        let resolved_id = current_id.unwrap_or(0);
 
         Self {
             focus,
@@ -127,9 +163,16 @@ impl GenealogyApp {
             statistics: OnceCell::new(),
             map_data: OnceCell::new(),
             tree,
+            database_path,
             database_label: database_label.into(),
-            current_id,
-            history: vec![current_id],
+            app_config,
+            file_menu_open: false,
+            root_picker_open: false,
+            root_search,
+            root_picker_query: String::new(),
+            status_message: None,
+            current_id: resolved_id,
+            history,
             history_index: 0,
             search,
             query: String::new(),
@@ -145,7 +188,7 @@ impl GenealogyApp {
             pan: None,
             generation_limit: 4,
             fan_shows_proofs: true,
-            kinship_target: Some(current_id),
+            kinship_target: current_id,
             kinship_target_pinned: false,
             selected_place: None,
             map_period: None,
@@ -158,6 +201,7 @@ impl GenealogyApp {
             geo: crate::geo::GeoData::load_default()
                 .unwrap_or_else(|error| crate::geo::GeoData::unavailable(error.to_string())),
             _search_subscription: search_subscription,
+            _root_search_subscription: root_search_subscription,
         }
     }
 

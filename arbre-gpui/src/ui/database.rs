@@ -2,12 +2,13 @@
 //! state, recent databases (MRU) and root person selection.
 
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
+use anyhow::Result;
 use gpui::{
     Context, Div, ExternalPaths, Focusable, PathPromptOptions, PromptLevel, SharedString, Stateful,
     Window, div, prelude::*, px, rgb,
@@ -95,20 +96,13 @@ impl GenealogyApp {
     pub(super) fn prompt_new_database(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_menu_open = false;
         cx.notify();
-        let directory = self
-            .database_path
-            .as_deref()
-            .and_then(Path::parent)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = crate::save_folder(self.database_path.as_deref());
         let receiver = cx.prompt_for_new_path(&directory, Some("nouvel_arbre.db"));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(raw_path))) = receiver.await else {
                 return;
             };
-            let path = services::ensure_db_extension(&raw_path);
+            let path = services::ensure_extension(&raw_path, "db");
             let exists = path.exists();
             let confirmed = if exists {
                 let name = path
@@ -168,34 +162,45 @@ impl GenealogyApp {
             .and_then(|s| s.to_str())
             .map(|stem| format!("Atlas généalogique — {stem}"))
             .unwrap_or_else(|| "Atlas généalogique".to_string());
-        let directory = self
-            .database_path
-            .as_deref()
-            .and_then(Path::parent)
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
-        let receiver = cx.prompt_for_new_path(&directory, Some("atlas_familial.html"));
+        self.prompt_export("atlas_familial.html", window, cx, move |path| {
+            let report = crate::atlas::export_static_atlas_html(&tree, root_id, &title, path)?;
+            Ok(format!(
+                "Atlas HTML exporté : {} ({} publiée(s), {} masquée(s), {} lieu(x)).",
+                path.display(),
+                report.persons_published,
+                report.persons_masked,
+                report.places_count
+            ))
+        });
+    }
+
+    /// Ask where to save, then write the file in the background. `job` returns
+    /// the message to show.
+    pub(super) fn prompt_export(
+        &mut self,
+        name: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(&Path) -> Result<String> + Send + 'static,
+    ) {
+        let extension = Path::new(name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default();
+        let folder = crate::save_folder(self.database_path.as_deref());
+        let receiver = cx.prompt_for_new_path(&folder, Some(name));
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(raw_path))) = receiver.await else {
+            let Ok(Ok(Some(path))) = receiver.await else {
                 return;
             };
-            let out_path = if raw_path.extension().is_none() {
-                raw_path.with_extension("html")
-            } else {
-                raw_path
-            };
-            let result = crate::atlas::export_static_atlas_html(&tree, root_id, &title, &out_path);
+            let path = services::ensure_extension(&path, extension);
+            let result = cx
+                .background_executor()
+                .spawn(async move { job(&path) })
+                .await;
             let _ = this.update_in(cx, |app, _, cx| {
                 match result {
-                    Ok(report) => app.set_status_info(format!(
-                        "Atlas HTML exporté : {} ({} publiée(s), {} masquée(s), {} lieu(x)).",
-                        report.output_path.display(),
-                        report.persons_published,
-                        report.persons_masked,
-                        report.places_count
-                    )),
+                    Ok(message) => app.set_status_info(message),
                     Err(error) => app.set_status_error(format!("{error:#}")),
                 }
                 cx.notify();
@@ -221,25 +226,23 @@ impl GenealogyApp {
             let Ok(Ok(Some(path))) = receiver.await else {
                 return;
             };
-            let destination = services::ensure_db_extension(&path);
+            let destination = services::ensure_extension(&path, "db");
             let target = destination.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { services::backup_database(&source, &target) })
+                .spawn(async move {
+                    let kept = services::backup_database(&source, &target)?;
+                    let rotation = target.parent().and_then(|folder| {
+                        let now = services::SimpleDateTime::now_utc();
+                        services::analyze_backup_rotation(folder, now).ok()
+                    });
+                    anyhow::Ok((kept, rotation))
+                })
                 .await;
             let _ = this.update_in(cx, |app, _, cx| {
                 match result {
-                    Ok(kept) => {
-                        let rotation_note = destination
-                            .parent()
-                            .and_then(|dir| {
-                                services::rotate_backups(
-                                    dir,
-                                    services::SimpleDateTime::now_utc(),
-                                    false,
-                                )
-                                .ok()
-                            })
+                    Ok((kept, rotation)) => {
+                        let rotation_note = rotation
                             .filter(|r| !r.to_delete.is_empty())
                             .map(|r| {
                                 format!(
@@ -318,6 +321,7 @@ impl GenealogyApp {
         self.coherence_alerts = crate::view_model::coherence_alerts(&tree);
         self.statistics = OnceCell::new();
         self.map_data = OnceCell::new();
+        self.fan = RefCell::default();
         self.tree_roots = HashMap::new();
         self.tree_scroll_request = None;
         self.pan = None;

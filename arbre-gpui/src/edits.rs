@@ -10,11 +10,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::model::{PersonId, Tree};
+use crate::{
+    model::{PersonId, Tree, normalize_key},
+    services,
+};
 
 pub const EDITS_FILE_NAME: &str = "edits.json";
 
@@ -22,23 +24,17 @@ pub const EDITS_FILE_NAME: &str = "edits.json";
 pub fn person_fingerprint(tree: &Tree, id: PersonId) -> Option<String> {
     let person = tree.person(id)?;
     let (birth, death) = tree.life_dates(id);
-    let norm = |s: &str| {
-        s.nfd()
-            .filter(|c| !is_combining_mark(*c))
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    let name = norm(&person.full_name);
-    let b = birth.as_deref().map(norm).unwrap_or_default();
-    let d = death.as_deref().map(norm).unwrap_or_default();
+    let name = normalize_key(&person.full_name);
+    let b = birth.as_deref().map(normalize_key).unwrap_or_default();
+    let d = death.as_deref().map(normalize_key).unwrap_or_default();
     let parent_names = {
         let mut list: Vec<String> = tree
             .parents(id)
             .into_iter()
-            .filter_map(|rel| tree.person(rel.person_id).map(|p| norm(&p.full_name)))
+            .filter_map(|rel| {
+                tree.person(rel.person_id)
+                    .map(|p| normalize_key(&p.full_name))
+            })
             .collect();
         list.sort();
         list.join("+")
@@ -177,27 +173,9 @@ impl EditsFile {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Impossible de créer le dossier {}", parent.display()))?;
-        }
         let payload = Value::Array(self.ops.iter().map(EditOp::to_json).collect());
         let serialized = serde_json::to_string_pretty(&payload)?;
-        let temp = path.with_file_name(format!(".{EDITS_FILE_NAME}.tmp"));
-        fs::write(&temp, serialized)
-            .with_context(|| format!("Impossible d’écrire {}", temp.display()))?;
-        #[cfg(windows)]
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        if let Err(error) = fs::rename(&temp, path) {
-            let _ = fs::remove_file(&temp);
-            return Err(error)
-                .with_context(|| format!("Impossible de remplacer {}", path.display()));
-        }
-        Ok(())
+        services::write_atomically(path, &serialized)
     }
 }
 

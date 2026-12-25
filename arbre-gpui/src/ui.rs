@@ -6,9 +6,10 @@ mod theme;
 mod views;
 
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
 };
 
@@ -98,6 +99,8 @@ pub struct GenealogyApp {
     /// Computed on first use, and again after a reload.
     statistics: OnceCell<crate::view_model::Statistics>,
     map_data: OnceCell<views::MapData>,
+    /// Last ancestor fan drawn.
+    fan: RefCell<Option<Rc<views::FanData>>>,
     _search_subscription: Subscription,
     _root_search_subscription: Subscription,
     _activation_subscription: Subscription,
@@ -189,6 +192,7 @@ impl GenealogyApp {
             open_notes: HashSet::new(),
             statistics: OnceCell::new(),
             map_data: OnceCell::new(),
+            fan: RefCell::default(),
             tree,
             database_path,
             database_label: database_label.into(),

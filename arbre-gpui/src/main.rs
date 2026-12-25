@@ -6,6 +6,7 @@ mod gedcom;
 mod geo;
 mod model;
 mod portable;
+mod privacy;
 mod records;
 mod services;
 mod ui;
@@ -91,6 +92,15 @@ pub(crate) fn database_folder(database: &Path) -> &Path {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
     }
+}
+
+/// Folder first shown when saving next to `file`.
+pub(crate) fn save_folder(file: Option<&Path>) -> PathBuf {
+    file.map(database_folder)
+        .filter(|folder| *folder != Path::new("."))
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn usage() -> &'static str {

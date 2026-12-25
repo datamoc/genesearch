@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-use crate::model::{Evidence, PersonId, Relative, Tree, is_birth_kind, normalize};
+use crate::model::{
+    Evidence, PersonId, Relative, Tree, exact_year, first_date, is_birth_kind, normalize,
+};
 
 pub use crate::model::extract_year;
 
@@ -601,6 +603,147 @@ pub struct Statistics {
     pub places: BTreeMap<String, usize>,
     pub professions: BTreeMap<String, usize>,
     pub event_types: BTreeMap<String, usize>,
+    pub death_ages: DeathAges,
+    /// Broad trades, most frequent first.
+    pub trade_families: Vec<(&'static str, usize)>,
+}
+
+/// Ages at death computed from exact dates only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeathAges {
+    pub count: usize,
+    /// Hidden when fewer than 5 people qualify.
+    pub median: Option<i32>,
+    pub min: i32,
+    pub max: i32,
+}
+
+fn death_ages(tree: &Tree) -> DeathAges {
+    let year = |dates: Option<String>| exact_year(first_date(dates.as_deref()?));
+    let mut ages = tree
+        .people()
+        .filter_map(|person| {
+            let (birth, death) = tree.life_dates(person.id);
+            Some(year(death)? - year(birth)?)
+        })
+        .filter(|age| (0..=120).contains(age))
+        .collect::<Vec<_>>();
+    ages.sort_unstable();
+    let count = ages.len();
+    DeathAges {
+        count,
+        median: (count >= 5).then(|| (ages[(count - 1) / 2] + ages[count / 2]) / 2),
+        min: ages.first().copied().unwrap_or_default(),
+        max: ages.last().copied().unwrap_or_default(),
+    }
+}
+
+/// Broad trades with the words that reveal them; the first match wins.
+const TRADE_FAMILIES: [(&str, &[&str]); 6] = [
+    (
+        "Agriculture",
+        &[
+            "laboureur",
+            "cultivateur",
+            "agriculteur",
+            "vigneron",
+            "berger",
+            "fermier",
+            "journalier",
+            "manoeuvre",
+            "jardinier",
+            "bucheron",
+        ],
+    ),
+    (
+        "Artisanat",
+        &[
+            "menuisier",
+            "charpentier",
+            "macon",
+            "forgeron",
+            "cordonnier",
+            "tailleur",
+            "tisserand",
+            "boulanger",
+            "boucher",
+            "charron",
+            "tonnelier",
+            "serrurier",
+            "meunier",
+            "couturier",
+        ],
+    ),
+    (
+        "Commerce",
+        &[
+            "commercant",
+            "marchand",
+            "negociant",
+            "epicier",
+            "aubergiste",
+            "cabaretier",
+            "hotelier",
+            "banquier",
+        ],
+    ),
+    (
+        "Industrie & mines",
+        &[
+            "mineur",
+            "ouvrier",
+            "metallurg",
+            "usine",
+            "mecanicien",
+            "verrier",
+        ],
+    ),
+    (
+        "Administration, santé & service",
+        &[
+            "fonctionnaire",
+            "instituteur",
+            "professeur",
+            "notaire",
+            "avocat",
+            "maire",
+            "employe",
+            "secrétaire",
+            "secretaire",
+            "militaire",
+            "gendarme",
+            "domestique",
+            "servante",
+            "medecin",
+            "infirmier",
+        ],
+    ),
+    (
+        "Transport",
+        &[
+            "voiturier",
+            "cocher",
+            "marin",
+            "batelier",
+            "cheminot",
+            "chauffeur",
+        ],
+    ),
+];
+
+fn trade_families(professions: &BTreeMap<String, usize>) -> Vec<(&'static str, usize)> {
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (label, count) in professions {
+        let lower = label.to_lowercase();
+        let family = TRADE_FAMILIES
+            .iter()
+            .find(|(_, words)| words.iter().any(|word| lower.contains(word)))
+            .map_or("Autre", |(family, _)| *family);
+        *counts.entry(family).or_default() += *count;
+    }
+    let mut out = counts.into_iter().collect::<Vec<_>>();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    out
 }
 
 /// Computes normalized statistics over all people and their events.
@@ -636,6 +779,8 @@ pub fn statistics(tree: &Tree) -> Statistics {
             }
         }
     }
+    result.death_ages = death_ages(tree);
+    result.trade_families = trade_families(&result.professions);
     result
 }
 
@@ -1851,5 +1996,28 @@ mod tests {
         assert_eq!(indirect.label, "Parenté indirecte ou inconnue");
         assert_eq!(indirect.level, KinshipLevel::C);
         assert_eq!(kinship(&fixture.tree, 1, 999).kind, KinshipKind::Indirect);
+    }
+
+    #[test]
+    fn exact_year_rejects_approximate_dates() {
+        assert_eq!(exact_year("1840-05-12"), Some(1840));
+        assert_eq!(exact_year("1840"), Some(1840));
+        assert_eq!(exact_year("ABT 1840"), None);
+        assert_eq!(exact_year("vers 1840"), None);
+        assert_eq!(exact_year("BEF 1840"), None);
+        assert_eq!(exact_year("BET 1840 AND 1845"), None);
+    }
+
+    #[test]
+    fn trade_families_group_known_occupations() {
+        let mut raw = BTreeMap::new();
+        raw.insert("laboureur".to_string(), 4);
+        raw.insert("menuisier".to_string(), 2);
+        raw.insert("boulanger".to_string(), 1);
+        raw.insert("inconnu total".to_string(), 1);
+        let grouped = trade_families(&raw);
+        assert!(grouped.contains(&("Agriculture", 4)));
+        assert!(grouped.contains(&("Artisanat", 3)));
+        assert!(grouped.contains(&("Autre", 1)));
     }
 }

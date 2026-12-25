@@ -20,10 +20,11 @@ use crate::{
     view_model::{BranchDirection, BranchLink, BranchNode, ProofLevel, branch, subtree_layout},
 };
 
+pub(super) use fan::FanData;
 pub(super) use records::RecordsState;
 pub(super) use tools::MapData;
 
-use self::fan::{blend, strength};
+use self::fan::{blend, label_places, strength};
 use super::{GenealogyApp, proof_color, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -136,6 +137,11 @@ fn sector_bounds(parent_start: f32, parent_end: f32, index: usize, count: usize)
 const ROOT_RADIUS: f32 = 62.;
 const FIRST_RADIUS: f32 = 90.;
 const RING_STEP: f32 = 85.;
+
+/// Inner radius of a generation, before zoom.
+fn ring_inner(generation: usize) -> f32 {
+    FIRST_RADIUS + generation.saturating_sub(1) as f32 * RING_STEP
+}
 
 /// Style des éventails, inspiré d'un éventail « papier » : cellules claires,
 /// arc de branche coloré dont l'opacité porte le niveau de preuve, disque
@@ -467,10 +473,14 @@ impl GenealogyApp {
 
     fn generation_controls(&self, cx: &mut Context<Self>) -> Div {
         let step = |this: &mut Self, delta: isize, cx: &mut Context<Self>| {
-            this.generation_limit = this
+            let limit = this
                 .generation_limit
                 .saturating_add_signed(delta)
                 .clamp(2, 12);
+            if limit == this.generation_limit {
+                return;
+            }
+            this.generation_limit = limit;
             this.app_config
                 .generations_by_view
                 .insert("default".to_string(), this.generation_limit);
@@ -894,7 +904,7 @@ impl GenealogyApp {
         let radius = if max_generation == 0 {
             ROOT_RADIUS
         } else {
-            FIRST_RADIUS + (max_generation - 1) as f32 * RING_STEP + 75.
+            ring_inner(max_generation) + 75.
         };
         let zoom = self.fitted_zoom(2. * (radius + 45.));
         let diameter = 2. * (radius + 45.) * zoom;
@@ -931,7 +941,15 @@ impl GenealogyApp {
             .into_iter()
             .map(|(cell, _, badge)| (cell, badge))
             .collect();
-        let labels = self.ring_labels(root, &sector_values, badges, center, zoom, cx);
+        let labels = self.ring_labels(
+            root,
+            &sector_values,
+            &label_places(&sector_values),
+            badges,
+            center,
+            zoom,
+            cx,
+        );
         div()
             .flex_none()
             .w(px((diameter + 32.).max(self.content_width)))
@@ -961,9 +979,7 @@ impl GenealogyApp {
                             move |bounds, _, window, _| {
                                 let middle = bounds.origin + point(px(center), px(center));
                                 for (generation, start, end, cell, arc) in &paint {
-                                    let inner = (FIRST_RADIUS
-                                        + (generation - 1) as f32 * RING_STEP)
-                                        * zoom;
+                                    let inner = ring_inner(*generation) * zoom;
                                     let outer = inner + RING * zoom;
                                     paint_ring_slice(
                                         window,

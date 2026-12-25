@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde_json::{Map, Value, json};
 
 /// Three strictly separated weather evidence levels (S12.3): never mixed.
@@ -83,12 +83,6 @@ impl EnrichmentCache {
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Impossible de créer le dossier {}", parent.display()))?;
-        }
         let mut entries = Map::new();
         for (k, v) in &self.entries {
             entries.insert(k.clone(), json!(v));
@@ -103,8 +97,7 @@ impl EnrichmentCache {
             "rejected_links": Value::Object(rejected),
         });
         let text = serde_json::to_string_pretty(&payload)?;
-        fs::write(path, text)
-            .with_context(|| format!("Impossible d’écrire le cache {}", path.display()))
+        crate::services::write_atomically(path, &text)
     }
 
     /// Reject a candidate notable link with a reason so it is not proposed again.

@@ -14,7 +14,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use crate::model::normalize;
+use crate::model::{normalize, normalize_key};
 
 /// Niveau de certitude attribué à toute correspondance proposée par ce module.
 pub const CERTAINTY_LEVEL: char = 'C';
@@ -315,13 +315,6 @@ fn extract_locality(raw: &str) -> Extracted<'_> {
         bracket_variant: false,
         comma: end != trimmed.len(),
     }
-}
-
-fn normalize_key(text: &str) -> String {
-    normalize(text)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn build_index(places: &[GeoPlace]) -> HashMap<String, Vec<usize>> {

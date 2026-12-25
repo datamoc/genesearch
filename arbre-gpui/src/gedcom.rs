@@ -10,12 +10,14 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, params};
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::{model::PersonId, services};
+use crate::{
+    model::PersonId,
+    privacy::{NamePhrases, birth_cutoff, fold, life_status},
+    services,
+};
 
 const WRAP_WIDTH: usize = 200;
-const LIVING_WINDOW_YEARS: i32 = 111;
 const MASKED_PERSON_LABEL: &str = "Vivant /Masqué/";
 const MASKED_NOTE_LABEL: &str = "[Texte masqué : mentionne une personne probablement vivante]";
 const NO_SOURCE_LABEL: &str = "Sans source enregistrée";
@@ -435,57 +437,6 @@ fn is_union_kind(kind: &str) -> bool {
     matches!(kind, "époux" | "union")
 }
 
-fn fold_text(text: &str) -> String {
-    text.nfd()
-        .filter(|ch| !is_combining_mark(*ch))
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn flatten_for_mask(text: &str) -> String {
-    let mut out = String::new();
-    let mut last_space = true;
-    for ch in fold_text(text).chars() {
-        if ch.is_alphanumeric() {
-            out.push(ch);
-            last_space = false;
-        } else if !last_space {
-            out.push(' ');
-            last_space = true;
-        }
-    }
-    out.trim_end().to_string()
-}
-
-fn extract_year(date: &str) -> Option<i32> {
-    let bytes = date.as_bytes();
-    let mut i = 0;
-    while i + 4 <= bytes.len() {
-        if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit()) {
-            let before_ok = i == 0 || !bytes[i - 1].is_ascii_digit();
-            let after_ok = i + 4 == bytes.len() || !bytes[i + 4].is_ascii_digit();
-            if before_ok && after_ok {
-                let slice = &date[i..i + 4];
-                if let Ok(year) = slice.parse::<i32>()
-                    && (1000..=2100).contains(&year)
-                {
-                    return Some(year);
-                }
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-fn current_year() -> i32 {
-    services::today_iso()
-        .split('-')
-        .next()
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(2026)
-}
-
 // ---------------------------------------------------------------------------
 // Database row structs for export
 // ---------------------------------------------------------------------------
@@ -548,7 +499,7 @@ struct DbSource {
 
 struct Mask {
     living: HashSet<PersonId>,
-    phrases: Vec<String>,
+    phrases: NamePhrases,
 }
 
 impl Mask {
@@ -556,79 +507,36 @@ impl Mask {
         persons: &BTreeMap<PersonId, DbPerson>,
         events_by_person: &HashMap<PersonId, Vec<DbEvent>>,
         active: bool,
-        year_now: i32,
     ) -> Self {
         if !active {
             return Self {
                 living: HashSet::new(),
-                phrases: Vec::new(),
+                phrases: NamePhrases::default(),
             };
         }
-        let cutoff = year_now - LIVING_WINDOW_YEARS;
-        let mut living = HashSet::new();
-        for (pid, person) in persons {
-            let events = events_by_person.get(pid).map(Vec::as_slice).unwrap_or(&[]);
-            let has_death = events.iter().any(|ev| {
-                matches!(
-                    ev.kind.as_str(),
-                    "décès" | "inhumation" | "succession" | "death" | "burial"
+        let cutoff = birth_cutoff();
+        let hidden = persons
+            .values()
+            .filter(|person| {
+                let events = events_by_person.get(&person.id).into_iter().flatten();
+                let events = events.map(|event| (event.kind.as_str(), event.date.as_deref()));
+                life_status(person.notes.as_deref(), events, cutoff).maybe_living
+            })
+            .collect::<Vec<_>>();
+        Self {
+            living: hidden.iter().map(|person| person.id).collect(),
+            phrases: NamePhrases::new(hidden.iter().map(|person| {
+                (
+                    person.full_name.as_str(),
+                    person.given_names.as_deref(),
+                    person.surname.as_deref(),
                 )
-            });
-            if has_death {
-                continue;
-            }
-            let marked_private = person.notes.as_deref().is_some_and(|notes| {
-                let folded = fold_text(notes);
-                folded.contains("[prive") || folded.contains("#apriv")
-            });
-            if marked_private {
-                living.insert(*pid);
-                continue;
-            }
-            let birth_year = events
-                .iter()
-                .filter(|ev| matches!(ev.kind.as_str(), "naissance" | "baptême" | "birth"))
-                .filter_map(|ev| ev.date.as_deref().and_then(extract_year))
-                .min();
-            match birth_year {
-                Some(year) if year < cutoff => {}
-                _ => {
-                    living.insert(*pid);
-                }
-            }
+            })),
         }
-        let mut phrase_set = BTreeSet::new();
-        for pid in &living {
-            let person = &persons[pid];
-            let full = flatten_for_mask(&person.full_name);
-            if full.contains(' ') {
-                phrase_set.insert(full);
-            }
-            let given = flatten_for_mask(person.given_names.as_deref().unwrap_or(""));
-            let surname = flatten_for_mask(person.surname.as_deref().unwrap_or(""));
-            if !given.is_empty() && !surname.is_empty() {
-                let first_given = given.split_whitespace().next().unwrap_or("");
-                for g in [given.as_str(), first_given] {
-                    if !g.is_empty() {
-                        phrase_set.insert(format!("{g} {surname}"));
-                        phrase_set.insert(format!("{surname} {g}"));
-                    }
-                }
-            }
-        }
-        let mut phrases: Vec<String> = phrase_set.into_iter().collect();
-        phrases.sort_by_key(|item| std::cmp::Reverse(item.len()));
-        Self { living, phrases }
     }
 
     fn mentions_living(&self, text: &str) -> bool {
-        if self.phrases.is_empty() || text.is_empty() {
-            return false;
-        }
-        let padded = format!(" {} ", flatten_for_mask(text));
-        self.phrases
-            .iter()
-            .any(|phrase| padded.contains(&format!(" {phrase} ")))
+        self.phrases.found_in(text)
     }
 
     fn sanitize(&self, text: &str) -> String {
@@ -711,12 +619,7 @@ pub fn export_gedcom(
             .push(ev.clone());
     }
 
-    let mask = Mask::new(
-        &persons,
-        &events_by_person,
-        !options.include_living,
-        current_year(),
-    );
+    let mask = Mask::new(&persons, &events_by_person, !options.include_living);
     let families = build_families(&relations);
     let (marriages_by_fam, leftover_marriages) = marriages_by_family(&families, &events_by_person);
 
@@ -1059,37 +962,9 @@ pub fn export_gedcom(
 
     lines.push("0 TRLR".to_string());
 
-    // Safe atomic write + independent leak verification
-    if let Some(parent) = out_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Impossible de créer le dossier {}", parent.display()))?;
-    }
-    let temp_name = format!(
-        "{}.provisoire",
-        out_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("export.ged")
-    );
-    let temp_path = out_path.with_file_name(temp_name);
+    // Independent leak verification before the file is put in place.
     let content = format!("{}\n", lines.join("\n"));
-    let write_res = fs::write(&temp_path, content)
-        .with_context(|| format!("Impossible d’écrire {}", temp_path.display()))
-        .and_then(|()| mask.check_leaks(&temp_path))
-        .and_then(|()| {
-            #[cfg(windows)]
-            if out_path.exists() {
-                let _ = fs::remove_file(out_path);
-            }
-            fs::rename(&temp_path, out_path)
-                .with_context(|| format!("Impossible de remplacer {}", out_path.display()))
-        });
-    if write_res.is_err() {
-        let _ = fs::remove_file(&temp_path);
-        write_res?;
-    }
+    services::write_checked(out_path, &content, |draft| mask.check_leaks(draft))?;
 
     Ok(ExportReport {
         output_path: out_path.to_path_buf(),
@@ -1195,7 +1070,7 @@ fn citation_lines(
     let cert = proof.certainty.trim().to_ascii_uppercase();
     let notes = proof.notes.as_deref().unwrap_or("");
     let refuted = {
-        let folded = fold_text(notes.trim_start());
+        let folded = fold(notes.trim_start());
         folded.starts_with("[refute")
     };
     let mut parts = Vec::new();

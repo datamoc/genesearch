@@ -509,6 +509,50 @@ pub fn extract_year(date: &str) -> Option<i32> {
     }
 }
 
+/// First of the dates joined by [`Tree::life_dates`].
+pub fn first_date(dates: &str) -> &str {
+    dates.split(" | ").next().unwrap_or_default().trim()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateQualifier {
+    About,
+    Before,
+    After,
+}
+
+/// How a date is approximate; none for an exact one.
+pub fn date_qualifier(date: &str) -> Option<DateQualifier> {
+    let word = date
+        .trim()
+        .split(|c: char| c.is_whitespace() || c == '.')
+        .next()?
+        .to_lowercase();
+    match word.as_str() {
+        "abt" | "est" | "cal" | "bet" | "from" | "to" | "vers" | "v" | "env" | "environ" | "ca"
+        | "circa" | "entre" => Some(DateQualifier::About),
+        "bef" | "avant" | "av" => Some(DateQualifier::Before),
+        "aft" | "après" | "apres" | "ap" => Some(DateQualifier::After),
+        _ => None,
+    }
+}
+
+/// Year of a date that is not approximate.
+pub fn exact_year(date: &str) -> Option<i32> {
+    match date_qualifier(date) {
+        None => extract_year(date),
+        Some(_) => None,
+    }
+}
+
+/// Search key: no accent, no case, single spaces.
+pub fn normalize_key(text: &str) -> String {
+    normalize(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn normalize(text: &str) -> String {
     text.nfkd()
         .filter(|character| !is_combining_mark(*character))

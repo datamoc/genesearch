@@ -8,11 +8,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
-
 use crate::{
     geo::{GeoData, GeoMatch},
-    model::{PersonId, Tree},
+    model::{PersonId, Tree, exact_year, first_date, normalize_key},
     view_model::{coherence_alerts, extract_year, raw_place_counts},
 };
 
@@ -56,7 +54,7 @@ impl WorkshopSummary {
 pub fn find_duplicate_candidates(tree: &Tree) -> Vec<DuplicateCandidate> {
     let mut by_name: BTreeMap<String, Vec<PersonId>> = BTreeMap::new();
     for person in tree.people() {
-        let key = norm(&person.full_name);
+        let key = normalize_key(&person.full_name);
         if !key.is_empty() && key != "(sans nom)" {
             by_name.entry(key).or_default().push(person.id);
         }
@@ -186,40 +184,7 @@ pub fn estimate_life_span(tree: &Tree, id: PersonId, is_female: bool) -> Option<
 
 fn exact_life_years(tree: &Tree, id: PersonId) -> (Option<i32>, Option<i32>) {
     let (birth, death) = tree.life_dates(id);
-    let parse = |raw: Option<String>| {
-        let first = raw.as_deref()?.split(" | ").next()?.trim();
-        let word = first
-            .split(|c: char| c.is_whitespace() || c == '.')
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
-        if matches!(
-            word.as_str(),
-            "abt"
-                | "est"
-                | "cal"
-                | "bet"
-                | "from"
-                | "to"
-                | "bef"
-                | "aft"
-                | "vers"
-                | "v"
-                | "env"
-                | "environ"
-                | "ca"
-                | "circa"
-                | "entre"
-                | "avant"
-                | "av"
-                | "après"
-                | "apres"
-                | "ap"
-        ) {
-            return None;
-        }
-        extract_year(first)
-    };
+    let parse = |raw: Option<String>| exact_year(first_date(raw.as_deref()?));
     (parse(birth), parse(death))
 }
 
@@ -228,7 +193,7 @@ fn shares_place(tree: &Tree, a: PersonId, b: PersonId) -> bool {
         tree.events(id)
             .iter()
             .filter_map(|e| e.place.as_deref())
-            .map(norm)
+            .map(normalize_key)
             .filter(|s| !s.is_empty())
             .collect()
     };
@@ -242,16 +207,6 @@ fn shares_parent(tree: &Tree, a: PersonId, b: PersonId) -> bool {
         tree.parents(id).into_iter().map(|r| r.person_id).collect()
     };
     !parents(a).is_disjoint(&parents(b))
-}
-
-fn norm(text: &str) -> String {
-    text.nfd()
-        .filter(|c| !is_combining_mark(*c))
-        .flat_map(char::to_lowercase)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[cfg(test)]

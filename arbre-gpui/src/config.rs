@@ -127,35 +127,9 @@ impl AppConfig {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Impossible de créer le dossier {}", parent.display()))?;
-        }
         let serialized = serde_json::to_string_pretty(&self.to_json())
             .context("Impossible de sérialiser la configuration")?;
-        let temp_name = format!(
-            ".{}.tmp",
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or(CONFIG_FILE_NAME)
-        );
-        let temp_path = path.with_file_name(temp_name);
-        fs::write(&temp_path, serialized).with_context(|| {
-            format!(
-                "Impossible d’écrire le fichier temporaire {}",
-                temp_path.display()
-            )
-        })?;
-        // `fs::rename` replaces an existing file, on Windows too.
-        if let Err(error) = fs::rename(&temp_path, path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(error).with_context(|| {
-                format!("Impossible de remplacer atomiquement {}", path.display())
-            });
-        }
-        Ok(())
+        services::write_atomically(path, &serialized)
     }
 
     /// Record a database as opened, updating `last_database` and keeping the

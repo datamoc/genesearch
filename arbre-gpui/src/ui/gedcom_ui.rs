@@ -1,6 +1,6 @@
 //! Import (S3) and export (S4) GEDCOM modals and actions.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use gpui::{Context, Div, PathPromptOptions, Window, div, prelude::*, px, rgb};
 
@@ -95,12 +95,7 @@ impl GenealogyApp {
             cx.notify();
             return;
         };
-        let directory = db_path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_else(|| PathBuf::from("."));
+        let directory = crate::save_folder(Some(&db_path));
         let default_name = if self.gedcom_state.export_include_living {
             "arbre_prive.ged"
         } else {
@@ -117,8 +112,11 @@ impl GenealogyApp {
             let Ok(Ok(Some(raw_path))) = receiver.await else {
                 return;
             };
-            let out_path = ensure_ged_extension(&raw_path);
-            let result = gedcom::export_gedcom(&db_path, &out_path, &options);
+            let out_path = services::ensure_extension(&raw_path, "ged");
+            let result = cx
+                .background_executor()
+                .spawn(async move { gedcom::export_gedcom(&db_path, &out_path, &options) })
+                .await;
             let _ = this.update_in(cx, |app, _, cx| {
                 match result {
                     Ok(report) => {
@@ -204,12 +202,7 @@ impl GenealogyApp {
                 }
             }
             ImportDestination::NewDatabase => {
-                let directory = ged_path
-                    .parent()
-                    .filter(|dir| !dir.as_os_str().is_empty())
-                    .map(Path::to_path_buf)
-                    .or_else(|| std::env::current_dir().ok())
-                    .unwrap_or_else(|| PathBuf::from("."));
+                let directory = crate::save_folder(Some(&ged_path));
                 let stem = ged_path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -220,7 +213,7 @@ impl GenealogyApp {
                     let Ok(Ok(Some(raw_path))) = receiver.await else {
                         return;
                     };
-                    let db_path = services::ensure_db_extension(&raw_path);
+                    let db_path = services::ensure_extension(&raw_path, "db");
                     let result = services::create_database(&db_path, None).and_then(|_| {
                         gedcom::import_gedcom(
                             &ged_path,
@@ -605,12 +598,4 @@ fn overlay_backdrop(card: Div) -> Div {
         .bg(rgb(theme::BAR).opacity(0.75))
         .occlude()
         .child(card)
-}
-
-fn ensure_ged_extension(path: &Path) -> PathBuf {
-    if path.extension().is_none() {
-        path.with_extension("ged")
-    } else {
-        path.to_path_buf()
-    }
 }

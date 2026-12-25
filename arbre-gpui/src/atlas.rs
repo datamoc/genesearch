@@ -38,12 +38,7 @@ pub fn export_static_atlas_html(
     title: &str,
     out_path: &Path,
 ) -> Result<AtlasReport> {
-    let year_now = services::today_iso()
-        .split('-')
-        .next()
-        .and_then(|s| s.parse::<i32>().ok())
-        .unwrap_or(2026);
-    let living = detect_living(tree, year_now);
+    let living = probably_living(tree);
     let phrases = living_phrases(tree, &living);
     let sanitize = |text: &str| {
         if mentions_living(&phrases, text) {
@@ -229,9 +224,22 @@ pub fn export_static_atlas_html(
     })
 }
 
+/// People hidden from every shared file: no known death, and born less than
+/// 111 years ago or at an unknown date.
+pub fn probably_living(tree: &Tree) -> HashSet<PersonId> {
+    let year_now = services::today_iso()
+        .split('-')
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(2026);
+    detect_living(tree, year_now)
+}
+
 fn detect_living(tree: &Tree, year_now: i32) -> HashSet<PersonId> {
     let cutoff = year_now - LIVING_WINDOW_YEARS;
     let mut living = HashSet::new();
+    let mut undated = HashSet::new();
+    let mut old = Vec::new();
     for person in tree.people() {
         let events = tree.events(person.id);
         let has_death = events.iter().any(|ev| {
@@ -240,6 +248,14 @@ fn detect_living(tree: &Tree, year_now: i32) -> HashSet<PersonId> {
                 "décès" | "inhumation" | "succession" | "death" | "burial"
             )
         });
+        let birth_year = events
+            .iter()
+            .filter(|ev| matches!(ev.kind.as_str(), "naissance" | "baptême" | "birth"))
+            .filter_map(|ev| ev.date.as_deref().and_then(extract_year))
+            .min();
+        if birth_year.is_some_and(|year| year < cutoff) {
+            old.push(person.id);
+        }
         if has_death {
             continue;
         }
@@ -251,15 +267,25 @@ fn detect_living(tree: &Tree, year_now: i32) -> HashSet<PersonId> {
             living.insert(person.id);
             continue;
         }
-        let birth_year = events
-            .iter()
-            .filter(|ev| matches!(ev.kind.as_str(), "naissance" | "baptême" | "birth"))
-            .filter_map(|ev| ev.date.as_deref().and_then(extract_year))
-            .min();
         match birth_year {
             Some(year) if year < cutoff => {}
-            _ => {
+            year => {
                 living.insert(person.id);
+                if year.is_none() {
+                    undated.insert(person.id);
+                }
+            }
+        }
+    }
+    // An undated ancestor of someone born before the window is older still.
+    let mut seen = HashSet::new();
+    while let Some(person) = old.pop() {
+        for parent in tree.parents(person) {
+            if seen.insert(parent.person_id) {
+                if undated.contains(&parent.person_id) {
+                    living.remove(&parent.person_id);
+                }
+                old.push(parent.person_id);
             }
         }
     }
@@ -360,6 +386,26 @@ fn escape_html(text: &str) -> String {
 mod tests {
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn undated_ancestor_of_an_old_person_is_not_living() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(include_str!("../data/schema.sql"))
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO persons (id, full_name, notes) VALUES
+                    (1, 'Enfant', NULL), (2, 'Parent', NULL), (3, 'Aïeul', NULL),
+                    (4, 'Sans date', NULL), (5, 'Réservé', '[PRIVÉ]');
+                 INSERT INTO relations (person_a, person_b, kind) VALUES
+                    (2, 1, 'parent'), (3, 2, 'parent'), (5, 1, 'parent');
+                 INSERT INTO events (person_id, kind, date) VALUES (1, 'naissance', '1700'), (1, 'décès', '1760');",
+            )
+            .unwrap();
+        let tree = Tree::from_connection(&connection).unwrap();
+        assert_eq!(detect_living(&tree, 2026), HashSet::from([4, 5]));
+    }
 
     #[test]
     fn static_atlas_masks_living_people_and_notes() {

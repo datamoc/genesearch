@@ -149,7 +149,7 @@ impl GenealogyApp {
                     .px_3()
                     .pt_2()
                     .child(theme::title("Généalogie"))
-                    .child(theme::overline(format!("{} personnes", self.tree.len()))),
+                    .child(theme::overline(theme::count(self.tree.len(), "personne"))),
             )
             .children(groups)
             .child(div().flex_1())

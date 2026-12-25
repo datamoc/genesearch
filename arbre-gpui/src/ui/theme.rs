@@ -116,6 +116,12 @@ pub fn button(
         .child(label.into())
 }
 
+/// « 1 personne », « 12 personnes » : regular French plural of one word.
+pub fn count(number: usize, noun: &str) -> String {
+    let plural = if number > 1 { "s" } else { "" };
+    format!("{number} {noun}{plural}")
+}
+
 /// Controls that belong together, drawn as one strip.
 pub fn control_group() -> Div {
     div()

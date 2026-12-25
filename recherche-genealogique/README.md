@@ -39,7 +39,7 @@ python scripts/genealogie.py analyse tree.db parente "A" "B"      # kinship betw
 python scripts/genealogie.py valider tree.db --racine "First LAST" --lecteur "Your name"   # validate proofs in the browser
 python scripts/genealogie.py rapport tree.db report.pdf           # proofs and open questions (living people hidden)
 python scripts/genealogie.py devolution tree.db "Deceased"        # possible heirs by order (French law, indicative)
-python scripts/genealogie.py exporter tree.db tree_out.ged
+python scripts/genealogie.py exporter tree.db tree_out.ged     # probably living people are masked
 python scripts/genealogie.py geneanet tree.db backup.gw updated.gw   # file to upload to Geneanet (backup.ged alongside)
 python scripts/genealogie.py comparer tree.db backup.gw --limite 50 --details  # review GeneWeb links, read-only
 python scripts/genealogie.py pistes tree.db --limite 20 --json leads.json  # Geneanet/archive URLs for your browser

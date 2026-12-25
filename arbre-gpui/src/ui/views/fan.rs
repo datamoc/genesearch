@@ -2,6 +2,8 @@
 //! whose opacity carries the proof level of the parent-child link, a dark root
 //! disc and life dates in the labels.
 
+use std::collections::HashSet;
+
 use gpui::{
     Context, Div, ElementId, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
     rgb,
@@ -13,7 +15,8 @@ use super::{
     route_key,
 };
 use crate::{
-    model::PersonId,
+    atlas::probably_living,
+    model::{PersonId, Tree},
     ui::{GenealogyApp, theme},
     view_model::{ProofLevel, ancestor_coverage, ancestor_fan, grandparent_branch},
 };
@@ -22,6 +25,9 @@ const BACKGROUND: u32 = theme::SUNKEN;
 const BRANCHES: [u32; 4] = [0xe8776b, 0x4fbfa8, 0x6f9cf0, 0xc084e0];
 const INK: u32 = theme::BAR;
 const PAPER: u32 = theme::TEXT;
+
+/// Shown in a shared SVG instead of someone who may be alive.
+const MASKED_LABEL: &str = "Masqué";
 
 const RING_WIDTH: f32 = 78.;
 const LABEL: (f32, f32) = (92., 64.);
@@ -146,6 +152,182 @@ fn svg_arc_path(cx: f32, cy: f32, inner: f32, outer: f32, start: f32, end: f32) 
     )
 }
 
+/// Where the name of a sector is written, and how much it is reduced.
+#[derive(Clone, Copy)]
+struct LabelPlace {
+    scale: f32,
+    left: f32,
+    top: f32,
+}
+
+/// Place of each label, `None` when there is no room. All the names of a ring
+/// have the same size: the largest one that writes the most names.
+fn label_places(sectors: &[Sector], center: f32, zoom: f32) -> Vec<Option<LabelPlace>> {
+    type Rect = (f32, f32, f32, f32);
+    let mut places = vec![None; sectors.len()];
+    let half = (LABEL.0 * zoom / 2., LABEL.1 * zoom / 2.);
+    // The root comes first so that no neighbour covers it.
+    let mut placed: Vec<Rect> = vec![(
+        center - half.0,
+        center - half.1,
+        center + half.0,
+        center + half.1,
+    )];
+    let last = sectors.iter().map(|s| s.generation).max().unwrap_or(0);
+    for generation in 1..=last {
+        let ring = sectors
+            .iter()
+            .enumerate()
+            .filter(|(_, sector)| sector.generation == generation)
+            .collect::<Vec<_>>();
+        let scales: &[f32] = match generation {
+            1..=2 => &[1., 0.88, 0.76],
+            3..=5 => &[0.88, 0.76],
+            _ => &[0.76],
+        };
+        let radius = (FIRST_RADIUS + (generation - 1) as f32 * RING_STEP + RING_WIDTH / 2.) * zoom;
+        let mut best: Vec<(usize, LabelPlace, Rect)> = Vec::new();
+        for &scale in scales {
+            let (width, height) = (LABEL.0 * zoom * scale, LABEL.1 * zoom * scale);
+            let mut trial: Vec<(usize, LabelPlace, Rect)> = Vec::new();
+            for &(index, sector) in &ring {
+                let angle = (sector.start + sector.end) / 2.;
+                // A label must not spill far over its neighbours' colours.
+                let needed = angle.sin().abs() * width + angle.cos().abs() * height;
+                if (sector.end - sector.start) * radius < needed * 0.65 {
+                    continue;
+                }
+                let left = center + angle.cos() * radius - width / 2.;
+                let top = center + angle.sin() * radius - height / 2.;
+                let rect = (left, top, left + width, top + height);
+                let free = placed
+                    .iter()
+                    .chain(trial.iter().map(|(_, _, other)| other))
+                    .all(|(l, t, r, b)| {
+                        rect.0 >= *r || rect.2 <= *l || rect.1 >= *b || rect.3 <= *t
+                    });
+                if free {
+                    trial.push((index, LabelPlace { scale, left, top }, rect));
+                }
+            }
+            if trial.len() > best.len() {
+                best = trial;
+            }
+            if best.len() == ring.len() {
+                break;
+            }
+        }
+        for (index, place, rect) in best {
+            places[index] = Some(place);
+            placed.push(rect);
+        }
+    }
+    places
+}
+
+/// The fan as a standalone SVG file. People in `hidden` keep their cell, without
+/// name nor dates.
+fn fan_svg(
+    tree: &Tree,
+    root: PersonId,
+    sectors: &[Sector],
+    slices: &[Slice],
+    hidden: &HashSet<PersonId>,
+    full_dates: bool,
+) -> String {
+    let max_gen = sectors
+        .iter()
+        .map(|sector| sector.generation)
+        .max()
+        .unwrap_or(0);
+    let radius = if max_gen == 0 {
+        ROOT_RADIUS
+    } else {
+        FIRST_RADIUS + (max_gen - 1) as f32 * RING_STEP + RING_WIDTH
+    };
+    let margin = 40.0_f32;
+    let size = 2. * (radius + margin);
+    let center = size / 2.;
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size:.0}\" height=\"{size:.0}\" viewBox=\"0 0 {size:.0} {size:.0}\" font-family=\"Georgia, serif\">\n\
+             <rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n",
+        hex_color(BACKGROUND)
+    );
+    for (sector, slice) in sectors.iter().zip(slices) {
+        let inner = FIRST_RADIUS + (sector.generation - 1) as f32 * RING_STEP;
+        let outer = inner + RING_WIDTH;
+        let cell_d = svg_arc_path(center, center, inner, outer, sector.start, sector.end);
+        let arc_d = svg_arc_path(
+            center,
+            center,
+            outer - FAN_ARC,
+            outer,
+            sector.start,
+            sector.end,
+        );
+        svg.push_str(&format!(
+            "<path d=\"{cell_d}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>\n",
+            hex_color(slice.cell),
+            hex_color(BACKGROUND)
+        ));
+        svg.push_str(&format!(
+            "<path d=\"{arc_d}\" fill=\"{}\"/>\n",
+            hex_color(slice.arc)
+        ));
+        let mid_r = (inner + outer - FAN_ARC) / 2.;
+        let angle = (sector.start + sector.end) / 2.;
+        if (sector.end - sector.start) * mid_r >= 48.
+            && let Some(person) = tree.person(sector.person_id)
+        {
+            let masked = hidden.contains(&person.id);
+            let (birth, death) = tree.life_dates(person.id);
+            let (name, dates) = if masked {
+                (MASKED_LABEL, String::new())
+            } else if full_dates {
+                (
+                    person.full_name.as_str(),
+                    full_life_dates(birth.as_deref(), death.as_deref()),
+                )
+            } else {
+                (
+                    person.full_name.as_str(),
+                    life_years(birth.as_deref(), death.as_deref()),
+                )
+            };
+            let tx = center + angle.cos() * mid_r;
+            let ty = center + angle.sin() * mid_r;
+            let color = hex_color(text_on(slice.cell));
+            svg.push_str(&format!(
+                    "<text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"10\" fill=\"{color}\">{}</text>\n\
+                     <text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"8\" fill=\"{color}\">{}</text>\n",
+                    ty - 2.,
+                    xml_escape(name),
+                    ty + 10.,
+                    xml_escape(&dates)
+                ));
+        }
+    }
+    svg.push_str(&format!(
+        "<circle cx=\"{center:.1}\" cy=\"{center:.1}\" r=\"{ROOT_RADIUS:.1}\" fill=\"{}\"/>\n",
+        hex_color(FAN_ROOT_DISC)
+    ));
+    if let Some(root_person) = tree.person(root) {
+        let name = if hidden.contains(&root) {
+            MASKED_LABEL
+        } else {
+            root_person.full_name.as_str()
+        };
+        svg.push_str(&format!(
+                "<text x=\"{center:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"12\" fill=\"{}\">{}</text>\n",
+                center + 4.,
+                hex_color(PAPER),
+                xml_escape(name)
+            ));
+    }
+    svg.push_str("</svg>\n");
+    svg
+}
+
 impl GenealogyApp {
     fn slice(&self, sector: &Sector) -> Slice {
         let level = self.link_level(sector.link);
@@ -241,43 +423,16 @@ impl GenealogyApp {
         zoom: f32,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let scale_of = |generation: usize| match generation {
-            1..=2 => 1.,
-            3..=5 => 0.88,
-            _ => 0.76,
-        };
         let (root_width, root_height) = (LABEL.0 * zoom, LABEL.1 * zoom);
-        // Placed label rectangles (left, top, right, bottom); the root comes
-        // first so that no neighbour covers it.
-        let mut placed = vec![(
-            center - root_width / 2.,
-            center - root_height / 2.,
-            center + root_width / 2.,
-            center + root_height / 2.,
-        )];
         let mut labels = Vec::new();
-        for (sector, (fill, badge)) in sectors.iter().zip(slices) {
-            let scale = scale_of(sector.generation);
-            let (width, height) = (LABEL.0 * zoom * scale, LABEL.1 * zoom * scale);
-            let radius =
-                (FIRST_RADIUS + (sector.generation - 1) as f32 * RING_STEP + RING_WIDTH / 2.)
-                    * zoom;
-            let angle = (sector.start + sector.end) / 2.;
-            // A label must not spill far over its neighbours' colours.
-            let needed = angle.sin().abs() * width + angle.cos().abs() * height;
-            if (sector.end - sector.start) * radius < needed * 0.65 {
+        for ((sector, (fill, badge)), place) in sectors
+            .iter()
+            .zip(slices)
+            .zip(label_places(sectors, center, zoom))
+        {
+            let Some(LabelPlace { scale, left, top }) = place else {
                 continue;
-            }
-            let left = center + angle.cos() * radius - width / 2.;
-            let top = center + angle.sin() * radius - height / 2.;
-            let rect = (left, top, left + width, top + height);
-            if placed
-                .iter()
-                .any(|(l, t, r, b)| rect.0 < *r && rect.2 > *l && rect.1 < *b && rect.3 > *t)
-            {
-                continue;
-            }
-            placed.push(rect);
+            };
             labels.extend(self.fan_label(
                 sector.person_id,
                 badge,
@@ -304,84 +459,34 @@ impl GenealogyApp {
         labels
     }
 
-    fn render_ancestor_fan_svg(&self, root: PersonId) -> String {
+    /// SVG of the fan and number of people hidden in it.
+    fn render_ancestor_fan_svg(&self, root: PersonId) -> (String, usize) {
         let fan = ancestor_fan(&self.tree, root, self.generation_limit, 1023);
-        let nodes = &fan.nodes;
-        let max_gen = nodes.iter().map(|node| node.generation).max().unwrap_or(0);
-        let radius = if max_gen == 0 {
-            ROOT_RADIUS
+        let sectors = ancestor_sectors(&fan.nodes);
+        let slices = sectors
+            .iter()
+            .map(|sector| self.slice(sector))
+            .collect::<Vec<_>>();
+        let mut hidden = if self.fan_svg_shows_living {
+            HashSet::new()
         } else {
-            FIRST_RADIUS + (max_gen - 1) as f32 * RING_STEP + RING_WIDTH
+            probably_living(&self.tree)
         };
-        let margin = 40.0_f32;
-        let size = 2. * (radius + margin);
-        let center = size / 2.;
-        let sectors = ancestor_sectors(nodes);
-        let mut svg = format!(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size:.0}\" height=\"{size:.0}\" viewBox=\"0 0 {size:.0} {size:.0}\" font-family=\"Georgia, serif\">\n\
-             <rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n",
-            hex_color(BACKGROUND)
+        let shown = fan
+            .nodes
+            .iter()
+            .map(|node| node.person_id)
+            .collect::<HashSet<_>>();
+        hidden.retain(|id| shown.contains(id));
+        let svg = fan_svg(
+            &self.tree,
+            root,
+            &sectors,
+            &slices,
+            &hidden,
+            self.fan_full_dates,
         );
-        for sector in &sectors {
-            let slice = self.slice(sector);
-            let inner = FIRST_RADIUS + (sector.generation - 1) as f32 * RING_STEP;
-            let outer = inner + RING_WIDTH;
-            let cell_d = svg_arc_path(center, center, inner, outer, sector.start, sector.end);
-            let arc_d = svg_arc_path(
-                center,
-                center,
-                outer - FAN_ARC,
-                outer,
-                sector.start,
-                sector.end,
-            );
-            svg.push_str(&format!(
-                "<path d=\"{cell_d}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>\n",
-                hex_color(slice.cell),
-                hex_color(BACKGROUND)
-            ));
-            svg.push_str(&format!(
-                "<path d=\"{arc_d}\" fill=\"{}\"/>\n",
-                hex_color(slice.arc)
-            ));
-            let mid_r = (inner + outer - FAN_ARC) / 2.;
-            let angle = (sector.start + sector.end) / 2.;
-            if (sector.end - sector.start) * mid_r >= 48.
-                && let Some(person) = self.tree.person(sector.person_id)
-            {
-                let (birth, death) = self.tree.life_dates(sector.person_id);
-                let dates = if self.fan_full_dates {
-                    full_life_dates(birth.as_deref(), death.as_deref())
-                } else {
-                    life_years(birth.as_deref(), death.as_deref())
-                };
-                let tx = center + angle.cos() * mid_r;
-                let ty = center + angle.sin() * mid_r;
-                let color = hex_color(text_on(slice.cell));
-                svg.push_str(&format!(
-                    "<text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"10\" fill=\"{color}\">{}</text>\n\
-                     <text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"8\" fill=\"{color}\">{}</text>\n",
-                    ty - 2.,
-                    xml_escape(&person.full_name),
-                    ty + 10.,
-                    xml_escape(&dates)
-                ));
-            }
-        }
-        svg.push_str(&format!(
-            "<circle cx=\"{center:.1}\" cy=\"{center:.1}\" r=\"{ROOT_RADIUS:.1}\" fill=\"{}\"/>\n",
-            hex_color(FAN_ROOT_DISC)
-        ));
-        if let Some(root_person) = self.tree.person(root) {
-            svg.push_str(&format!(
-                "<text x=\"{center:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"12\" fill=\"{}\">{}</text>\n",
-                center + 4.,
-                hex_color(PAPER),
-                xml_escape(&root_person.full_name)
-            ));
-        }
-        svg.push_str("</svg>\n");
-        svg
+        (svg, hidden.len())
     }
 
     fn prompt_export_fan_svg(
@@ -390,7 +495,8 @@ impl GenealogyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let svg = self.render_ancestor_fan_svg(root);
+        let (svg, hidden) = self.render_ancestor_fan_svg(root);
+        let private = self.fan_svg_shows_living;
         let directory = self
             .database_path
             .as_deref()
@@ -399,7 +505,14 @@ impl GenealogyApp {
             .map(std::path::Path::to_path_buf)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| std::path::PathBuf::from("."));
-        let receiver = cx.prompt_for_new_path(&directory, Some("eventail_ancetres.svg"));
+        let receiver = cx.prompt_for_new_path(
+            &directory,
+            Some(if private {
+                "eventail_ancetres_PRIVE.svg"
+            } else {
+                "eventail_ancetres.svg"
+            }),
+        );
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(raw_path))) = receiver.await else {
                 return;
@@ -413,7 +526,18 @@ impl GenealogyApp {
             let _ = this.update_in(cx, |app, _, cx| {
                 match res {
                     Ok(()) => {
-                        app.set_status_info(format!("Éventail SVG exporté : {}", path.display()))
+                        let privacy = if private {
+                            "vivants visibles, à ne pas partager".to_string()
+                        } else {
+                            format!(
+                                "{} sans nom ni date car probablement en vie",
+                                theme::count(hidden, "personne")
+                            )
+                        };
+                        app.set_status_info(format!(
+                            "Éventail SVG exporté : {} ({privacy}).",
+                            path.display()
+                        ))
                     }
                     Err(error) => app.set_status_error(format!("Échec export SVG : {error}")),
                 }
@@ -477,6 +601,12 @@ impl GenealogyApp {
             .filter(|node| !fan.repeated.contains(&node.route))
             .cloned()
             .collect::<Vec<_>>();
+        // Every place of a common ancestor is marked, the first one included.
+        let common = nodes
+            .iter()
+            .filter(|node| fan.repeated.contains(&node.route))
+            .map(|node| node.person_id)
+            .collect::<HashSet<_>>();
         let missing: &[Vec<usize>] = if self.fan_shows_missing {
             &fan.missing
         } else {
@@ -503,7 +633,7 @@ impl GenealogyApp {
             .iter()
             .map(|sector| {
                 let mut slice = self.slice(sector);
-                if fan.repeated.contains(&sector.route) {
+                if common.contains(&sector.person_id) {
                     slice.badge = format!("= {}", slice.badge);
                 }
                 slice
@@ -566,9 +696,10 @@ impl GenealogyApp {
             .child(theme::view_header(
                 "Anneau d’ascendance",
                 format!(
-                    "{max_generation} générations · {} personnes · {} places",
-                    people.len(),
-                    nodes.len()
+                    "{} · {} · {}",
+                    theme::count(max_generation, "génération"),
+                    theme::count(people.len(), "personne"),
+                    theme::count(nodes.len(), "place")
                 ),
                 [],
             ))
@@ -595,6 +726,21 @@ impl GenealogyApp {
                                 this.prompt_export_fan_svg(root, window, cx);
                             }),
                         ),
+                    )
+                    .child(
+                        theme::button(
+                            "fan-svg-living",
+                            if self.fan_svg_shows_living {
+                                "SVG : vivants visibles (privé)"
+                            } else {
+                                "SVG : vivants masqués"
+                            },
+                            self.fan_svg_shows_living,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fan_svg_shows_living = !this.fan_svg_shows_living;
+                            cx.notify();
+                        })),
                     ),
             )
             .child(self.fan_legend())
@@ -684,6 +830,68 @@ mod tests {
             full_life_dates(Some("12 mai 1831"), Some("4 mars 1913")),
             "12 mai 1831 – 4 mars 1913"
         );
+    }
+
+    fn ring(generation: usize, count: usize) -> Vec<Sector> {
+        let step = std::f32::consts::TAU / count as f32;
+        (0..count)
+            .map(|index| Sector {
+                person_id: index as PersonId + 1,
+                generation,
+                route: vec![index],
+                link: None,
+                start: index as f32 * step - std::f32::consts::FRAC_PI_2,
+                end: (index + 1) as f32 * step - std::f32::consts::FRAC_PI_2,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn crowded_ring_uses_smaller_names_instead_of_dropping_them() {
+        let nine = label_places(&ring(1, 9), 300., 1.);
+        assert!(nine.iter().all(Option::is_some));
+        assert!(nine.iter().flatten().all(|place| place.scale < 1.));
+        let two = label_places(&ring(1, 2), 300., 1.);
+        assert!(two.iter().flatten().all(|place| place.scale == 1.));
+        assert_eq!(two.iter().flatten().count(), 2);
+    }
+
+    #[test]
+    fn svg_hides_living_people_and_keeps_their_cell() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(include_str!("../../../data/schema.sql"))
+            .unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO persons (id, full_name) VALUES (1, 'Zoé EXEMPLE'), (2, 'Luc EXEMPLE'), (3, 'Jeanne MODELE');
+                 INSERT INTO events (person_id, kind, date) VALUES
+                    (1, 'naissance', '2001'), (2, 'naissance', '1971'),
+                    (3, 'naissance', '1880'), (3, 'décès', '1950');",
+            )
+            .unwrap();
+        let tree = Tree::from_connection(&connection).unwrap();
+        let mut sectors = ring(1, 2);
+        for (sector, id) in sectors.iter_mut().zip([2, 3]) {
+            sector.person_id = id;
+        }
+        let slices = sectors
+            .iter()
+            .map(|_| Slice {
+                cell: FAN_CELL,
+                arc: BRANCHES[0],
+                badge: String::new(),
+            })
+            .collect::<Vec<_>>();
+        let shared = fan_svg(&tree, 1, &sectors, &slices, &probably_living(&tree), true);
+        for secret in ["Zoé", "Luc", "EXEMPLE", "2001", "1971"] {
+            assert!(!shared.contains(secret), "{secret}");
+        }
+        assert!(shared.contains("Jeanne MODELE") && shared.contains("1880 – 1950"));
+        assert_eq!(shared.matches(MASKED_LABEL).count(), 2);
+        assert_eq!(shared.matches("<path").count(), 4);
+        let private = fan_svg(&tree, 1, &sectors, &slices, &HashSet::new(), false);
+        assert!(private.contains("Zoé EXEMPLE") && private.contains("1971"));
     }
 
     #[test]

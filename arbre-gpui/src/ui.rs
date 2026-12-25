@@ -74,6 +74,8 @@ pub struct GenealogyApp {
     fan_shows_missing: bool,
     /// Ancestor fan: show full raw dates instead of years only (S5.4).
     fan_full_dates: bool,
+    /// Names of living people in the exported SVG; hidden unless asked for.
+    fan_svg_shows_living: bool,
     kinship_target: Option<PersonId>,
     kinship_target_pinned: bool,
     selected_place: Option<String>,
@@ -218,6 +220,7 @@ impl GenealogyApp {
             fan_shows_proofs: true,
             fan_shows_missing: true,
             fan_full_dates: false,
+            fan_svg_shows_living: false,
             kinship_target: current_id,
             kinship_target_pinned: false,
             selected_place: None,

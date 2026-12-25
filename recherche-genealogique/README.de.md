@@ -39,7 +39,7 @@ python scripts/genealogie.py --lang de analyse baum.db parente "A" "B"    # Verw
 python scripts/genealogie.py --lang de valider baum.db --racine "Vorname NAME" --lecteur "Ihr Name"   # Belege im Browser prüfen
 python scripts/genealogie.py --lang de rapport baum.db bericht.pdf        # Belege und offene Fragen (Lebende ausgeblendet)
 python scripts/genealogie.py --lang de devolution baum.db "Erblasser"     # mögliche Erben nach Ordnung (französisches Recht, unverbindlich)
-python scripts/genealogie.py exporter baum.db baum_aus.ged
+python scripts/genealogie.py exporter baum.db baum_aus.ged     # vermutlich lebende Personen maskiert
 python scripts/genealogie.py --lang de geneanet baum.db sicherung.gw baum_neu.gw   # Datei zum Hochladen bei Geneanet (sicherung.ged daneben)
 python scripts/genealogie.py --lang de comparer baum.db sicherung.gw --limite 50 --details  # GeneWeb-Verbindungen nur lesend prüfen
 python scripts/genealogie.py --lang de pistes baum.db --limite 20 --json hinweise.json  # Geneanet/Archiv-URLs für den Browser

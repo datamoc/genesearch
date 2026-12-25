@@ -30,7 +30,7 @@ python scripts/genealogie.py analyse arbre.db parente "A" "B"   # lien de parent
 python scripts/genealogie.py valider arbre.db --racine "Prénom NOM" --lecteur "Votre prénom"   # validation des preuves dans le navigateur
 python scripts/genealogie.py rapport arbre.db rapport.pdf       # PDF des preuves et des questions ouvertes
 python scripts/genealogie.py devolution arbre.db "Défunt" # héritiers possibles par ordre (droit français, indicatif)
-python scripts/genealogie.py exporter arbre.db arbre_exporte.ged
+python scripts/genealogie.py exporter arbre.db arbre_exporte.ged     # personnes probablement vivantes masquées
 python scripts/genealogie.py geneanet arbre.db sauvegarde.gw arbre_maj.gw   # fichier à charger dans Geneanet (sauvegarde.ged à côté)
 python scripts/genealogie.py comparer arbre.db sauvegarde.gw --limite 50 --details  # liens GeneWeb à revoir, sans écrire dans la base
 python scripts/genealogie.py pistes arbre.db --limite 20 --json pistes.json  # URL Geneanet/archives à ouvrir dans Chrome

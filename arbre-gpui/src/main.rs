@@ -212,6 +212,10 @@ fn run() -> Result<()> {
                 ..Default::default()
             },
             move |window, cx| {
+                // Windows maximizes the window while GPUI is still creating it and
+                // that resize is missed: read the size again on the first frame,
+                // otherwise a window opened in the background keeps a blank band.
+                window.on_next_frame(|window, cx| window.bounds_changed(cx));
                 let tree = Arc::clone(&tree);
                 let startup_db = startup_db.clone();
                 let app_config = app_config.clone();

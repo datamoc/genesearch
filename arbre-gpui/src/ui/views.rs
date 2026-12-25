@@ -436,11 +436,13 @@ impl GenealogyApp {
                         .child(self.fan_mode_button(false, "Branches", cx)),
                 )
                 .child(
-                    theme::button("fan-missing", "Cases manquantes", self.fan_shows_missing)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fan_shows_missing = !this.fan_shows_missing;
-                            cx.notify();
-                        })),
+                    theme::control_group().child(
+                        theme::button("fan-missing", "Cases manquantes", self.fan_shows_missing)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fan_shows_missing = !this.fan_shows_missing;
+                                cx.notify();
+                            })),
+                    ),
                 )
             })
     }
@@ -791,7 +793,7 @@ impl GenealogyApp {
             .p(px(16. * zoom))
             .child(theme::view_header(
                 title,
-                format!("{node_count} personnes"),
+                theme::count(node_count, "personne"),
                 [],
             ))
             .child(theme::hint(

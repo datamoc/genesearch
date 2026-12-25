@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::{
-    super::{GenealogyApp, private_proof_color, proof_color, theme},
+    super::{GenealogyApp, proof_color, theme},
     place::{LocatedPlace, MapPlace, in_period, map_places, period_bit},
 };
 
@@ -88,9 +88,7 @@ impl GenealogyApp {
                         &self.proof_index.events,
                     )),
             )
-            .child(theme::hint(
-                "Les preuves réfutées sont exclues. Les personnes privées sont comptées à part : leurs documents sont gardés par la famille.",
-            ))
+            .child(theme::hint("Les preuves réfutées sont exclues."))
             .child(theme::view_header(
                 "Alertes de cohérence",
                 format!("{contradictions} contradiction(s) · {reviews} à revoir"),
@@ -333,7 +331,7 @@ impl GenealogyApp {
             .p_4()
             .child(theme::view_header(
                 "Statistiques",
-                "Toute la base, sans les personnes privées.",
+                "Toute la base.",
                 [],
             ))
             .child(
@@ -403,14 +401,10 @@ impl GenealogyApp {
                     PathDirection::Child => "enfant",
                     PathDirection::Spouse => "conjoint",
                 };
-                let proof = if self.tree.is_private(step.from) || self.tree.is_private(step.to) {
-                    "Lien privé · preuve masquée".to_string()
-                } else {
-                    self.relation_proof_text(Relative {
-                        relation_id: step.relation_id,
-                        person_id: step.to,
-                    })
-                };
+                let proof = self.relation_proof_text(Relative {
+                    relation_id: step.relation_id,
+                    person_id: step.to,
+                });
                 path_views.push(
                     div()
                         .flex()
@@ -662,7 +656,7 @@ impl GenealogyApp {
                 [],
             ))
             .child(theme::hint(
-                "Cliquez sur un point pour voir la commune et ses personnes. Correspondances GeoNames indicatives (C) ; les personnes privées et les homonymes ambigus ne sont pas placés.",
+                "Cliquez sur un point pour voir la commune et ses personnes. Correspondances GeoNames indicatives (C) ; les homonymes ambigus ne sont pas placés.",
             ))
             .when_some(self.geo.error().map(str::to_string), |this, error| {
                 this.child(div().text_sm().text_color(rgb(theme::DANGER)).child(error))
@@ -794,9 +788,6 @@ impl GenealogyApp {
     fn migration_routes(&self, cache: &HashMap<String, GeoMatch>) -> Vec<Migration> {
         let mut migrations = Vec::new();
         for person in self.tree.people() {
-            if self.tree.is_private(person.id) {
-                continue;
-            }
             let mut events = self
                 .tree
                 .events(person.id)
@@ -851,7 +842,6 @@ fn coverage_card(heading: &'static str, context: &'static str, counts: &Evidence
     ]
     .map(|level| (level.label(), proof_color(level), counts.count(level)))
     .into_iter()
-    .chain([("privé", private_proof_color(), counts.private)])
     .filter(|(_, _, count)| *count > 0)
     .collect::<Vec<_>>();
     let share = |count: usize| {

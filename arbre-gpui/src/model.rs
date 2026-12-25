@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::Path,
 };
 
@@ -8,8 +8,6 @@ use rusqlite::{Connection, OpenFlags};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub type PersonId = i64;
-
-pub const PRIVATE_BIRTH_YEAR: i32 = 1900;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
@@ -89,7 +87,6 @@ pub struct Tree {
     spouses: HashMap<PersonId, Vec<Relative>>,
     pub event_count: usize,
     pub relation_count: usize,
-    private: HashSet<PersonId>,
 }
 
 impl Tree {
@@ -212,8 +209,7 @@ impl Tree {
             }
         }
 
-        let mut tree = Self {
-            private: HashSet::new(),
+        let tree = Self {
             people,
             sources,
             events,
@@ -225,12 +221,6 @@ impl Tree {
             event_count,
             relation_count,
         };
-        tree.private = tree
-            .people
-            .keys()
-            .copied()
-            .filter(|id| tree.has_private_data(*id))
-            .collect();
         Ok(tree)
     }
 
@@ -253,31 +243,6 @@ impl Tree {
 
     pub fn person(&self, id: PersonId) -> Option<&Person> {
         self.people.get(&id)
-    }
-
-    /// Conservative local privacy signal. A recent or approximate birth year
-    /// is enough to protect the person; no death or living status is inferred.
-    /// Explicit GeneWeb `#apriv` and leading `[PRIVÉ…]`/`[PRIVE…]` notes are
-    /// also honored, while an incidental word such as « non privé » is not.
-    pub fn is_private(&self, id: PersonId) -> bool {
-        self.private.contains(&id)
-    }
-
-    fn has_private_data(&self, id: PersonId) -> bool {
-        let Some(person) = self.person(id) else {
-            return false;
-        };
-        if has_explicit_private_marker(person.notes.as_deref()) {
-            return true;
-        }
-        self.events(id).iter().any(|event| {
-            is_birth_kind(&event.kind)
-                && event
-                    .date
-                    .as_deref()
-                    .and_then(extract_year)
-                    .is_some_and(|year| year >= PRIVATE_BIRTH_YEAR)
-        })
     }
 
     pub fn events(&self, id: PersonId) -> &[Event] {
@@ -451,24 +416,8 @@ pub(crate) fn is_death_kind(kind: &str) -> bool {
     matches!(normalize(kind).as_str(), "deces" | "death" | "deat")
 }
 
-fn has_explicit_private_marker(notes: Option<&str>) -> bool {
-    let Some(notes) = notes else {
-        return false;
-    };
-    let normalized = normalize(notes);
-    let trimmed = normalized.trim_start();
-    let private_access = normalized.match_indices("#apriv").any(|(index, _)| {
-        let before = normalized[..index].chars().next_back();
-        let after = normalized[index + "#apriv".len()..].chars().next();
-        before.is_none_or(|character| !character.is_alphanumeric())
-            && after.is_none_or(|character| !character.is_alphanumeric())
-    });
-    trimmed.starts_with("[prive") || private_access
-}
-
-/// Extracts a year for chronological sorting or conservative privacy checks
-/// without altering the raw date. Approximate dates may therefore protect a
-/// person, but are never rewritten into exact facts.
+/// Extracts a year for chronological sorting without altering the raw date.
+/// Approximate dates are never rewritten into exact facts.
 pub fn extract_year(date: &str) -> Option<i32> {
     let bytes = date.as_bytes();
     let mut index = 0;
@@ -633,39 +582,6 @@ pub(crate) mod tests {
         assert_eq!(tree.relation_evidence(20)[0].certainty, "B");
         assert_eq!(tree.event_count, 4);
         assert_eq!(tree.relation_count, 4);
-    }
-
-    #[test]
-    fn privacy_uses_recent_births_and_only_explicit_markers() {
-        let connection = fixture();
-        connection
-            .execute_batch(
-                "
-                INSERT INTO persons (id, gedcom_id, full_name, notes) VALUES
-                    (7, '@I7@', 'Marqueur Privé', '[PRIVÉ] documents familiaux'),
-                    (8, '@I8@', 'Mention Ordinaire', 'non privé'),
-                    (9, '@I9@', 'Naissance Approximative', NULL),
-                    (10, '@I10@', 'Accès GeneWeb', '#apriv'),
-                    (11, '@I11@', 'Préfixe proche', '#aprivx'),
-                    (12, '@I12@', 'Suffixe proche', 'x#apriv'),
-                    (13, '@I13@', 'Marqueur entre parenthèses', '(#apriv)');
-                INSERT INTO events (id, person_id, kind, date) VALUES
-                    (20, 9, 'birth', 'ABT 1900');
-                ",
-            )
-            .unwrap();
-        let tree = Tree::from_connection(&connection).unwrap();
-
-        assert!(tree.is_private(1));
-        assert!(tree.is_private(7));
-        assert!(tree.is_private(9));
-        assert!(tree.is_private(10));
-        assert!(tree.is_private(13));
-        assert!(!tree.is_private(2));
-        assert!(!tree.is_private(8));
-        assert!(!tree.is_private(11));
-        assert!(!tree.is_private(12));
-        assert!(!tree.is_private(999));
     }
 
     #[test]

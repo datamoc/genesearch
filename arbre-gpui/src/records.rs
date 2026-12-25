@@ -86,8 +86,6 @@ pub struct Record {
 /// Every record, oldest first; undated ones come last.
 pub struct Records {
     pub list: Vec<Record>,
-    /// Records left out because they concern a private person.
-    pub private: usize,
 }
 
 /// What the tree says about one source.
@@ -149,16 +147,11 @@ impl Records {
         }
 
         let mut list = Vec::new();
-        let mut private = 0;
         for source in tree.sources() {
             let Some(usage) = usages.remove(&source.id) else {
                 continue;
             };
             if !usage.evidence.iter().any(|proof| proof.is_record()) {
-                continue;
-            }
-            if usage.people.iter().any(|id| tree.is_private(*id)) {
-                private += 1;
                 continue;
             }
             list.push(record(source, usage, folder));
@@ -171,7 +164,7 @@ impl Records {
                 right.source_id,
             ))
         });
-        Self { list, private }
+        Self { list }
     }
 
     pub fn get(&self, source_id: i64) -> Option<&Record> {
@@ -413,7 +406,7 @@ mod tests {
     }
 
     #[test]
-    fn private_records_are_left_out() {
+    fn records_concerning_recent_persons_are_listed_like_the_others() {
         let connection = crate::model::tests::fixture();
         connection
             .execute_batch(
@@ -425,11 +418,13 @@ mod tests {
             .unwrap();
         let tree = Tree::from_connection(&connection).unwrap();
         let records = Records::build(&tree, Path::new("absent"));
-        // Source 30 proves the birth of a person born in 1900.
-        assert_eq!(records.private, 1);
-        assert_eq!(records.list.len(), 1);
-        let record = &records.list[0];
-        assert_eq!(record.source_id, 32);
+        // Source 30 proves the birth of a person born in 1900: listed too.
+        assert_eq!(records.list.len(), 2);
+        let record = records
+            .list
+            .iter()
+            .find(|record| record.source_id == 32)
+            .unwrap();
         assert_eq!(record.year, Some(1870));
         assert_eq!(record.people, vec![2]);
         assert!(record.images.is_empty());

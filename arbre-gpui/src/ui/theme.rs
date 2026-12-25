@@ -43,7 +43,6 @@ pub const PROOF_B: u32 = 0xf2b84b;
 pub const PROOF_C: u32 = 0x7cb0ff;
 pub const PROOF_OTHER: u32 = 0xc4a1ff;
 pub const PROOF_NONE: u32 = 0x8b7784;
-pub const PRIVATE: u32 = 0xa8b0bd;
 
 pub const SERIF: &str = "Georgia";
 

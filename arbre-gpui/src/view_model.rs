@@ -267,7 +267,6 @@ pub struct EvidenceCounts {
     pub c: usize,
     pub unrecognized: usize,
     pub unlinked: usize,
-    pub private: usize,
 }
 
 impl EvidenceCounts {
@@ -280,11 +279,6 @@ impl EvidenceCounts {
             ProofLevel::Unrecognized => self.unrecognized += 1,
             ProofLevel::None => self.unlinked += 1,
         }
-    }
-
-    fn record_private(&mut self) {
-        self.total += 1;
-        self.private += 1;
     }
 
     pub fn count(self, level: ProofLevel) -> usize {
@@ -313,22 +307,13 @@ impl ProofIndex {
         let mut people = EvidenceCounts::default();
         let mut events = EvidenceCounts::default();
         for person in tree.people() {
-            let private = tree.is_private(person.id);
             let mut person_level = ProofLevel::None;
             for event in tree.events(person.id) {
-                if private {
-                    events.record_private();
-                    continue;
-                }
                 let level = best_proof_level(tree.event_evidence(event.id));
                 events.record(level);
                 person_level = person_level.max(level);
             }
-            if private {
-                people.record_private();
-            } else {
-                people.record(person_level);
-            }
+            people.record(person_level);
         }
 
         let mut relations = EvidenceCounts::default();
@@ -345,11 +330,7 @@ impl ProofIndex {
                 }
                 let level = best_proof_level(tree.relation_evidence(relative.relation_id));
                 relation_levels.insert(relative.relation_id, level);
-                if tree.is_private(person.id) || tree.is_private(relative.person_id) {
-                    relations.record_private();
-                } else {
-                    relations.record(level);
-                }
+                relations.record(level);
             }
         }
 
@@ -381,12 +362,10 @@ fn best_proof_level(evidence: &[Evidence]) -> ProofLevel {
 /// Parent-child links among every ancestor of a person, however distant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AncestorCoverage {
-    /// Public links backed by a record that was read (level A).
+    /// Links backed by a record that was read (level A).
     pub read: usize,
-    /// All public links, including `read`.
+    /// All links, including `read`.
     pub public: usize,
-    /// Links with a private end, never counted as unproven.
-    pub private: usize,
 }
 
 /// Counts each parent-child pair once, even with pedigree collapse or cycles.
@@ -400,13 +379,9 @@ pub fn ancestor_coverage(tree: &Tree, proofs: &ProofIndex, root: PersonId) -> An
         }
     }
     let mut coverage = AncestorCoverage::default();
-    for ((parent, child), level) in links {
-        if tree.is_private(parent) || tree.is_private(child) {
-            coverage.private += 1;
-        } else {
-            coverage.public += 1;
-            coverage.read += usize::from(level == ProofLevel::A);
-        }
+    for level in links.values() {
+        coverage.public += 1;
+        coverage.read += usize::from(*level == ProofLevel::A);
     }
     coverage
 }
@@ -476,8 +451,7 @@ pub struct TimelineEntry {
 /// The family comprises the person, parents, children, spouses and inferred
 /// siblings. Dated events come first, ordered by their extracted year and then
 /// by raw date, normalized person name, person ID and event ID. Undated events
-/// come last. No missing date is inferred from another event. Private people
-/// and their events are excluded from the timeline.
+/// come last. No missing date is inferred from another event.
 pub fn timeline(tree: &Tree, id: PersonId) -> Vec<TimelineEntry> {
     if tree.person(id).is_none() {
         return Vec::new();
@@ -491,9 +465,6 @@ pub fn timeline(tree: &Tree, id: PersonId) -> Vec<TimelineEntry> {
 
     let mut entries = Vec::new();
     for person_id in family {
-        if tree.is_private(person_id) {
-            continue;
-        }
         for event in tree.events(person_id) {
             entries.push(TimelineEntry {
                 person_id,
@@ -539,13 +510,10 @@ pub struct Statistics {
     pub event_types: BTreeMap<String, usize>,
 }
 
-/// Computes normalized statistics over public people and their events.
+/// Computes normalized statistics over all people and their events.
 pub fn statistics(tree: &Tree) -> Statistics {
     let mut result = Statistics::default();
     for person in tree.people() {
-        if tree.is_private(person.id) {
-            continue;
-        }
         let name = person
             .surname
             .as_deref()
@@ -582,14 +550,10 @@ pub fn statistics(tree: &Tree) -> Statistics {
 ///
 /// Case, accents and whitespace therefore remain significant. Null and
 /// whitespace-only places are ignored; otherwise the original string is kept
-/// as the map key, including leading or trailing whitespace. Private people's
-/// places are excluded.
+/// as the map key, including leading or trailing whitespace.
 pub fn raw_place_counts(tree: &Tree) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for person in tree.people() {
-        if tree.is_private(person.id) {
-            continue;
-        }
         for event in tree.events(person.id) {
             let Some(place) = event.place.as_deref() else {
                 continue;
@@ -821,13 +785,9 @@ pub struct CoherenceAlert {
 /// `YYYY-MM-DD` dates or valid GEDCOM `DD MON YYYY` dates. Approximate,
 /// partial, ranged, textual and impossible dates are ignored rather than being
 /// turned into uncertain contradictions. Comparisons deliberately use years.
-/// Pairs involving a private person are excluded from alerts and their counts.
 pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
     let mut alerts = BTreeMap::new();
     for child in tree.people() {
-        if tree.is_private(child.id) {
-            continue;
-        }
         let child_births = tree
             .events(child.id)
             .iter()
@@ -840,9 +800,6 @@ pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
         }
 
         for parent in tree.parents(child.id) {
-            if tree.is_private(parent.person_id) {
-                continue;
-            }
             let parent_events = tree.events(parent.person_id);
             for child_event in &child_births {
                 let child_date = child_event.date.as_deref().unwrap_or("");
@@ -1316,7 +1273,7 @@ mod tests {
     }
 
     #[test]
-    fn ancestor_coverage_separates_read_links_and_private_ones() {
+    fn ancestor_coverage_counts_read_links_among_all() {
         let fixture = fixture_with_extra_sql(
             "INSERT INTO evidence (claim, relation_id, certainty, notes) VALUES
                 ('lu', 29, 'A', NULL),
@@ -1326,20 +1283,14 @@ mod tests {
         // Person 2 (born 1875) has one parent, person 11: that link was read.
         assert_eq!(
             ancestor_coverage(&fixture.tree, &proofs, 2),
-            AncestorCoverage {
-                read: 1,
-                public: 1,
-                private: 0
-            }
+            AncestorCoverage { read: 1, public: 1 }
         );
-        // Person 1 is born in 1900, so both links to their parents are private.
+        // Person 1 (born 1900) has two parents plus one grand-parent: three
+        // links, one read (relation 29); the refuted proof of relation 20
+        // does not count as read.
         assert_eq!(
             ancestor_coverage(&fixture.tree, &proofs, 1),
-            AncestorCoverage {
-                read: 1,
-                public: 1,
-                private: 2
-            }
+            AncestorCoverage { read: 1, public: 3 }
         );
     }
 
@@ -1436,53 +1387,42 @@ mod tests {
         assert_eq!(index.people.b, 0);
         assert_eq!(index.people.c, 0);
         assert_eq!(index.people.unlinked, 10);
-        assert_eq!(index.people.private, 0);
 
         assert_eq!(index.events.total, 13);
         assert_eq!(index.events.a, 1);
         assert_eq!(index.events.unrecognized, 1);
         assert_eq!(index.events.unlinked, 11);
-        assert_eq!(index.events.private, 0);
 
         assert_eq!(index.relations.total, 10);
         assert_eq!(index.relations.b, 1);
         assert_eq!(index.relations.c, 1);
         assert_eq!(index.relations.unlinked, 8);
-        assert_eq!(index.relations.private, 0);
         for counts in [index.people, index.events, index.relations] {
             assert_eq!(
-                counts.a
-                    + counts.b
-                    + counts.c
-                    + counts.unrecognized
-                    + counts.unlinked
-                    + counts.private,
+                counts.a + counts.b + counts.c + counts.unrecognized + counts.unlinked,
                 counts.total
             );
         }
     }
 
     #[test]
-    fn proof_index_counts_private_entities_separately() {
+    fn proof_index_counts_recent_persons_like_the_others() {
         let fixture = fixture();
-        assert!(fixture.tree.is_private(1));
-        assert!(fixture.tree.is_private(6));
-        assert!(fixture.tree.is_private(9));
-        assert!(!fixture.tree.is_private(2));
-        assert!(!fixture.tree.is_private(5));
-
         let index = ProofIndex::build(&fixture.tree);
+        // No evidence in the fixture: every person, event and relation is
+        // counted at level None, including the recently born ones (1, 6, 9).
         assert_eq!(index.people.total, 11);
-        assert_eq!(index.people.private, 3);
-        assert_eq!(index.people.unlinked, 8);
+        assert_eq!(index.people.unlinked, 11);
         assert_eq!(index.events.total, 13);
-        assert_eq!(index.events.private, 5);
-        assert_eq!(index.events.unlinked, 8);
+        assert_eq!(index.events.unlinked, 13);
         assert_eq!(index.relations.total, 10);
-        assert_eq!(index.relations.private, 6);
-        assert_eq!(index.relations.unlinked, 4);
-        assert_eq!(index.people.a + index.people.b + index.people.c, 0);
-        assert_eq!(index.relations.a + index.relations.b + index.relations.c, 0);
+        assert_eq!(index.relations.unlinked, 10);
+        for counts in [index.people, index.events, index.relations] {
+            assert_eq!(
+                counts.a + counts.b + counts.c + counts.unrecognized + counts.unlinked,
+                counts.total
+            );
+        }
     }
 
     #[test]
@@ -1606,14 +1546,14 @@ mod tests {
     }
 
     #[test]
-    fn coherence_alerts_exclude_private_children_and_parents() {
+    fn coherence_alerts_include_recent_children_and_parents() {
         let fixture = fixture_with_extra_sql(
             "
             INSERT INTO persons (id, gedcom_id, full_name) VALUES
-                (20, '@I20@', 'Enfant privé'),
+                (20, '@I20@', 'Enfant récent'),
                 (21, '@I21@', 'Parent public'),
                 (22, '@I22@', 'Enfant public'),
-                (23, '@I23@', 'Parent privé');
+                (23, '@I23@', 'Parent récent');
             INSERT INTO events VALUES
                 (40, 20, 'naissance', '1900', NULL, NULL),
                 (41, 21, 'décès', '1899', NULL, NULL),
@@ -1626,11 +1566,9 @@ mod tests {
             ",
         );
         let alerts = coherence_alerts(&fixture.tree);
-        assert!(
-            alerts
-                .iter()
-                .all(|alert| !matches!(alert.child_id, 20 | 22))
-        );
+        // The pairs involving recently born persons are analyzed like the others.
+        assert!(alerts.iter().any(|alert| alert.child_id == 20));
+        assert!(alerts.iter().any(|alert| alert.child_id == 22));
     }
 
     #[test]
@@ -1679,33 +1617,37 @@ mod tests {
     }
 
     #[test]
-    fn timeline_excludes_private_people_and_their_relatives_events() {
+    fn timeline_includes_recent_persons_and_their_relatives_events() {
         let fixture = fixture();
         let entries = timeline(&fixture.tree, 2);
-        assert!(!entries.is_empty());
-        assert!(entries.iter().all(|entry| entry.person_id != 1));
-        assert!(timeline(&fixture.tree, 6).is_empty());
+        // Family of person 2: persons 1, 2, 7, 8, 11 and their 8 events.
+        assert_eq!(entries.len(), 8);
+        // Person 1 (born 1900) is a child of person 2: their events are listed.
+        assert!(entries.iter().any(|entry| entry.person_id == 1));
+        // Person 6 (born 1950) has one event, listed like any other.
+        assert_eq!(timeline(&fixture.tree, 6).len(), 1);
+        assert!(timeline(&fixture.tree, 999).is_empty());
     }
 
     #[test]
     fn statistics_group_normalized_values_but_raw_places_do_not() {
         let fixture = fixture();
         let statistics = statistics(&fixture.tree);
-        assert_eq!(statistics.names.get("durand"), Some(&7));
+        assert_eq!(statistics.names.get("durand"), Some(&9));
         assert_eq!(statistics.names.get("martin"), Some(&1));
-        assert_eq!(statistics.names.get("anna autre"), None);
-        assert_eq!(statistics.places.get("lyon"), Some(&6));
-        assert_eq!(statistics.places.get("paris"), None);
-        assert_eq!(statistics.professions.get("boulanger"), Some(&1));
-        assert_eq!(statistics.event_types.get("naissance"), Some(&5));
-        assert_eq!(statistics.event_types.get("profession"), Some(&2));
+        assert_eq!(statistics.names.get("anna autre"), Some(&1));
+        assert_eq!(statistics.places.get("lyon"), Some(&9));
+        assert_eq!(statistics.places.get("paris"), Some(&2));
+        assert_eq!(statistics.professions.get("boulanger"), Some(&2));
+        assert_eq!(statistics.event_types.get("naissance"), Some(&8));
+        assert_eq!(statistics.event_types.get("profession"), Some(&3));
 
         let raw = raw_place_counts(&fixture.tree);
-        assert_eq!(raw.get("Lyon"), Some(&4));
-        assert_eq!(raw.get("Lyon "), None);
+        assert_eq!(raw.get("Lyon"), Some(&6));
+        assert_eq!(raw.get("Lyon "), Some(&1));
         assert_eq!(raw.get("lyon"), Some(&2));
-        assert_eq!(raw.get("Paris"), None);
-        assert_eq!(raw.values().sum::<usize>(), 6);
+        assert_eq!(raw.get("Paris"), Some(&2));
+        assert_eq!(raw.values().sum::<usize>(), 11);
     }
 
     #[test]

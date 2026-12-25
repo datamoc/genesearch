@@ -282,10 +282,6 @@ impl GenealogyApp {
             .take(PAGE)
             .map(|record| self.record_tile(record, cx))
             .collect::<Vec<_>>();
-        let private = match self.records.private {
-            0 => String::new(),
-            count => format!(" · {count} masqué(s), personne privée"),
-        };
         div()
             .w_full()
             .p_6()
@@ -295,7 +291,7 @@ impl GenealogyApp {
             .child(theme::view_header(
                 "Mur des actes",
                 format!(
-                    "{} actes lus, dont {} avec image · du plus ancien au plus récent{private}",
+                    "{} actes lus, dont {} avec image · du plus ancien au plus récent",
                     self.records.list.len(),
                     self.records.with_image(),
                 ),

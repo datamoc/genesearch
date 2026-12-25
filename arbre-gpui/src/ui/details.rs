@@ -2,7 +2,7 @@
 
 use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 
-use super::{GenealogyApp, private_proof_color, proof_color, theme};
+use super::{GenealogyApp, proof_color, theme};
 
 /// Notes longer than this are folded until asked for.
 const NOTE_PREVIEW: usize = 140;
@@ -28,13 +28,6 @@ fn level_meaning(level: ProofLevel) -> &'static str {
         ProofLevel::Unrecognized => "niveau non reconnu",
         ProofLevel::None => "sans preuve courante",
     }
-}
-
-fn private_notice() -> Div {
-    theme::card()
-        .text_sm()
-        .text_color(private_proof_color())
-        .child("Personne privée : dates, lieux et preuves masqués. Les documents sont conservés par la famille.")
 }
 
 impl GenealogyApp {
@@ -205,27 +198,18 @@ impl GenealogyApp {
         &self,
         role: &'static str,
         relative: Relative,
-        person_private: bool,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let other = relative.person_id;
         let name = self.tree.person(other)?.full_name.clone();
-        let private = person_private || self.tree.is_private(other);
-        let (label, color) = if private {
-            ("privé".to_string(), private_proof_color())
-        } else {
-            let level = self.proof_index.relation_level(relative.relation_id);
-            (level.short_label().to_string(), proof_color(level))
-        };
-        let proofs = if private {
-            Vec::new()
-        } else {
-            self.tree
-                .relation_evidence(relative.relation_id)
-                .iter()
-                .map(|proof| self.evidence_view(proof, cx))
-                .collect()
-        };
+        let level = self.proof_index.relation_level(relative.relation_id);
+        let (label, color) = (level.short_label().to_string(), proof_color(level));
+        let proofs = self
+            .tree
+            .relation_evidence(relative.relation_id)
+            .iter()
+            .map(|proof| self.evidence_view(proof, cx))
+            .collect::<Vec<_>>();
         Some(
             theme::card()
                 .id(theme::element_id(format!(
@@ -255,7 +239,6 @@ impl GenealogyApp {
     }
 
     pub(super) fn details_view(&self, person: &Person, cx: &mut Context<Self>) -> Div {
-        let private = self.tree.is_private(person.id);
         let identity = div()
             .flex()
             .items_center()
@@ -290,12 +273,8 @@ impl GenealogyApp {
             .gap_3()
             .p_4()
             .child(identity);
-        // A private person keeps the family links, without any date or proof.
-        let events = if private {
-            Vec::new()
-        } else {
-            self.event_cards(person, cx)
-        };
+        // The app is local: events and proofs are shown for every person.
+        let events = self.event_cards(person, cx);
         let relatives = [
             ("PARENT", self.tree.parents(person.id)),
             ("CONJOINT", self.tree.spouses(person.id)),
@@ -304,18 +283,15 @@ impl GenealogyApp {
         let links = relatives
             .into_iter()
             .flat_map(|(role, list)| list.into_iter().map(move |relative| (role, relative)))
-            .filter_map(|(role, relative)| self.link_card(role, relative, private, cx))
+            .filter_map(|(role, relative)| self.link_card(role, relative, cx))
             .collect::<Vec<_>>();
         let no_events = events.is_empty();
         let no_links = links.is_empty();
         let empty = |text: &'static str| div().text_sm().text_color(rgb(theme::FAINT)).child(text);
         panel
-            .when(private, |this| this.child(private_notice()))
-            .when(!private, |this| {
-                this.child(theme::overline("ÉVÉNEMENTS"))
-                    .children(events)
-                    .when(no_events, |this| this.child(empty("Aucun événement")))
-            })
+            .child(theme::overline("ÉVÉNEMENTS"))
+            .children(events)
+            .when(no_events, |this| this.child(empty("Aucun événement")))
             .child(theme::overline("LIENS DE FAMILLE"))
             .children(links)
             .when(no_links, |this| this.child(empty("Aucun lien renseigné")))

@@ -329,8 +329,7 @@ impl GenealogyApp {
             ))
             .child(theme::section_title(format!(
                 "{} liens parent-enfant, dont {} lus sur un acte (toutes générations)",
-                coverage.public + coverage.private,
-                coverage.read
+                coverage.public, coverage.read
             )))
             .child(self.fan_legend())
             .child(

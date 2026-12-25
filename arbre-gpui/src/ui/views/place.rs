@@ -124,9 +124,6 @@ pub(super) fn map_places(tree: &Tree, located: &[LocatedPlace]) -> Vec<MapPlace>
     let mut people: Vec<BTreeMap<(String, PersonId), Listed>> =
         places.iter().map(|_| BTreeMap::new()).collect();
     for person in tree.people() {
-        if tree.is_private(person.id) {
-            continue;
-        }
         let sort_key = format!(
             "{} {}",
             person.surname.as_deref().unwrap_or(&person.full_name),

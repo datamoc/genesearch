@@ -24,7 +24,7 @@ pub(super) use records::RecordsState;
 pub(super) use tools::MapData;
 
 use self::fan::{blend, strength};
-use super::{GenealogyApp, private_proof_color, proof_color, theme};
+use super::{GenealogyApp, proof_color, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ViewMode {
@@ -420,22 +420,13 @@ impl GenealogyApp {
     ) -> Option<Stateful<Div>> {
         let person = self.tree.person(person_id)?;
         let zoom = self.graph_zoom(self.view);
-        let private_person = self.tree.is_private(person_id);
-        let private_link = self.link_is_private(link);
-        let private = private_person || private_link;
         let proof_level = self.link_level(link);
-        let accent = if private {
-            private_proof_color()
-        } else if link.is_some() {
+        let accent = if link.is_some() {
             proof_color(proof_level)
         } else {
             rgb(theme::BORDER)
         };
-        let identifier = if private_person {
-            format!("n° {person_id} · privé")
-        } else if private_link {
-            format!("n° {person_id} · lien privé")
-        } else if link.is_some() {
+        let identifier = if link.is_some() {
             format!("n° {person_id} · lien {}", proof_level.short_label())
         } else {
             format!("n° {person_id}")
@@ -486,11 +477,7 @@ impl GenealogyApp {
                 .child(
                     div()
                         .text_size(px(12. * zoom))
-                        .text_color(if private {
-                            accent
-                        } else {
-                            proof_color(proof_level)
-                        })
+                        .text_color(proof_color(proof_level))
                         .child(identifier),
                 ),
         )
@@ -724,7 +711,7 @@ impl GenealogyApp {
                 [],
             ))
             .child(theme::hint(
-                "Couleur : preuve du lien parent-enfant (A, B, C). « Privé » : documents gardés par la famille.",
+                "Couleur : preuve du lien parent-enfant (A, B, C). Application locale : toutes les personnes sont affichées.",
             ))
             // Flex shrinking would hide the canvas overflow and disable scrolling.
             .child(
@@ -774,12 +761,6 @@ impl GenealogyApp {
     fn fitted_zoom(&self, natural_width: f32) -> f32 {
         let fit = ((self.content_width - 40.) / natural_width).clamp(0.7, 1.2);
         self.graph_zoom(self.view) * fit
-    }
-
-    fn link_is_private(&self, link: Option<BranchLink>) -> bool {
-        link.is_some_and(|link| {
-            self.tree.is_private(link.child_id) || self.tree.is_private(link.parent_id)
-        })
     }
 
     fn link_level(&self, link: Option<BranchLink>) -> ProofLevel {

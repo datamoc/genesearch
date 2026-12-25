@@ -143,35 +143,32 @@ fn run() -> Result<()> {
         if let Some(root) = config.root.or_else(|| tree.first_person_id()) {
             let ancestors = view_model::ancestor_coverage(&tree, &proofs, root);
             println!(
-                "Ascendance du n° {root} : {} lien(s) parent-enfant lus sur un acte sur {}, plus {} privé(s)",
-                ancestors.read, ancestors.public, ancestors.private
+                "Ascendance du n° {root} : {} lien(s) parent-enfant, dont {} lus sur un acte",
+                ancestors.public, ancestors.read
             );
         }
         println!(
-            "Preuves personnes (événements propres) : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} privé(s) · {} sans preuve courante",
+            "Preuves personnes (événements propres) : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
             proofs.people.a,
             proofs.people.b,
             proofs.people.c,
             proofs.people.unrecognized,
-            proofs.people.private,
             proofs.people.unlinked
         );
         println!(
-            "Preuves événements rattachés à une personne : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} privé(s) · {} sans preuve courante",
+            "Preuves événements rattachés à une personne : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
             proofs.events.a,
             proofs.events.b,
             proofs.events.c,
             proofs.events.unrecognized,
-            proofs.events.private,
             proofs.events.unlinked
         );
         println!(
-            "Preuves relations parent/conjoint aux extrémités valides : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} privé(s) · {} sans preuve courante",
+            "Preuves relations parent/conjoint aux extrémités valides : {} A · {} B · {} C · {} niveau(x) non reconnu(s) · {} sans preuve courante",
             proofs.relations.a,
             proofs.relations.b,
             proofs.relations.c,
             proofs.relations.unrecognized,
-            proofs.relations.private,
             proofs.relations.unlinked
         );
         let alerts = view_model::coherence_alerts(&tree);
@@ -186,10 +183,9 @@ fn run() -> Result<()> {
         );
         let records = records::Records::build(&tree, database_folder(&config.database));
         println!(
-            "Actes lus (A) : {} dont {} avec image · {} masqué(s), personne privée",
+            "Actes lus (A) : {} dont {} avec image",
             records.list.len(),
-            records.with_image(),
-            records.private
+            records.with_image()
         );
         for kind in records::RecordKind::ALL {
             let count = records

@@ -429,40 +429,20 @@ impl GenealogyApp {
     ) -> Option<Stateful<Div>> {
         let person = self.tree.person(person_id)?.clone();
         let zoom = self.graph_zoom(views::ViewMode::Family);
-        let private_person = self.tree.is_private(person_id);
-        let private_link = family_link_is_private(
-            relation.is_some(),
-            self.tree.is_private(self.current_id),
-            relation.is_some_and(|relative| self.tree.is_private(relative.person_id)),
-            context,
-        );
-        let private = private_person || private_link;
         let proof_level = relation
             .map(|relative| self.proof_index.relation_level(relative.relation_id))
             .unwrap_or(ProofLevel::None);
-        let accent = if private {
-            private_proof_color()
-        } else if relation.is_some() {
+        let accent = if relation.is_some() {
             proof_color(proof_level)
         } else {
             rgb(theme::BORDER)
         };
-        let proof_label = if private_person {
-            "privé".to_string()
-        } else if private_link {
-            if context == "spouse" {
-                "union privée".to_string()
-            } else {
-                "lien privé".to_string()
+        let proof_label = match (context, relation) {
+            ("parent" | "child", Some(_)) => {
+                format!("lien {}", proof_level.short_label())
             }
-        } else {
-            match (context, relation) {
-                ("parent" | "child", Some(_)) => {
-                    format!("lien {}", proof_level.short_label())
-                }
-                ("spouse", Some(_)) => format!("union {}", proof_level.short_label()),
-                _ => "racine".to_string(),
-            }
+            ("spouse", Some(_)) => format!("union {}", proof_level.short_label()),
+            _ => "racine".to_string(),
         };
         let relation_id = relation.map(|relative| relative.relation_id);
         let id = ElementId::Name(SharedString::from(format!(
@@ -471,7 +451,7 @@ impl GenealogyApp {
         )));
         let life = self.life_line(person_id);
         let identifier = format!("n° {}", person.id);
-        let pill_color = if private || relation.is_some() {
+        let pill_color = if relation.is_some() {
             accent
         } else {
             rgb(theme::HIGHLIGHT)
@@ -533,11 +513,8 @@ impl GenealogyApp {
         )
     }
 
-    /// Dates of a person, hidden for a private one.
+    /// Dates of a person (the app is local: nothing is hidden).
     fn life_line(&self, person_id: PersonId) -> String {
-        if self.tree.is_private(person_id) {
-            return "Privé · dates masquées".to_string();
-        }
         let (birth, death) = self.tree.life_dates(person_id);
         format!(
             "{} – {}",
@@ -769,22 +746,6 @@ fn format_evidence(evidence: &[Evidence], empty_label: &str) -> String {
         .join(" | ")
 }
 
-fn family_link_is_private(
-    has_relation: bool,
-    current_private: bool,
-    relative_private: bool,
-    context: &str,
-) -> bool {
-    if !has_relation {
-        return false;
-    }
-    match context {
-        "parent" | "spouse" => current_private,
-        "child" => current_private || relative_private,
-        _ => false,
-    }
-}
-
 fn next_graph_zoom(current: f32, factor: f32) -> f32 {
     if !factor.is_finite() || factor <= 0. {
         return current.clamp(MIN_GRAPH_ZOOM, MAX_GRAPH_ZOOM);
@@ -830,10 +791,6 @@ fn zoom_centered_scroll_offset(
     let x = f32::from(offset.x) * ratio + f32::from(viewport.width) * 0.5 * (1. - ratio);
     let y = f32::from(offset.y) * ratio + f32::from(viewport.height) * 0.5 * (1. - ratio);
     point(px(x), px(y))
-}
-
-fn private_proof_color() -> gpui::Rgba {
-    rgb(theme::PRIVATE)
 }
 
 fn connector(height: f32, zoom: f32) -> Div {
@@ -882,16 +839,6 @@ fn couple_connector(zoom: f32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn family_child_link_is_private_when_either_endpoint_is_private() {
-        assert!(family_link_is_private(true, true, false, "child"));
-        assert!(family_link_is_private(true, false, true, "child"));
-        assert!(!family_link_is_private(true, false, false, "child"));
-        assert!(!family_link_is_private(false, true, true, "child"));
-        assert!(family_link_is_private(true, true, false, "parent"));
-        assert!(!family_link_is_private(true, false, true, "parent"));
-    }
 
     #[test]
     fn graph_zoom_is_finite_and_clamped() {

@@ -1,0 +1,15 @@
+VERSION 1
+
+8207879a-1865-58f5-8da8-eb5688d963dd:Costumes/1769-1799:Costumes-1769-1799
+fb4b93c2-1e8b-502d-986f-f06718361a81:Costumes/1800-1849:Costumes-1800-1849
+59826a3b-ee6c-54c7-a242-277154516585:Costumes/1850-1899:Costumes-1850-1899
+f75287c8-22f2-52f1-ae58-c14a4a05ac1b:Costumes/1900-1949:Costumes-1900-1949
+38d0df4a-4ba4-5491-a733-482a89e29613:Costumes/1950-2002:Costumes-1950-2002
+14703f76-f55b-57bd-adb3-2c0a0dff3d0e:Costumes/Militaires:Costumes-Militaires
+58af9f48-234e-5e7e-be6c-a1d9cf9fa695:Costumes/Coiffures:Costumes-Coiffures
+eab143c6-0bc0-5249-8dfe-8046c89094bd:Costumes/Plumes en main:Costumes-Plumes en main
+be03b537-7a65-58dd-98f8-adf2a641dc11:Drapeaux:Drapeaux
+aa9a55a9-2f0d-5f77-8d35-7bed41ace7bc:Signes religieux:Signes religieux
+a120253b-279b-52d4-801a-660273b2d0b5:Objets:Objets
+529f58d8-23a2-51c8-a53e-97a3fc1565f3:Decors:Decors
+65800db4-4ce5-500f-9979-25d7ce8f841f:Personnages de face:Personnages de face

@@ -109,6 +109,7 @@ def main() -> int:
 
     names = {}
     person_ids = {}
+    racine_xref = None  # xref de la personne marquée _ROOT (tag custom de gedcom_export.py)
     n_events = n_rel = 0
 
     for rec in (r for r in records if r["tag"] == "INDI"):
@@ -124,6 +125,8 @@ def main() -> int:
             (rec["xref"], full, given, surname, sex["value"] if sex else None, note["value"] if note else None))
         pid = person_ids[rec["xref"]] = cur.lastrowid
         names[pid] = full
+        if racine_xref is None and child(rec, "_ROOT") is not None:
+            racine_xref = rec["xref"]
         if cited_source(rec) != source_id:
             add_evidence(f"{full} : fiche", None, cited_source(rec))
         for ev in rec["children"]:
@@ -134,6 +137,15 @@ def main() -> int:
                             (pid, kind, date, place, details))
                 add_evidence(f"{full} : {kind} {date or ''} {place or ''}", cur.lastrowid, cited_source(ev))
                 n_events += 1
+
+    if racine_xref and racine_xref in person_ids:
+        # Aller-retour du tag custom _ROOT : restaure la personne racine (sosa 1).
+        racine_pid = person_ids[racine_xref]
+        cur.execute("CREATE TABLE IF NOT EXISTS parametres "
+                    "(cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)")
+        cur.execute("INSERT OR REPLACE INTO parametres (cle, valeur) "
+                    "VALUES ('racine_person_id', ?)", (str(racine_pid),))
+        print(tr("imp.root", name=names[racine_pid], pid=racine_pid))
 
     for fam in (r for r in records if r["tag"] == "FAM"):
         husb, wife = child(fam, "HUSB"), child(fam, "WIFE")

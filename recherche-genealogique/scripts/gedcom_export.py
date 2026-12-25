@@ -186,6 +186,13 @@ def export_complet(conn, db_path: Path, out_path: Path, mask: bool, journal: boo
     persons = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM persons ORDER BY id")}
     sex = {pid: p["sex"] for pid, p in persons.items()}
 
+    racine = None  # personne racine (sosa 1), tag custom _ROOT dans l'export
+    try:
+        row = conn.execute("SELECT valeur FROM parametres WHERE cle='racine_person_id'").fetchone()
+        racine = int(row["valeur"]) if row and row["valeur"] else None
+    except (sqlite3.OperationalError, ValueError):
+        pass  # table parametres absente (bases anciennes) ou valeur invalide
+
     def ref_indi(pid) -> str:
         gid = (persons[pid]["gedcom_id"] or "").strip().strip("@")
         return f"@{gid}@" if gid else f"@I{pid}@"
@@ -257,6 +264,8 @@ def export_complet(conn, db_path: Path, out_path: Path, mask: bool, journal: boo
     # --- Personnes (avec liens FAMS/FAMC vers les familles valides) ---
     for pid, p in persons.items():
         lines.append(f"0 {ref_indi(pid)} INDI")
+        if pid == racine:
+            lines.append("1 _ROOT Y")  # personne racine (sosa 1), tag custom
         if pid in vivant:
             lines.append(f"1 NAME {tr('exp.masked.name')}")
             continue

@@ -23,6 +23,7 @@ use crate::{
 pub(super) use records::RecordsState;
 pub(super) use tools::MapData;
 
+use self::fan::{blend, strength};
 use super::{GenealogyApp, private_proof_color, proof_color, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -135,6 +136,13 @@ fn sector_bounds(parent_start: f32, parent_end: f32, index: usize, count: usize)
 const ROOT_RADIUS: f32 = 62.;
 const FIRST_RADIUS: f32 = 90.;
 const RING_STEP: f32 = 85.;
+
+/// Style des éventails, inspiré d'un éventail « papier » : cellules claires,
+/// arc de branche coloré dont l'opacité porte le niveau de preuve, disque
+/// central sombre. Partagé entre l'ascendance et la descendance.
+pub(super) const FAN_CELL: u32 = 0xf7f1e8;
+pub(super) const FAN_ROOT_DISC: u32 = 0x2b2a4a;
+pub(super) const FAN_ARC: f32 = 7.;
 
 fn route_key(route: &[usize]) -> String {
     route
@@ -380,7 +388,7 @@ impl GenealogyApp {
             this.generation_limit = this
                 .generation_limit
                 .saturating_add_signed(delta)
-                .clamp(2, 8);
+                .clamp(2, 12);
             this.tree_scroll_request = Some((this.view, this.current_id));
             cx.notify();
         };
@@ -828,15 +836,19 @@ impl GenealogyApp {
         const PALETTE: [u32; 8] = [
             0x8a4560, 0x6a63b0, 0x3f8f7a, 0x9c8034, 0xab6b40, 0xac5661, 0x3f8099, 0x6f6b7d,
         ];
+        const RING: f32 = 75.;
         let slices = sector_values
             .iter()
             .map(|sector| {
-                if self.tree.is_private(sector.person_id) || self.link_is_private(sector.link) {
-                    return (theme::PRIVATE, "privé".to_string());
-                }
                 let level = self.link_level(sector.link);
+                let share = if self.fan_shows_proofs {
+                    strength(level)
+                } else {
+                    1.
+                };
                 (
-                    PALETTE[sector.generation % PALETTE.len()],
+                    FAN_CELL,
+                    blend(FAN_CELL, PALETTE[sector.generation % PALETTE.len()], share),
                     format!("lien {}", level.short_label()),
                 )
             })
@@ -844,9 +856,15 @@ impl GenealogyApp {
         let paint = sector_values
             .iter()
             .zip(&slices)
-            .map(|(sector, (fill, _))| (sector.generation, sector.start, sector.end, *fill))
+            .map(|(sector, (cell, arc, _))| {
+                (sector.generation, sector.start, sector.end, *cell, *arc)
+            })
             .collect::<Vec<_>>();
-        let labels = self.ring_labels(root, &sector_values, slices, center, zoom, cx);
+        let badges = slices
+            .into_iter()
+            .map(|(cell, _, badge)| (cell, badge))
+            .collect();
+        let labels = self.ring_labels(root, &sector_values, badges, center, zoom, cx);
         div()
             .flex_none()
             .w(px((diameter + 32.).max(self.content_width)))
@@ -860,7 +878,7 @@ impl GenealogyApp {
                 [],
             ))
             .child(theme::hint(
-                "Un anneau par génération. Les étiquettes qui se chevaucheraient sont omises ; la liste complète suit.",
+                "Un anneau par génération ; arc coloré = génération, d'autant plus opaque que le lien est prouvé. Les étiquettes qui se chevaucheraient sont omises ; la liste complète suit.",
             ))
             .child(
                 div()
@@ -875,21 +893,31 @@ impl GenealogyApp {
                             move |_, _, _| {},
                             move |bounds, _, window, _| {
                                 let middle = bounds.origin + point(px(center), px(center));
-                                for (generation, start, end, fill) in &paint {
+                                for (generation, start, end, cell, arc) in &paint {
                                     let inner = (FIRST_RADIUS
                                         + (generation - 1) as f32 * RING_STEP)
                                         * zoom;
+                                    let outer = inner + RING * zoom;
                                     paint_ring_slice(
                                         window,
                                         middle,
                                         inner,
-                                        inner + 75. * zoom,
+                                        outer,
                                         *start,
                                         *end,
-                                        rgb(*fill),
+                                        rgb(*cell),
+                                    );
+                                    paint_ring_slice(
+                                        window,
+                                        middle,
+                                        outer - FAN_ARC * zoom,
+                                        outer,
+                                        *start,
+                                        *end,
+                                        rgb(*arc),
                                     );
                                 }
-                                paint_disc(window, middle, ROOT_RADIUS * zoom, rgb(theme::HIGHLIGHT));
+                                paint_disc(window, middle, ROOT_RADIUS * zoom, rgb(FAN_ROOT_DISC));
                             },
                         )
                         .size_full(),

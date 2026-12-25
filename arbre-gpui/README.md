@@ -28,8 +28,8 @@ Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre
 | **Ascendance** | Arbre multi-générations vers les parents, groupé par sous-arbres avec connecteurs orthogonaux. |
 | **Descendance** | Arbre multi-générations vers les enfants, avec chaque parent centré au-dessus de ses branches. |
 | **Sablier** | Ascendance et descendance alignées sur la même racine, avec connecteurs orthogonaux. |
-| **Anneau ancêtres** | Éventail des ancêtres, un anneau par génération, une couleur par branche de grands-parents ; mode Preuves ou Branches et compteur des liens lus sur un acte. |
-| **Anneau descendants** | Même représentation pour la descendance. |
+| **Anneau ancêtres** | Éventail des ancêtres, un anneau par génération, au style « papier » : cellules claires avec nom et dates, arc coloré par branche de grands-parents dont l'opacité porte le niveau de preuve du lien, disque central sombre pour la racine ; application locale, les personnes privées y sont affichées comme les autres (le masquage s'applique aux exports) ; étiquettes réduites sur les anneaux externes pour afficher plus de générations ; mode Preuves ou Branches et compteur des liens lus sur un acte. |
+| **Anneau descendants** | Même représentation pour la descendance (arc coloré par génération). |
 | **Frise** | Événements de la famille immédiate, dates sources conservées et tri approximatif par année extraite. |
 | **Actes** | Mur des actes lus (niveau A), du plus ancien au plus récent, avec leur image ; filtres par type et par personne, règle des décennies, page de l’acte zoomable. |
 | **Statistiques** | Totaux de la base et barres pour les noms, lieux, professions et types d’événements. |
@@ -37,7 +37,7 @@ Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre
 | **Parenté / graphe** | Chemin de relations le plus court, libellé de parenté et frères/sœurs déduits. |
 | **Carte** | Lieux et routes indicatives sur un fond Natural Earth, avec correspondance GeoNames hors ligne. |
 
-Les boutons **− / +** règlent de 2 à 8 générations pour les arbres et les anneaux. Un clic sur une personne la sélectionne dans toutes les vues ; les flèches **← / →** reprennent l’historique de navigation.
+Les boutons **− / +** règlent de 2 à 12 générations pour les arbres et les anneaux. Un clic sur une personne la sélectionne dans toutes les vues ; les flèches **← / →** reprennent l’historique de navigation.
 
 Les vues **Famille**, arbres, anneaux, **Parenté / graphe** et **Carte** ont des commandes **− / pourcentage / + / Ajuster** pour zoomer de 50 à 250 %. **Ctrl + molette** ou le pincement zoom également, sans ajouter le défilement natif de la molette, et le zoom conserve autant que possible le centre du viewport. Le **bouton du milieu** ou **Maj + glisser** déplace le contenu ; un glisser avec Maj ne déclenche pas le clic de navigation de la carte au relâchement. Quitter le conteneur pendant le déplacement annule le geste et les deltas sont plafonnés pour éviter les sauts. La molette sans modificateur et les barres de défilement conservent leur comportement normal. Le zoom et la position sont propres à chaque onglet. **Ajuster** revient à 100 % et à l’origine du défilement ; dans les arbres, la racine est aussi recentrée.
 

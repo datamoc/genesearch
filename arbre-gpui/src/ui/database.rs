@@ -502,6 +502,24 @@ impl GenealogyApp {
                 true,
                 cx.listener(|this, _, window, cx| this.prompt_backup(window, cx)),
             ))
+            .child(self.menu_item(
+                "menu-import-gedcom",
+                "Importer un GEDCOM…",
+                "",
+                true,
+                cx.listener(|this, _, _, cx| this.open_import_gedcom(cx)),
+            ))
+            .child(self.menu_item(
+                "menu-export-gedcom",
+                "Exporter un GEDCOM…",
+                "",
+                self.database_path.is_some(),
+                cx.listener(|this, _, _, cx| {
+                    if this.database_path.is_some() {
+                        this.open_export_gedcom(cx);
+                    }
+                }),
+            ))
             .child(div().h(px(1.)).my_1().bg(rgb(theme::BORDER)))
             .child(div().px_2().child(theme::overline("BASES RÉCENTES")));
 

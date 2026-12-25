@@ -1,5 +1,6 @@
 mod database;
 mod details;
+mod gedcom_ui;
 mod shell;
 mod theme;
 mod views;
@@ -50,6 +51,7 @@ pub struct GenealogyApp {
     app_config: crate::config::AppConfig,
     file_menu_open: bool,
     root_picker_open: bool,
+    gedcom_state: gedcom_ui::GedcomUiState,
     root_search: Entity<InputState>,
     root_picker_query: String,
     status_message: Option<(SharedString, database::StatusMessage)>,
@@ -185,6 +187,7 @@ impl GenealogyApp {
             app_config,
             file_menu_open: false,
             root_picker_open: false,
+            gedcom_state: gedcom_ui::GedcomUiState::default(),
             root_search,
             root_picker_query: String::new(),
             status_message: None,

@@ -354,6 +354,14 @@ impl GenealogyApp {
             self.close_root_picker(window, cx);
             return;
         }
+        if self.gedcom_state.export_open {
+            self.close_export_gedcom(cx);
+            return;
+        }
+        if self.gedcom_state.import_open {
+            self.close_import_gedcom(cx);
+            return;
+        }
         if !self.search_visible && self.query.is_empty() {
             self.close_record(cx);
         }
@@ -412,7 +420,10 @@ impl gpui::Render for GenealogyApp {
                 .flex_col()
                 .children(self.database_changed_banner(cx))
                 .children(self.status_banner(cx))
-                .child(self.welcome_screen(cx));
+                .child(self.welcome_screen(cx))
+                .when(self.gedcom_state.import_open, |el| {
+                    el.child(deferred(self.import_gedcom_overlay(cx)))
+                });
         }
 
         if self.tree.is_empty() {
@@ -420,7 +431,10 @@ impl gpui::Render for GenealogyApp {
                 .flex_col()
                 .children(self.database_changed_banner(cx))
                 .children(self.status_banner(cx))
-                .child(self.empty_database_screen(cx));
+                .child(self.empty_database_screen(cx))
+                .when(self.gedcom_state.import_open, |el| {
+                    el.child(deferred(self.import_gedcom_overlay(cx)))
+                });
         }
 
         let Some(person) = self.tree.person(self.current_id).cloned() else {
@@ -484,6 +498,12 @@ impl gpui::Render for GenealogyApp {
             )
             .when(self.root_picker_open, |el| {
                 el.child(deferred(self.root_picker_overlay(cx)))
+            })
+            .when(self.gedcom_state.export_open, |el| {
+                el.child(deferred(self.export_gedcom_overlay(cx)))
+            })
+            .when(self.gedcom_state.import_open, |el| {
+                el.child(deferred(self.import_gedcom_overlay(cx)))
             })
     }
 }

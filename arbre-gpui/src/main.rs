@@ -1,4 +1,5 @@
 mod config;
+mod gedcom;
 mod geo;
 mod model;
 mod portable;

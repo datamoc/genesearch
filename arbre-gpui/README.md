@@ -5,13 +5,15 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 ## L’interface
 
 - **Navigation latérale** : les douze vues, groupées en Arbre, Éventails et Explorer, avec affichage permanent du nom et du dossier de la base courante en bas.
-- **Barre supérieure** : menu **Fichier** (ouvrir, créer, définir la personne racine, bases récentes), précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
+- **Barre supérieure** : menu **Fichier** (ouvrir, créer, recharger, sauvegarder une copie, définir la personne racine, bases récentes), précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
 - **Panneau de détails** : identité, événements et liens de famille de la personne, chacun avec ses preuves.
 - Thème sombre prune, titres à empattements ; le jaune est réservé à la personne choisie et à ce qui demande attention.
 
 | Raccourci | Action |
 | --- | --- |
 | Ctrl + O | Ouvrir une base SQLite |
+| Ctrl + N | Créer une base |
+| F5 | Recharger la base |
 | Ctrl + F | Rechercher |
 | Échap | Fermer le menu, la fenêtre de racine, la recherche ou l’acte ouvert |
 | Alt + ← / → | Précédent / suivant |
@@ -23,12 +25,16 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 
 L’application fonctionne avec une base SQLite au schéma `data/schema.sql` (embarqué dans le binaire et synchronisé avec `recherche-genealogique/scripts/schema.sql`) :
 
-- **Fichier › Ouvrir une base…** (`Ctrl + O`) : ouvre un dialogue natif (`*.db`, `*.sqlite`, `*.sqlite3`), vérifie la présence des 8 tables du schéma et conserve la base courante en cas d’erreur.
+- **Fichier › Ouvrir une base…** (`Ctrl + O`) : ouvre un dialogue natif (`*.db`, `*.sqlite`, `*.sqlite3`), vérifie la présence des tables du schéma et conserve la base courante en cas d’erreur. Une base ancienne sans table `parametres` est acceptée.
 - **Glisser-déposer** : déposer un fichier `.db`, `.sqlite` ou `.sqlite3` sur la fenêtre l’ouvre directement.
-- **Bases récentes (MRU)** : les **10 dernières bases** ouvertes sont mémorisées dans `arbre-gpui.json` (à côté de l’exécutable en mode portable, sinon dans `%APPDATA%/arbre-gpui/` ou `$XDG_CONFIG_HOME/arbre-gpui/`), avec option **Épingler** pour garder une base en tête de liste. L’écriture du fichier de configuration est atomique.
-- **Fichier › Nouvelle base…** : crée une base vide à partir du schéma embarqué en une transaction unique (extension `.db` ajoutée si absente, confirmation explicite avant tout écrasement, trace dans `research_log`) et l’ouvre aussitôt sur l’écran **Base vide — 0 personne**.
-- **Fichier › Définir la personne racine…** : recherche une personne et enregistre `parametres.racine_person_id` dans la base (transaction unique + trace dans `research_log`).
-- **Écran d’accueil** : affiché lorsqu’aucune base n’est trouvée au démarrage (actions Ouvrir / Nouvelle base / Importer un GEDCOM [note P1], liste des bases récentes et rappel CLI/Python).
+- **Bases récentes (MRU)** : les **10 dernières bases** ouvertes sont mémorisées dans `arbre-gpui.json` (à côté de l’exécutable en mode portable, sinon dans `%APPDATA%/arbre-gpui/` ou `$XDG_CONFIG_HOME/arbre-gpui/`), avec option **Épingler** pour garder une base en tête de liste. L’écriture du fichier de configuration est atomique ; un fichier illisible est gardé sous le nom `arbre-gpui.illisible.json` et signalé.
+- **Fichier › Nouvelle base…** : crée une base vide à partir du schéma embarqué en une transaction unique (extension `.db` ajoutée si absente, trace dans `research_log`) et l’ouvre aussitôt sur l’écran **Base vide — 0 personne**. Remplacer un fichier existant demande une confirmation, et l’ancien est gardé à côté sous le nom `nom.avant-remplacement-AAAAMMJJ-HHMMSS.db`. La base ouverte ne peut pas être remplacée.
+- **Fichier › Recharger la base** (`F5`) : relit la base en gardant la personne, la vue et le zoom. Si un autre programme l’a modifiée, un bandeau le propose au retour sur la fenêtre.
+- **Fichier › Sauvegarder une copie…** : copie cohérente faite par SQLite, même si un autre programme écrit, puis contrôlée avant d’être mise en place.
+- **Fichier › Importer un GEDCOM…** : ouvre un fichier `.ged` (UTF-8, UTF-16 BOM, repli Latin-1) dans la base courante ou dans une nouvelle base `.db`, avec option de restauration d’un export maison (`_ROOT`, `_CERT`, `_REL`, `_FOR`, `_EVID`), fusion sur base non vide (sauvegarde automatique préalable), transaction unique et rapport final (compteurs, tags non repris, avertissements).
+- **Fichier › Exporter un GEDCOM…** : exporte en GEDCOM 5.5.1 (UTF-8) avec choix complet / simple (`QUAY` A→3, B→2, C→1, réfutée→0), masquage des vivants actif par défaut en mode partage (111 ans, textes nommant un vivant anonymisés et seconde passe anti-fuite avant remplacement du fichier), option **avec journal** (`_LOG` / `_HELP`) et inclusion des documents (`OBJE FILE`, signalement des fichiers absents).
+- **Fichier › Définir la personne racine…** : recherche une personne et enregistre `parametres.racine_person_id` dans la base (transaction unique + trace dans `research_log`). La base fait seule foi : rien n’est gardé dans `arbre-gpui.json`.
+- **Écran d’accueil** : affiché lorsqu’aucune base n’est trouvée au démarrage (actions Ouvrir / Nouvelle base, liste des bases récentes et rappel CLI/Python).
 
 Ordre de résolution du chemin au démarrage :
 
@@ -48,7 +54,7 @@ Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre
 | **Ascendance** | Arbre multi-générations vers les parents, groupé par sous-arbres avec connecteurs orthogonaux. |
 | **Descendance** | Arbre multi-générations vers les enfants, avec chaque parent centré au-dessus de ses branches. |
 | **Sablier** | Ascendance et descendance alignées sur la même racine, avec connecteurs orthogonaux. |
-| **Anneau ancêtres** | Éventail des ancêtres, un anneau par génération, au style « papier » : cellules claires avec nom et dates, arc coloré par branche de grands-parents dont l'opacité porte le niveau de preuve du lien, disque central sombre pour la racine ; application locale, les personnes privées y sont affichées comme les autres (le masquage s'applique aux exports) ; étiquettes réduites sur les anneaux externes pour afficher plus de générations ; mode Preuves ou Branches et compteur des liens lus sur un acte. |
+| **Anneau ancêtres** | Éventail des ancêtres, un anneau par génération, au style « papier » : cellules claires avec nom et dates, arc coloré par branche de grands-parents dont l'opacité porte le niveau de preuve du lien, disque central sombre pour la racine ; application locale, les personnes privées y sont affichées comme les autres (le masquage s'applique aux exports) ; étiquettes réduites sur les anneaux externes pour afficher plus de générations ; père à gauche et mère à droite, parent inconnu en pointillé ; mode Preuves ou Branches et compteur des liens lus sur un acte. |
 | **Anneau descendants** | Même représentation pour la descendance (arc coloré par génération). |
 | **Frise** | Événements de la famille immédiate, dates sources conservées et tri approximatif par année extraite. |
 | **Actes** | Mur des actes lus (niveau A), du plus ancien au plus récent, avec leur image ; filtres par type et par personne, règle des décennies, page de l’acte zoomable. |
@@ -68,7 +74,7 @@ Dans **Parenté / graphe**, l’extrémité suit la personne actuelle tant qu’
 ### Limites de lisibilité assumées
 
 - Dans la vue Famille, les unions multiples restent verticales car la base ne contient pas d’identifiant d’union. Si le lien parent avec le conjoint manque pour un enfant, la descente graphique depuis le couple est signalée comme indicative (C).
-- Chaque branche est limitée à 1 023 nœuds et chaque personne n’y apparaît qu’une fois : les implexes ne sont pas répétés dans une branche et les cycles sont ignorés.
+- Chaque branche est limitée à 1 023 nœuds. Dans les arbres, chaque personne n’apparaît qu’une fois ; dans l’anneau des ancêtres, un ancêtre commun est dessiné à chacune de ses places, avec le signe « = ». Les cycles sont ignorés.
 - Dans les arbres larges, un défilement horizontal est nécessaire. Dans les anneaux, les étiquettes qui se chevaucheraient sont omises ; la liste sous le graphique donne accès à toutes les personnes.
 - La frise affiche au maximum 250 événements. La liste de la carte affiche les 60 lieux les plus fréquents et les routes sont limitées à 500.
 - Les statistiques normalisent la casse, les accents et les espaces pour regrouper les valeurs, sans modifier les libellés sources affichés dans les détails.
@@ -89,6 +95,8 @@ L’onglet **Anneau ancêtres** donne une couleur à chacune des quatre branches
 
 - **Preuves** (par défaut) : la couleur est pleine quand le lien vers l’enfant a été lu sur un acte (A), puis de plus en plus pâle pour B, C et sans preuve ;
 - **Branches** : toutes les couleurs sont pleines.
+
+**Père à gauche, mère à droite**, à chaque génération. Un parent inconnu garde sa place, en pointillé avec « ? » : on voit où chercher. Le bouton **Cases manquantes** les cache. Une date approchée ne ressemble jamais à une date sûre : « v. 1749 », « av. 1766 », « ap. 1807 ».
 
 Le jaune est réservé à la personne choisie. Les noms sont écrits directement sur les secteurs ; un clic sélectionne la personne. Ils sont omis quand le secteur est trop étroit : la liste sous l’éventail donne accès à tout le monde.
 
@@ -189,7 +197,7 @@ Les URL, tailles, modifications techniques et limites sont documentées dans [`d
 
 ## Lecture seule et écritures explicites
 
-Pour toute la navigation, la base est ouverte avec `SQLITE_OPEN_READ_ONLY`, chargée en mémoire, puis la connexion est fermée. Seules deux actions utilisateur explicites (`src/services.rs`) ouvrent une connexion en écriture, dans une transaction unique journalisée dans `research_log` : la création d’une nouvelle base (**Fichier › Nouvelle base…**) et la définition de la personne racine (**Fichier › Définir la personne racine…**).
+Pour toute la navigation, la base est ouverte avec `SQLITE_OPEN_READ_ONLY`, chargée en mémoire, puis la connexion est fermée. Seules deux actions utilisateur explicites (`src/services.rs`) ouvrent une connexion en écriture, dans une transaction unique journalisée dans `research_log` : la création d’une nouvelle base (**Fichier › Nouvelle base…**) et la définition de la personne racine (**Fichier › Définir la personne racine…**). **Sauvegarder une copie…** ne modifie pas la base d’origine.
 
 Pour lire la base et afficher ses compteurs sans ouvrir de fenêtre :
 
@@ -208,7 +216,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **63 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, l’enregistrement de `racine_person_id`, les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **75 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 
@@ -219,13 +227,15 @@ Aucune vue partagée n’est fournie ; les captures et exports peuvent contenir 
 ## Organisation
 
 - `src/config.rs` : configuration `arbre-gpui.json`, bases récentes (MRU) et résolution du chemin au démarrage ;
-- `src/services.rs` : validation des 8 tables, création de base à partir de `data/schema.sql` embarqué, écriture de `parametres.racine_person_id` et horodatage ISO ;
+- `src/services.rs` : validation, copie et création de base à partir de `data/schema.sql` embarqué, écriture de `parametres.racine_person_id` et horodatage ISO ;
+- `src/gedcom.rs` : import/export GEDCOM 5.5.1 (parseur `CONC`/`CONT`, restauration des niveaux, masquage des vivants et contrôle anti-fuite indépendant) ;
 - `src/model.rs` : chargement SQLite en lecture seule, `parametres.racine_person_id`, relations, recherche et preuves ;
 - `src/view_model.rs` : branches, placement par sous-arbres, indice de preuves, alertes de cohérence, frise, statistiques, fratries, chemins et parenté ;
 - `src/records.rs` : actes lus, année, type et images locales ;
 - `src/geo.rs` : géodonnées locales et correspondances de lieux ;
 - `src/ui.rs` : état, vue Famille, zoom et déplacement ;
 - `src/ui/database.rs` : menu Fichier, dialogues natifs ouvrir/créer, glisser-déposer, écran d’accueil, base vide et sélection de la personne racine ;
+- `src/ui/gedcom_ui.rs` : modales et rapports d’import/export GEDCOM ;
 - `src/ui/shell.rs` : mise en page, navigation, recherche et raccourcis ;
 - `src/ui/details.rs` : panneau de détails et preuves ;
 - `src/ui/theme.rs` : couleurs, polices et composants communs ;

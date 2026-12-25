@@ -33,6 +33,10 @@ L’application fonctionne avec une base SQLite au schéma `data/schema.sql` (em
 - **Fichier › Sauvegarder une copie…** : copie cohérente faite par SQLite, même si un autre programme écrit, puis contrôlée avant d’être mise en place.
 - **Fichier › Importer un GEDCOM…** : ouvre un fichier `.ged` (UTF-8, UTF-16 BOM, repli Latin-1) dans la base courante ou dans une nouvelle base `.db`, avec option de restauration d’un export maison (`_ROOT`, `_CERT`, `_REL`, `_FOR`, `_EVID`), fusion sur base non vide (sauvegarde automatique préalable), transaction unique et rapport final (compteurs, tags non repris, avertissements).
 - **Fichier › Exporter un GEDCOM…** : exporte en GEDCOM 5.5.1 (UTF-8) avec choix complet / simple (`QUAY` A→3, B→2, C→1, réfutée→0), masquage des vivants actif par défaut en mode partage (111 ans, textes nommant un vivant anonymisés et seconde passe anti-fuite avant remplacement du fichier), option **avec journal** (`_LOG` / `_HELP`) et inclusion des documents (`OBJE FILE`, signalement des fichiers absents).
+- **Fichier › Exporter un Atlas HTML…** : génère un fichier HTML statique autonome (ouvrable depuis le disque sans serveur ni réseau) avec livrets factuels (personnes + sources, puis lieux), masquage des vivants obligatoire et seconde passe anti-fuite.
+- **Éventail des ancêtres** : option **Dates complètes**, export **SVG…** vectoriel et persistance du nombre de générations dans `arbre-gpui.json`.
+- **Statistiques** : âge au décès calculé sur dates exactes uniquement (médiane masquée si `n < 5`, rappel du biais des ancêtres directs) et regroupement en **familles de métiers** avec effectifs `(x/N)`.
+- **Sauvegardes** : rotation GFS (`src/services.rs`, mêmes règles que `scripts/rotation_sauvegardes.py`) signalée après **Sauvegarder une copie…**.
 - **Fichier › Définir la personne racine…** : recherche une personne et enregistre `parametres.racine_person_id` dans la base (transaction unique + trace dans `research_log`). La base fait seule foi : rien n’est gardé dans `arbre-gpui.json`.
 - **Écran d’accueil** : affiché lorsqu’aucune base n’est trouvée au démarrage (actions Ouvrir / Nouvelle base, liste des bases récentes et rappel CLI/Python).
 
@@ -216,7 +220,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **75 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), les relations et leur direction, la recherche accentuée, les preuves d’événements et de liens, les notes réfutées, la confidentialité, les alertes conservatrices et leurs identifiants sources, les branches et cycles, le placement par sous-arbres, le recentrage, le zoom borné et centré, le déplacement borné et plafonné, le padding des petits secteurs, la projection Mercator à échelle uniforme, la normalisation des longitudes et la coupure des routes antimeridien, la frise, les statistiques publiques, les périodes de la carte, les actes (année, type, pages, confidentialité), la parenté et les ambiguïtés géographiques. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **86 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, le journal de corrections `edits.json`, le modèle d’atelier (doublons conservateurs, estimation de vie marquée non certaine), le socle d’enrichissement hors ligne par défaut (cache local et garde-fou zéro nom), l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 
@@ -227,8 +231,12 @@ Aucune vue partagée n’est fournie ; les captures et exports peuvent contenir 
 ## Organisation
 
 - `src/config.rs` : configuration `arbre-gpui.json`, bases récentes (MRU) et résolution du chemin au démarrage ;
-- `src/services.rs` : validation, copie et création de base à partir de `data/schema.sql` embarqué, écriture de `parametres.racine_person_id` et horodatage ISO ;
+- `src/services.rs` : validation, copie, rotation GFS et création de base à partir de `data/schema.sql` embarqué, écriture de `parametres.racine_person_id` et horodatage ISO ;
 - `src/gedcom.rs` : import/export GEDCOM 5.5.1 (parseur `CONC`/`CONT`, restauration des niveaux, masquage des vivants et contrôle anti-fuite indépendant) ;
+- `src/atlas.rs` : export Atlas HTML statique autonome et livrets factuels avec masquage obligatoire des vivants ;
+- `src/edits.rs` : journal de corrections réapplicables (`edits.json`) indexé par empreinte stable de personne ;
+- `src/workshop.rs` : modèle d’atelier qualité (lieux ambigus/non localisés, doublons conservateurs, estimation de vie graphique non certaine) ;
+- `src/enrich.rs` : socle d’enrichissements contextuels optionnels (désactivé par défaut, cache JSON local, garde-fou zéro nom, météo à 3 niveaux) ;
 - `src/model.rs` : chargement SQLite en lecture seule, `parametres.racine_person_id`, relations, recherche et preuves ;
 - `src/view_model.rs` : branches, placement par sous-arbres, indice de preuves, alertes de cohérence, frise, statistiques, fratries, chemins et parenté ;
 - `src/records.rs` : actes lus, année, type et images locales ;

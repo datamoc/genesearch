@@ -46,6 +46,19 @@ pub const PROOF_NONE: u32 = 0x8b7784;
 
 pub const SERIF: &str = "Georgia";
 
+/// « Atlas papier » editorial palette (spec S13.1, inspired by Storigin).
+#[allow(dead_code)]
+pub mod atlas_paper {
+    pub const PAPER: u32 = 0xf6f1e6;
+    pub const INK: u32 = 0x25221d;
+    pub const INK_PALE: u32 = 0x5f574b;
+    pub const SIDE_A_GARNET: u32 = 0xa63d2f;
+    pub const SIDE_B_BLUE: u32 = 0x2b5a78;
+    pub const BISTRE: u32 = 0x7a6148;
+    pub const MAP_GROUND: u32 = 0xe8eae1;
+    pub const PAGE: u32 = 0xfbf7ed;
+}
+
 pub fn proof_color(level: ProofLevel) -> Rgba {
     rgb(match level {
         ProofLevel::A => PROOF_A,

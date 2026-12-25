@@ -16,7 +16,19 @@ pub struct Person {
     pub full_name: String,
     pub given_names: Option<String>,
     pub surname: Option<String>,
+    pub sex: Option<String>,
     pub notes: Option<String>,
+}
+
+impl Person {
+    /// Fathers and husbands first, mothers and wives last, unknown sex between.
+    pub fn sex_rank(&self) -> u8 {
+        match self.sex.as_deref().map(str::trim) {
+            Some("M" | "m") => 0,
+            Some("F" | "f") => 2,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,7 +130,7 @@ impl Tree {
         let mut people = BTreeMap::new();
         {
             let mut statement = connection.prepare(
-                "SELECT id, gedcom_id, full_name, given_names, surname, notes
+                "SELECT id, gedcom_id, full_name, given_names, surname, sex, notes
                  FROM persons ORDER BY id",
             )?;
             let rows = statement.query_map([], |row| {
@@ -128,7 +140,8 @@ impl Tree {
                     full_name: row.get(2)?,
                     given_names: row.get(3)?,
                     surname: row.get(4)?,
-                    notes: row.get(5)?,
+                    sex: row.get(5)?,
+                    notes: row.get(6)?,
                 };
                 Ok(person)
             })?;
@@ -224,6 +237,11 @@ impl Tree {
                     )
                 });
             }
+        }
+
+        // The father always comes first, whatever the given names are.
+        for relatives in parents.values_mut() {
+            relatives.sort_by_key(|relative| people[&relative.person_id].sex_rank());
         }
 
         let default_racine = read_default_racine(connection, &people);
@@ -585,7 +603,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|relative| relative.person_id)
                 .collect::<Vec<_>>(),
-            vec![3, 2]
+            vec![2, 3] // father first, although « Anne » sorts before « Jean »
         );
         assert_eq!(tree.children(2)[0].person_id, 1);
         assert_eq!(tree.children(1)[0].person_id, 5);

@@ -3,17 +3,19 @@
 //! disc and life dates in the labels.
 
 use gpui::{
-    Context, Div, ElementId, SharedString, Stateful, canvas, div, point, prelude::*, px, rgb,
+    Context, Div, ElementId, SharedString, Stateful, Window, canvas, div, point, prelude::*, px,
+    rgb,
 };
 
 use super::{
-    FAN_ARC, FAN_CELL, FAN_ROOT_DISC, FIRST_RADIUS, RING_STEP, ROOT_RADIUS, Sector, paint_disc,
-    paint_ring_slice, route_key, sector_layout,
+    FAN_ARC, FAN_CELL, FAN_ROOT_DISC, FIRST_RADIUS, RING_STEP, ROOT_RADIUS, Sector,
+    ancestor_bounds, ancestor_sectors, paint_dashed_slices, paint_disc, paint_ring_slice,
+    route_key,
 };
 use crate::{
     model::PersonId,
     ui::{GenealogyApp, theme},
-    view_model::{BranchDirection, ProofLevel, ancestor_coverage, branch, grandparent_branch},
+    view_model::{ProofLevel, ancestor_coverage, ancestor_fan, grandparent_branch},
 };
 
 const BACKGROUND: u32 = theme::SUNKEN;
@@ -58,23 +60,90 @@ struct Slice {
     badge: String,
 }
 
-/// First four-digit year of a free-form date, « ? » when there is none.
+/// Year of the first recorded date, « ? » when there is none. An approximate
+/// date never looks like a certain one: « v. 1749 », « av. 1766 », « ap. 1807 ».
 fn year_of(date: Option<&str>) -> String {
-    let Some(date) = date else {
+    let date = date.unwrap_or_default();
+    let date = date.split(" | ").next().unwrap_or_default().trim();
+    let digits: Vec<char> = date.chars().collect();
+    let Some(year) = digits
+        .windows(4)
+        .find(|window| window.iter().all(char::is_ascii_digit))
+    else {
         return "?".to_string();
     };
-    let chars: Vec<char> = date.chars().collect();
-    for window in chars.windows(4) {
-        if window.iter().all(|c| c.is_ascii_digit()) {
-            return window.iter().collect();
-        }
-    }
-    "?".to_string()
+    let year: String = year.iter().collect();
+    let word = date
+        .split(|c: char| c.is_whitespace() || c == '.')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let prefix = match word.as_str() {
+        "abt" | "est" | "cal" | "bet" | "from" | "to" | "vers" | "v" | "env" | "environ" | "ca"
+        | "circa" | "entre" => "v. ",
+        "bef" | "avant" | "av" => "av. ",
+        "aft" | "après" | "apres" | "ap" => "ap. ",
+        _ => "",
+    };
+    format!("{prefix}{year}")
 }
 
 /// « 1831 – 1913 », with « ? » for an unknown date.
 fn life_years(birth: Option<&str>, death: Option<&str>) -> String {
     format!("{} – {}", year_of(birth), year_of(death))
+}
+
+/// Full raw dates (S5.4), falling back to `?` when missing.
+fn full_life_dates(birth: Option<&str>, death: Option<&str>) -> String {
+    fn pick(raw: Option<&str>) -> &str {
+        raw.and_then(|s| s.split(" | ").next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("?")
+    }
+    format!("{} – {}", pick(birth), pick(death))
+}
+
+fn hex_color(color: u32) -> String {
+    format!("#{color:06x}")
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Build an SVG annulus sector path between `inner` and `outer` radii.
+fn svg_arc_path(cx: f32, cy: f32, inner: f32, outer: f32, start: f32, end: f32) -> String {
+    let span = end - start;
+    if span >= std::f32::consts::TAU - 0.001 {
+        let mid = start + std::f32::consts::PI;
+        return format!(
+            "{} {}",
+            svg_arc_path(cx, cy, inner, outer, start, mid),
+            svg_arc_path(cx, cy, inner, outer, mid, end)
+        );
+    }
+    let large = if span > std::f32::consts::PI { 1 } else { 0 };
+    let (s_cos, s_sin) = (start.cos(), start.sin());
+    let (e_cos, e_sin) = (end.cos(), end.sin());
+    format!(
+        "M {:.2} {:.2} A {:.2} {:.2} 0 {large} 1 {:.2} {:.2} L {:.2} {:.2} A {:.2} {:.2} 0 {large} 0 {:.2} {:.2} Z",
+        cx + outer * s_cos,
+        cy + outer * s_sin,
+        outer,
+        outer,
+        cx + outer * e_cos,
+        cy + outer * e_sin,
+        cx + inner * e_cos,
+        cy + inner * e_sin,
+        inner,
+        inner,
+        cx + inner * s_cos,
+        cy + inner * s_sin,
+    )
 }
 
 impl GenealogyApp {
@@ -119,7 +188,11 @@ impl GenealogyApp {
             _ => (person.full_name.clone(), String::new()),
         };
         let (birth, death) = self.tree.life_dates(person_id);
-        let dates = life_years(birth.as_deref(), death.as_deref());
+        let dates = if self.fan_full_dates {
+            full_life_dates(birth.as_deref(), death.as_deref())
+        } else {
+            life_years(birth.as_deref(), death.as_deref())
+        };
         let line = |text: String| {
             div()
                 .w_full()
@@ -231,6 +304,125 @@ impl GenealogyApp {
         labels
     }
 
+    fn render_ancestor_fan_svg(&self, root: PersonId) -> String {
+        let fan = ancestor_fan(&self.tree, root, self.generation_limit, 1023);
+        let nodes = &fan.nodes;
+        let max_gen = nodes.iter().map(|node| node.generation).max().unwrap_or(0);
+        let radius = if max_gen == 0 {
+            ROOT_RADIUS
+        } else {
+            FIRST_RADIUS + (max_gen - 1) as f32 * RING_STEP + RING_WIDTH
+        };
+        let margin = 40.0_f32;
+        let size = 2. * (radius + margin);
+        let center = size / 2.;
+        let sectors = ancestor_sectors(nodes);
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{size:.0}\" height=\"{size:.0}\" viewBox=\"0 0 {size:.0} {size:.0}\" font-family=\"Georgia, serif\">\n\
+             <rect width=\"100%\" height=\"100%\" fill=\"{}\"/>\n",
+            hex_color(BACKGROUND)
+        );
+        for sector in &sectors {
+            let slice = self.slice(sector);
+            let inner = FIRST_RADIUS + (sector.generation - 1) as f32 * RING_STEP;
+            let outer = inner + RING_WIDTH;
+            let cell_d = svg_arc_path(center, center, inner, outer, sector.start, sector.end);
+            let arc_d = svg_arc_path(
+                center,
+                center,
+                outer - FAN_ARC,
+                outer,
+                sector.start,
+                sector.end,
+            );
+            svg.push_str(&format!(
+                "<path d=\"{cell_d}\" fill=\"{}\" stroke=\"{}\" stroke-width=\"1\"/>\n",
+                hex_color(slice.cell),
+                hex_color(BACKGROUND)
+            ));
+            svg.push_str(&format!(
+                "<path d=\"{arc_d}\" fill=\"{}\"/>\n",
+                hex_color(slice.arc)
+            ));
+            let mid_r = (inner + outer - FAN_ARC) / 2.;
+            let angle = (sector.start + sector.end) / 2.;
+            if (sector.end - sector.start) * mid_r >= 48.
+                && let Some(person) = self.tree.person(sector.person_id)
+            {
+                let (birth, death) = self.tree.life_dates(sector.person_id);
+                let dates = if self.fan_full_dates {
+                    full_life_dates(birth.as_deref(), death.as_deref())
+                } else {
+                    life_years(birth.as_deref(), death.as_deref())
+                };
+                let tx = center + angle.cos() * mid_r;
+                let ty = center + angle.sin() * mid_r;
+                let color = hex_color(text_on(slice.cell));
+                svg.push_str(&format!(
+                    "<text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"10\" fill=\"{color}\">{}</text>\n\
+                     <text x=\"{tx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"8\" fill=\"{color}\">{}</text>\n",
+                    ty - 2.,
+                    xml_escape(&person.full_name),
+                    ty + 10.,
+                    xml_escape(&dates)
+                ));
+            }
+        }
+        svg.push_str(&format!(
+            "<circle cx=\"{center:.1}\" cy=\"{center:.1}\" r=\"{ROOT_RADIUS:.1}\" fill=\"{}\"/>\n",
+            hex_color(FAN_ROOT_DISC)
+        ));
+        if let Some(root_person) = self.tree.person(root) {
+            svg.push_str(&format!(
+                "<text x=\"{center:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"12\" fill=\"{}\">{}</text>\n",
+                center + 4.,
+                hex_color(PAPER),
+                xml_escape(&root_person.full_name)
+            ));
+        }
+        svg.push_str("</svg>\n");
+        svg
+    }
+
+    fn prompt_export_fan_svg(
+        &mut self,
+        root: PersonId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let svg = self.render_ancestor_fan_svg(root);
+        let directory = self
+            .database_path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(&directory, Some("eventail_ancetres.svg"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(raw_path))) = receiver.await else {
+                return;
+            };
+            let path = if raw_path.extension().is_none() {
+                raw_path.with_extension("svg")
+            } else {
+                raw_path
+            };
+            let res = std::fs::write(&path, svg);
+            let _ = this.update_in(cx, |app, _, cx| {
+                match res {
+                    Ok(()) => {
+                        app.set_status_info(format!("Éventail SVG exporté : {}", path.display()))
+                    }
+                    Err(error) => app.set_status_error(format!("Échec export SVG : {error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn fan_mode_button(
         &self,
         proofs: bool,
@@ -262,7 +454,9 @@ impl GenealogyApp {
             .text_xs()
             .text_color(rgb(theme::TEXT_SOFT));
         if !self.fan_shows_proofs {
-            return legend.child("Cellules claires ; arc coloré = branche de grands-parents.");
+            return legend
+                .child("Arc coloré = branche de grands-parents ; père à gauche, mère à droite.")
+                .child("= : ancêtre présent à plusieurs places");
         }
         legend
             .child("Arc = branche ; opacité = preuve du lien vers l’enfant :")
@@ -270,30 +464,50 @@ impl GenealogyApp {
             .child(chip(shade(ProofLevel::B), "B · notice"))
             .child(chip(shade(ProofLevel::C), "C · déduction"))
             .child(chip(shade(ProofLevel::None), "— · sans preuve"))
+            .child("Père à gauche, mère à droite")
+            .child("= : ancêtre présent à plusieurs places")
     }
 
     pub(super) fn ancestor_fan_view(&self, root: PersonId, cx: &mut Context<Self>) -> Div {
-        let nodes = branch(
-            &self.tree,
-            root,
-            BranchDirection::Ancestors,
-            self.generation_limit,
-            1023,
-        );
+        let fan = ancestor_fan(&self.tree, root, self.generation_limit, 1023);
+        let nodes = &fan.nodes;
+        // Each person once, however many places they have.
+        let people = nodes
+            .iter()
+            .filter(|node| !fan.repeated.contains(&node.route))
+            .cloned()
+            .collect::<Vec<_>>();
+        let missing: &[Vec<usize>] = if self.fan_shows_missing {
+            &fan.missing
+        } else {
+            &[]
+        };
         let coverage = ancestor_coverage(&self.tree, &self.proof_index, root);
         let max_generation = nodes.iter().map(|node| node.generation).max().unwrap_or(0);
-        let radius = if max_generation == 0 {
+        let rings = missing
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(max_generation);
+        let radius = if rings == 0 {
             ROOT_RADIUS
         } else {
-            FIRST_RADIUS + (max_generation - 1) as f32 * RING_STEP + RING_WIDTH
+            FIRST_RADIUS + (rings - 1) as f32 * RING_STEP + RING_WIDTH
         };
         let zoom = self.fitted_zoom(2. * (radius + 30.));
         let diameter = 2. * (radius + 30.) * zoom;
         let center = diameter / 2.;
-        let sectors = sector_layout(&nodes);
+        let sectors = ancestor_sectors(nodes);
         let slices = sectors
             .iter()
-            .map(|sector| self.slice(sector))
+            .map(|sector| {
+                let mut slice = self.slice(sector);
+                if fan.repeated.contains(&sector.route) {
+                    slice.badge = format!("= {}", slice.badge);
+                }
+                slice
+            })
             .collect::<Vec<_>>();
         let paint = sectors
             .iter()
@@ -314,6 +528,33 @@ impl GenealogyApp {
             .map(|slice| (slice.cell, slice.badge))
             .collect();
         let labels = self.ring_labels(root, &sectors, badges, center, zoom, cx);
+        let gaps = missing
+            .iter()
+            .map(|route| {
+                let inner = (FIRST_RADIUS + (route.len() - 1) as f32 * RING_STEP) * zoom;
+                let (start, end) = ancestor_bounds(route);
+                (inner, inner + RING_WIDTH * zoom, start, end)
+            })
+            .collect::<Vec<_>>();
+        let question_marks = gaps
+            .iter()
+            .filter_map(|&(inner, outer, start, end)| {
+                let (radius, angle) = ((inner + outer) / 2., (start + end) / 2.);
+                let size = 20. * zoom;
+                ((end - start) * radius > size).then(|| {
+                    div()
+                        .absolute()
+                        .left(px(center + angle.cos() * radius - size / 2.))
+                        .top(px(center + angle.sin() * radius - size / 2.))
+                        .w(px(size))
+                        .h(px(size))
+                        .text_center()
+                        .text_size(px(13. * zoom))
+                        .text_color(rgb(theme::MUTED))
+                        .child("?")
+                })
+            })
+            .collect::<Vec<_>>();
 
         div()
             .flex_none()
@@ -324,13 +565,38 @@ impl GenealogyApp {
             .p(px(16. * zoom))
             .child(theme::view_header(
                 "Anneau d’ascendance",
-                format!("{max_generation} générations"),
+                format!(
+                    "{max_generation} générations · {} personnes · {} places",
+                    people.len(),
+                    nodes.len()
+                ),
                 [],
             ))
             .child(theme::section_title(format!(
                 "{} liens parent-enfant, dont {} lus sur un acte (toutes générations)",
                 coverage.public, coverage.read
             )))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        theme::button("fan-full-dates", "Dates complètes", self.fan_full_dates)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fan_full_dates = !this.fan_full_dates;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        theme::button("fan-export-svg", "Exporter SVG…", false).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.prompt_export_fan_svg(root, window, cx);
+                            }),
+                        ),
+                    ),
+            )
             .child(self.fan_legend())
             .child(
                 div()
@@ -368,14 +634,16 @@ impl GenealogyApp {
                                         rgb(*arc),
                                     );
                                 }
+                                paint_dashed_slices(window, middle, &gaps, rgb(theme::FAINT));
                                 paint_disc(window, middle, ROOT_RADIUS * zoom, rgb(FAN_ROOT_DISC));
                             },
                         )
                         .size_full(),
                     )
+                    .children(question_marks)
                     .children(labels),
             )
-            .child(self.ring_directory(&nodes, root, cx))
+            .child(self.ring_directory(&people, root, cx))
     }
 }
 
@@ -401,11 +669,27 @@ mod tests {
     #[test]
     fn years_are_extracted_from_free_form_dates() {
         assert_eq!(year_of(Some("1831-05-06")), "1831");
-        assert_eq!(year_of(Some("vers 1880")), "1880");
+        assert_eq!(year_of(Some("vers 1880")), "v. 1880");
+        assert_eq!(year_of(Some("ABT 1749")), "v. 1749");
+        assert_eq!(year_of(Some("BET 1459 AND 1460")), "v. 1459");
+        assert_eq!(year_of(Some("BEF 12 MAR 1766")), "av. 1766");
+        assert_eq!(year_of(Some("AFT 1807")), "ap. 1807");
+        assert_eq!(year_of(Some("1831 | ABT 1830")), "1831");
         assert_eq!(year_of(Some("13 OCT 2002")), "2002");
         assert_eq!(year_of(Some("sans date")), "?");
         assert_eq!(year_of(None), "?");
         assert_eq!(life_years(Some("1831"), Some("1913")), "1831 – 1913");
         assert_eq!(life_years(Some("2002"), None), "2002 – ?");
+        assert_eq!(
+            full_life_dates(Some("12 mai 1831"), Some("4 mars 1913")),
+            "12 mai 1831 – 4 mars 1913"
+        );
+    }
+
+    #[test]
+    fn svg_arc_path_produces_closed_path() {
+        let d = svg_arc_path(200., 200., 100., 150., 0., 1.2);
+        assert!(d.starts_with("M "));
+        assert!(d.ends_with(" Z"));
     }
 }

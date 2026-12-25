@@ -1,4 +1,7 @@
+mod atlas;
 mod config;
+mod edits;
+mod enrich;
 mod gedcom;
 mod geo;
 mod model;
@@ -7,6 +10,7 @@ mod records;
 mod services;
 mod ui;
 mod view_model;
+mod workshop;
 
 use std::{
     path::{Path, PathBuf},

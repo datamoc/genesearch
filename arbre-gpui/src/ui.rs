@@ -72,6 +72,8 @@ pub struct GenealogyApp {
     fan_shows_proofs: bool,
     /// Ancestor fan: draw a dotted cell for each unknown parent.
     fan_shows_missing: bool,
+    /// Ancestor fan: show full raw dates instead of years only (S5.4).
+    fan_full_dates: bool,
     kinship_target: Option<PersonId>,
     kinship_target_pinned: bool,
     selected_place: Option<String>,
@@ -171,6 +173,12 @@ impl GenealogyApp {
         window.focus(&focus, cx);
         let history = current_id.into_iter().collect::<Vec<_>>();
         let resolved_id = current_id.unwrap_or(0);
+        let generation_limit = app_config
+            .generations_by_view
+            .get("default")
+            .copied()
+            .unwrap_or(4)
+            .clamp(2, 12);
 
         Self {
             focus,
@@ -206,9 +214,10 @@ impl GenealogyApp {
             tree_scroll_request: None,
             graph_zooms: HashMap::new(),
             pan: None,
-            generation_limit: 4,
+            generation_limit,
             fan_shows_proofs: true,
             fan_shows_missing: true,
+            fan_full_dates: false,
             kinship_target: current_id,
             kinship_target_pinned: false,
             selected_place: None,

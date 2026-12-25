@@ -324,6 +324,9 @@ impl GenealogyApp {
 
     pub(super) fn statistics_view(&self, _cx: &mut Context<Self>) -> Div {
         let statistics = self.statistics.get_or_init(|| statistics(&self.tree));
+        let (age_count, median_age, ages_summary) = honest_death_ages(&self.tree);
+        let trade_families = group_trade_families(&statistics.professions);
+        let trade_total: usize = trade_families.iter().map(|(_, c)| *c).sum();
         div()
             .flex()
             .flex_col()
@@ -347,8 +350,61 @@ impl GenealogyApp {
                     .child(theme::stat_tile(
                         self.tree.relation_count.to_string(),
                         "Relations",
+                    ))
+                    .child(theme::stat_tile(
+                        match median_age {
+                            Some(age) => format!("{age} ans"),
+                            None => "—".to_string(),
+                        },
+                        format!("Médiane âge décès (n={age_count})"),
                     )),
             )
+            .child(
+                theme::card()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(theme::section_title("Âge au décès (dates exactes uniquement)"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(theme::TEXT_SOFT))
+                            .child(ages_summary),
+                    )
+                    .child(theme::hint(
+                        "La médiane d’âge au décès d’un arbre n’est pas l’espérance de vie historique : les ancêtres directs ont vécu assez longtemps pour avoir des enfants et les morts infantiles manquent souvent. Masquée si n < 5.",
+                    )),
+            )
+            .when(!trade_families.is_empty(), |this| {
+                let rows = trade_families.iter().map(|(family, count)| {
+                    let pct = if trade_total > 0 {
+                        (*count as f32 * 100. / trade_total as f32).round() as usize
+                    } else {
+                        0
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .text_sm()
+                        .child(div().text_color(rgb(theme::TEXT)).child(*family))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(theme::MUTED))
+                                .child(format!("{pct} % ({count}/{trade_total})")),
+                        )
+                });
+                this.child(
+                    theme::card()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(theme::section_title("Familles de métiers"))
+                        .children(rows),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1094,6 +1150,203 @@ fn mercator(longitude: f64, latitude: f64) -> (f64, f64) {
     )
 }
 
+/// Extract a year ONLY when the date string is not qualified as approximate/bounded.
+fn exact_year(date: &str) -> Option<i32> {
+    let trimmed = date.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let first = trimmed
+        .split(|c: char| c.is_whitespace() || c == '.')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    if matches!(
+        first.as_str(),
+        "abt"
+            | "est"
+            | "cal"
+            | "bet"
+            | "from"
+            | "to"
+            | "bef"
+            | "aft"
+            | "vers"
+            | "v"
+            | "env"
+            | "environ"
+            | "ca"
+            | "circa"
+            | "entre"
+            | "avant"
+            | "av"
+            | "après"
+            | "apres"
+            | "ap"
+    ) {
+        return None;
+    }
+    extract_year(trimmed)
+}
+
+/// Compute death-age summary strictly from exact birth/death dates (S10.3).
+/// Hides the median when fewer than 5 people qualify.
+fn honest_death_ages(tree: &crate::model::Tree) -> (usize, Option<i32>, String) {
+    let mut ages = Vec::new();
+    for person in tree.people() {
+        let (birth, death) = tree.life_dates(person.id);
+        let (Some(b), Some(d)) = (
+            birth
+                .as_deref()
+                .and_then(|s| s.split(" | ").next())
+                .and_then(exact_year),
+            death
+                .as_deref()
+                .and_then(|s| s.split(" | ").next())
+                .and_then(exact_year),
+        ) else {
+            continue;
+        };
+        let age = d - b;
+        if (0..=120).contains(&age) {
+            ages.push(age);
+        }
+    }
+    ages.sort_unstable();
+    let count = ages.len();
+    if count < 5 {
+        return (
+            count,
+            None,
+            format!(
+                "{count} personne(s) avec naissance et décès exacts — médiane masquée (effectif < 5)."
+            ),
+        );
+    }
+    let median = if count % 2 == 1 {
+        ages[count / 2]
+    } else {
+        (ages[count / 2 - 1] + ages[count / 2]) / 2
+    };
+    let min = ages[0];
+    let max = ages[count - 1];
+    (
+        count,
+        Some(median),
+        format!("Médiane : {median} ans (de {min} à {max} ans, sur n = {count} personnes)."),
+    )
+}
+
+/// Group normalized occupation labels into broad readable trade families (S10.2).
+fn group_trade_families(professions: &BTreeMap<String, usize>) -> Vec<(&'static str, usize)> {
+    let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (label, count) in professions {
+        let lower = label.to_lowercase();
+        let family = if [
+            "laboureur",
+            "cultivateur",
+            "agriculteur",
+            "vigneron",
+            "berger",
+            "fermier",
+            "journalier",
+            "manoeuvre",
+            "jardinier",
+            "bucheron",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+        {
+            "Agriculture"
+        } else if [
+            "menuisier",
+            "charpentier",
+            "macon",
+            "forgeron",
+            "cordonnier",
+            "tailleur",
+            "tisserand",
+            "boulanger",
+            "boucher",
+            "charron",
+            "tonnelier",
+            "serrurier",
+            "meunier",
+            "couturier",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+        {
+            "Artisanat"
+        } else if [
+            "commercant",
+            "marchand",
+            "negociant",
+            "epicier",
+            "aubergiste",
+            "cabaretier",
+            "hotelier",
+            "banquier",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+        {
+            "Commerce"
+        } else if [
+            "mineur",
+            "ouvrier",
+            "metallurg",
+            "usine",
+            "mecanicien",
+            "verrier",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+        {
+            "Industrie & mines"
+        } else if [
+            "fonctionnaire",
+            "instituteur",
+            "professeur",
+            "notaire",
+            "avocat",
+            "maire",
+            "employe",
+            "secrétaire",
+            "secretaire",
+            "militaire",
+            "gendarme",
+            "domestique",
+            "servante",
+            "medecin",
+            "infirmier",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+        {
+            "Administration, santé & service"
+        } else if [
+            "voiturier",
+            "cocher",
+            "marin",
+            "batelier",
+            "cheminot",
+            "chauffeur",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw))
+        {
+            "Transport"
+        } else {
+            "Autre"
+        };
+        *counts.entry(family).or_default() += *count;
+    }
+    let mut out: Vec<(&'static str, usize)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1144,5 +1397,28 @@ mod tests {
         assert_eq!(reverse[0].1, (-180., 15.));
         assert_eq!(reverse[1].0, (180., 15.));
         assert_eq!(route_segments((10., 20.), (20., 30.)).len(), 1);
+    }
+
+    #[test]
+    fn exact_year_rejects_approximate_dates() {
+        assert_eq!(exact_year("1840-05-12"), Some(1840));
+        assert_eq!(exact_year("1840"), Some(1840));
+        assert_eq!(exact_year("ABT 1840"), None);
+        assert_eq!(exact_year("vers 1840"), None);
+        assert_eq!(exact_year("BEF 1840"), None);
+        assert_eq!(exact_year("BET 1840 AND 1845"), None);
+    }
+
+    #[test]
+    fn trade_families_group_known_occupations() {
+        let mut raw = BTreeMap::new();
+        raw.insert("laboureur".to_string(), 4);
+        raw.insert("menuisier".to_string(), 2);
+        raw.insert("boulanger".to_string(), 1);
+        raw.insert("inconnu total".to_string(), 1);
+        let grouped = group_trade_families(&raw);
+        assert!(grouped.contains(&("Agriculture", 4)));
+        assert!(grouped.contains(&("Artisanat", 3)));
+        assert!(grouped.contains(&("Autre", 1)));
     }
 }

@@ -157,6 +157,53 @@ impl GenealogyApp {
         .detach();
     }
 
+    fn prompt_export_atlas_html(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_menu_open = false;
+        let tree = Arc::clone(&self.tree);
+        let root_id = (self.current_id != 0).then_some(self.current_id);
+        let title = self
+            .database_path
+            .as_deref()
+            .and_then(Path::file_stem)
+            .and_then(|s| s.to_str())
+            .map(|stem| format!("Atlas généalogique — {stem}"))
+            .unwrap_or_else(|| "Atlas généalogique".to_string());
+        let directory = self
+            .database_path
+            .as_deref()
+            .and_then(Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let receiver = cx.prompt_for_new_path(&directory, Some("atlas_familial.html"));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(raw_path))) = receiver.await else {
+                return;
+            };
+            let out_path = if raw_path.extension().is_none() {
+                raw_path.with_extension("html")
+            } else {
+                raw_path
+            };
+            let result = crate::atlas::export_static_atlas_html(&tree, root_id, &title, &out_path);
+            let _ = this.update_in(cx, |app, _, cx| {
+                match result {
+                    Ok(report) => app.set_status_info(format!(
+                        "Atlas HTML exporté : {} ({} publiée(s), {} masquée(s), {} lieu(x)).",
+                        report.output_path.display(),
+                        report.persons_published,
+                        report.persons_masked,
+                        report.places_count
+                    )),
+                    Err(error) => app.set_status_error(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn prompt_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_menu_open = false;
         cx.notify();
@@ -182,11 +229,33 @@ impl GenealogyApp {
                 .await;
             let _ = this.update_in(cx, |app, _, cx| {
                 match result {
-                    Ok(kept) => app.set_status_info(format!(
-                        "Copie enregistrée et vérifiée : {}{}",
-                        destination.display(),
-                        kept_note(kept.as_deref())
-                    )),
+                    Ok(kept) => {
+                        let rotation_note = destination
+                            .parent()
+                            .and_then(|dir| {
+                                services::rotate_backups(
+                                    dir,
+                                    services::SimpleDateTime::now_utc(),
+                                    false,
+                                )
+                                .ok()
+                            })
+                            .filter(|r| !r.to_delete.is_empty())
+                            .map(|r| {
+                                format!(
+                                    " · rotation GFS : {} conservée(s), {} ancienne(s) détectée(s)",
+                                    r.kept.len(),
+                                    r.to_delete.len()
+                                )
+                            })
+                            .unwrap_or_default();
+                        app.set_status_info(format!(
+                            "Copie enregistrée et vérifiée : {}{}{}",
+                            destination.display(),
+                            kept_note(kept.as_deref()),
+                            rotation_note
+                        ));
+                    }
                     Err(error) => app.set_status_error(format!("{error:#}")),
                 }
                 cx.notify();
@@ -517,6 +586,17 @@ impl GenealogyApp {
                 cx.listener(|this, _, _, cx| {
                     if this.database_path.is_some() {
                         this.open_export_gedcom(cx);
+                    }
+                }),
+            ))
+            .child(self.menu_item(
+                "menu-export-atlas",
+                "Exporter un Atlas HTML…",
+                "",
+                !self.tree.is_empty(),
+                cx.listener(|this, _, window, cx| {
+                    if !this.tree.is_empty() {
+                        this.prompt_export_atlas_html(window, cx);
                     }
                 }),
             ))

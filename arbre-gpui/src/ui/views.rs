@@ -191,7 +191,80 @@ fn paint_disc(
     paint_ring_slice(window, center, 0., radius, 0., TAU, colour);
 }
 
-/// Angular slice of every ancestor or descendant around the root.
+/// Angular slice of one ancestor: the father's side on the left, the mother's on
+/// the right. Each parent keeps half of their child's slice, even alone.
+fn ancestor_bounds(route: &[usize]) -> (f32, f32) {
+    route
+        .iter()
+        .fold((PI / 2., PI / 2. + TAU), |(start, end), &side| {
+            sector_bounds(start, end, side, 2)
+        })
+}
+
+fn ancestor_sectors(nodes: &[BranchNode]) -> Vec<Sector> {
+    nodes
+        .iter()
+        .skip(1)
+        .map(|node| {
+            let (start, end) = ancestor_bounds(&node.route);
+            Sector {
+                person_id: node.person_id,
+                generation: node.generation,
+                route: node.route.clone(),
+                link: node.link,
+                start,
+                end,
+            }
+        })
+        .collect()
+}
+
+/// Dashed outlines of ring slices (inner, outer, start, end), as a single path.
+fn paint_dashed_slices(
+    window: &mut Window,
+    center: Point<Pixels>,
+    slices: &[(f32, f32, f32, f32)],
+    colour: impl Into<Background>,
+) {
+    const DASH: f32 = 5.;
+    const STEP: f32 = 10.;
+    const HALF_WIDTH: f32 = 0.6;
+    let mut builder = PathBuilder::fill();
+    let mut dash = |inner: f32, outer: f32, start: f32, end: f32| {
+        let at = |radius: f32, angle: f32| {
+            center + point(px(angle.cos() * radius), px(angle.sin() * radius))
+        };
+        builder.move_to(at(inner, start));
+        builder.line_to(at(outer, start));
+        builder.line_to(at(outer, end));
+        builder.line_to(at(inner, end));
+        builder.close();
+    };
+    for &(inner, outer, start, end) in slices {
+        for radius in [inner, outer] {
+            let mut angle = start;
+            while angle < end {
+                let stop = (angle + DASH / radius).min(end);
+                dash(radius - HALF_WIDTH, radius + HALF_WIDTH, angle, stop);
+                angle += STEP / radius;
+            }
+        }
+        for angle in [start, end] {
+            let mut radius = inner;
+            while radius < outer {
+                let half = HALF_WIDTH / radius;
+                let stop = (radius + DASH).min(outer);
+                dash(radius, stop, angle - half, angle + half);
+                radius += STEP;
+            }
+        }
+    }
+    if let Ok(path) = builder.build() {
+        window.paint_path(path, colour);
+    }
+}
+
+/// Angular slice of every descendant around the root.
 fn sector_layout(nodes: &[BranchNode]) -> Vec<Sector> {
     let mut sectors = HashMap::from([(Vec::new(), (-PI / 2., -PI / 2. + TAU))]);
     let mut child_counts: HashMap<Vec<usize>, usize> = HashMap::new();
@@ -362,6 +435,13 @@ impl GenealogyApp {
                         .child(self.fan_mode_button(true, "Preuves", cx))
                         .child(self.fan_mode_button(false, "Branches", cx)),
                 )
+                .child(
+                    theme::button("fan-missing", "Cases manquantes", self.fan_shows_missing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.fan_shows_missing = !this.fan_shows_missing;
+                            cx.notify();
+                        })),
+                )
             })
     }
 
@@ -389,6 +469,10 @@ impl GenealogyApp {
                 .generation_limit
                 .saturating_add_signed(delta)
                 .clamp(2, 12);
+            this.app_config
+                .generations_by_view
+                .insert("default".to_string(), this.generation_limit);
+            let _ = this.app_config.save();
             this.tree_scroll_request = Some((this.view, this.current_id));
             cx.notify();
         };
@@ -923,6 +1007,18 @@ mod tests {
         assert!(!tree_needs_centering(&roots, ViewMode::Ancestors, 1));
         assert!(tree_needs_centering(&roots, ViewMode::Ancestors, 2));
         assert!(tree_needs_centering(&roots, ViewMode::Descendants, 1));
+    }
+
+    #[test]
+    fn father_is_left_and_mother_right() {
+        let middle = |route: &[usize]| {
+            let (start, end) = ancestor_bounds(route);
+            assert!(start < end);
+            (start + end) / 2.
+        };
+        assert!(middle(&[0]).cos() < 0.);
+        assert!(middle(&[1]).cos() > 0.);
+        assert!(middle(&[0, 1]).cos() < 0. && middle(&[1, 0]).cos() > 0.);
     }
 
     #[test]

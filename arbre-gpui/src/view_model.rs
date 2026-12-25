@@ -394,6 +394,99 @@ pub fn grandparent_branch(route: &[usize]) -> Option<usize> {
     Some(first * 2 + second)
 }
 
+/// Places of the ancestor fan. In a route, 0 is the father and 1 the mother.
+pub struct AncestorFan {
+    /// Known people. A common ancestor has one node for each of their places.
+    pub nodes: Vec<BranchNode>,
+    /// Places of a person already met closer to the root, or before on the same ring.
+    pub repeated: HashSet<Vec<usize>>,
+    /// Unknown parents of the people shown.
+    pub missing: Vec<Vec<usize>>,
+}
+
+/// Father and mother of a person, each on their own side.
+fn parent_sides(tree: &Tree, child: PersonId) -> [Option<Relative>; 2] {
+    // Sorted by `Tree`: father, unknown sex, mother.
+    match tree.parents(child).as_slice() {
+        [] => [None, None],
+        [only] => {
+            let mother = tree
+                .person(only.person_id)
+                .is_some_and(|person| person.sex_rank() == 2);
+            if mother {
+                [None, Some(*only)]
+            } else {
+                [Some(*only), None]
+            }
+        }
+        [first, .., last] => [Some(*first), Some(*last)],
+    }
+}
+
+/// Unlike [`branch`], keeps an unknown parent's place and shows a common
+/// ancestor at every place. Nobody is drawn as their own ancestor.
+pub fn ancestor_fan(
+    tree: &Tree,
+    root: PersonId,
+    max_generation: usize,
+    max_places: usize,
+) -> AncestorFan {
+    let mut fan = AncestorFan {
+        nodes: Vec::new(),
+        repeated: HashSet::new(),
+        missing: Vec::new(),
+    };
+    if max_places == 0 || tree.person(root).is_none() {
+        return fan;
+    }
+    let root_node = BranchNode {
+        person_id: root,
+        generation: 0,
+        route: Vec::new(),
+        parent_route: None,
+        link: None,
+    };
+    fan.nodes.push(root_node.clone());
+    let mut seen = HashSet::from([root]);
+    // Each place with the people on the line from the root.
+    let mut queue = VecDeque::from([(root_node, vec![root])]);
+    while let Some((node, line)) = queue.pop_front() {
+        if node.generation >= max_generation {
+            continue;
+        }
+        for (side, parent) in parent_sides(tree, node.person_id).into_iter().enumerate() {
+            if fan.nodes.len() + fan.missing.len() >= max_places {
+                return fan;
+            }
+            let mut route = node.route.clone();
+            route.push(side);
+            let Some(relative) = parent.filter(|parent| !line.contains(&parent.person_id)) else {
+                fan.missing.push(route);
+                continue;
+            };
+            if !seen.insert(relative.person_id) {
+                fan.repeated.insert(route.clone());
+            }
+            let ancestor = BranchNode {
+                person_id: relative.person_id,
+                generation: node.generation + 1,
+                route,
+                parent_route: Some(node.route.clone()),
+                link: Some(BranchLink {
+                    relation_id: relative.relation_id,
+                    parent_id: relative.person_id,
+                    child_id: node.person_id,
+                }),
+            };
+            let mut line = line.clone();
+            line.push(relative.person_id);
+            fan.nodes.push(ancestor.clone());
+            queue.push_back((ancestor, line));
+        }
+    }
+    fan
+}
+
 /// Returns brothers and sisters inferred from at least one common parent.
 ///
 /// Full and half siblings are included, while the person herself is excluded.
@@ -1127,6 +1220,7 @@ mod tests {
                     full_name TEXT NOT NULL,
                     given_names TEXT,
                     surname TEXT,
+                    sex TEXT,
                     notes TEXT
                 );
                 CREATE TABLE events (
@@ -1301,6 +1395,47 @@ mod tests {
         assert_eq!(grandparent_branch(&[1]), Some(2));
         assert_eq!(grandparent_branch(&[0, 1, 0]), Some(1));
         assert_eq!(grandparent_branch(&[1, 1]), Some(3));
+    }
+
+    #[test]
+    fn ancestor_fan_keeps_sides_gaps_and_repeated_ancestors() {
+        // 1: father Jean (2), mother Anne (3). Henry (11) is the father of both.
+        let fixture = fixture_with_extra_sql(
+            "UPDATE persons SET sex = 'M' WHERE id IN (2, 11);
+             UPDATE persons SET sex = 'F' WHERE id = 3;
+             INSERT INTO relations VALUES (98, 11, 3, 'parent');",
+        );
+        let fan = ancestor_fan(&fixture.tree, 1, 2, 100);
+        let at = |route: &[usize]| {
+            fan.nodes
+                .iter()
+                .find(|node| node.route == route)
+                .map(|node| node.person_id)
+        };
+        assert_eq!((at(&[0]), at(&[1])), (Some(2), Some(3)));
+        assert_eq!((at(&[0, 0]), at(&[1, 0])), (Some(11), Some(11)));
+        assert_eq!(fan.repeated, HashSet::from([vec![1, 0]]));
+        assert_eq!(fan.missing, vec![vec![0, 1], vec![1, 1]]);
+        assert_eq!(fixture.tree.parents(1)[0].person_id, 2);
+    }
+
+    #[test]
+    fn ancestor_fan_puts_a_lone_mother_on_her_side_and_stops_loops() {
+        let fixture = fixture_with_extra_sql(
+            "UPDATE persons SET sex = 'F' WHERE id = 11;
+             INSERT INTO relations VALUES (99, 1, 11, 'parent');",
+        );
+        let fan = ancestor_fan(&fixture.tree, 2, 20, 500);
+        assert_eq!(fan.nodes[1].person_id, 11);
+        assert_eq!(fan.nodes[1].route, vec![1]);
+        assert!(fan.missing.contains(&vec![0]));
+        // 2 <- 11 <- 1 <- (2, 3): 2 is not drawn again above themself.
+        assert_eq!(
+            fan.nodes.iter().filter(|node| node.person_id == 2).count(),
+            1
+        );
+        assert!(ancestor_fan(&fixture.tree, 999, 3, 10).nodes.is_empty());
+        assert_eq!(ancestor_fan(&fixture.tree, 1, 9, 2).nodes.len(), 2);
     }
 
     #[test]

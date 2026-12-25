@@ -198,8 +198,14 @@ def canonical_claim_tail(claim: Optional[str], kind: Optional[str]) -> Optional[
     return value[match.end():].strip() if match else None
 
 
+# Forme canonique « [RÉFUTÉ PAR A n°ID] » et forme à barre oblique
+# « [RÉFUTÉ/CORRIGÉ PAR A n°ID] », toutes deux documentées dans l'aide ;
+# la strictité (un seul marqueur, ID cite, dates distinctes) est inchangée.
+_SLASH_VARIANT = r"(?:\s*/\s*(?:RÉFUTÉ|REFUTÉ|CORRIGÉ|CORRIGE))?"
+
 B_ARBITRATION = re.compile(
-    r"\[(RÉFUTÉ|REFUTÉ|CORRIGÉ|CORRIGE|COMPATIBLE)\s+(?:PAR|AVEC)\s+A\b",
+    r"\[(RÉFUTÉ|REFUTÉ|CORRIGÉ|CORRIGE|COMPATIBLE)" + _SLASH_VARIANT
+    + r"\s+(?:PAR|AVEC)\s+A\b",
     re.IGNORECASE)
 
 
@@ -214,10 +220,12 @@ def b_variant_arbitration(notes: Optional[str]) -> Optional[str]:
 
 
 A_ARBITRATION_REF = re.compile(
-    r"\[(?:RÉFUTÉ|REFUTÉ|CORRIGÉ|CORRIGE)\s+PAR\s+A\s+n°\s*(\d+)\b",
+    r"\[(?:RÉFUTÉ|REFUTÉ|CORRIGÉ|CORRIGE)" + _SLASH_VARIANT
+    + r"\s+PAR\s+A\s+n°\s*(\d+)\b",
     re.IGNORECASE)
 A_ARBITRATION_ANY = re.compile(
-    r"\[(?:RÉFUTÉ|REFUTÉ|CORRIGÉ|CORRIGE)\s+PAR\s+A\b",
+    r"\[(?:RÉFUTÉ|REFUTÉ|CORRIGÉ|CORRIGE)" + _SLASH_VARIANT
+    + r"\s+PAR\s+A\b",
     re.IGNORECASE)
 
 
@@ -792,7 +800,7 @@ def audit_connection(conn: sqlite3.Connection, project_root: Path) -> Dict[str, 
                 path = project_root / path
             if not path.exists():
                 issues.append({"type": "fichier_manquant", "source_id": row["id"],
-                               "label": row["label"], "path": raw})
+                               "label": row["label"], "path": raw, "prive": True})
     unsupported_events = conn.execute(
         "SELECT e.id, e.person_id, e.kind, e.date, e.place FROM events e "
         "WHERE NOT EXISTS (SELECT 1 FROM evidence v WHERE v.event_id=e.id) ORDER BY e.id"
@@ -935,9 +943,31 @@ def audit_connection(conn: sqlite3.Connection, project_root: Path) -> Dict[str, 
             "ages_A_a_verifier": ages_a, "claims_ids_a_verifier": claim_ids}
 
 
+def default_project_root(db_path: Path) -> Path:
+    """Racine confirmée par arbre.db + un marqueur, trois parents maximum.
+
+    Marqueurs acceptés : sources/, cache_web/ (avant la migration du 2026-12-25)
+    et tmp/, travail/ (après) ; le repli reste le dossier de la base.
+    """
+    db_path = db_path.resolve()
+    candidates = (db_path.parent, *list(db_path.parent.parents)[:3])
+    for candidate in candidates:
+        confirmed = (candidate / "arbre.db").is_file() and any(
+            (candidate / nom).is_dir()
+            for nom in ("sources", "cache_web", "tmp", "travail"))
+        if confirmed:
+            return candidate
+    return db_path.parent
+
+
 def audit_database(db_path: Path, project_root: Optional[Path] = None) -> Dict[str, object]:
     db_path = db_path.resolve()
-    project_root = project_root or db_path.parent
+    if project_root is None:
+        project_root = default_project_root(db_path)
+    else:
+        project_root = project_root.resolve()
+        if not project_root.is_dir():
+            raise OSError(f"Racine de projet invalide : {project_root}")
     conn = sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
     try:
         # Keep every query on the same snapshot when another agent writes concurrently.
@@ -955,6 +985,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0 if args else 2
     limit = 50
     json_path: Optional[Path] = None
+    project_root: Optional[Path] = None
     positional: List[str] = []
     i = 0
     while i < len(args):
@@ -969,6 +1000,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif arg == "--json" and i + 1 < len(args):
             json_path = Path(args[i + 1])
             i += 2
+        elif arg in ("--racine", "--root") and i + 1 < len(args):
+            project_root = Path(args[i + 1])
+            i += 2
         else:
             positional.append(arg)
             i += 1
@@ -976,7 +1010,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(tr("preuves.help"), file=sys.stderr)
         return 2
     try:
-        report = audit_database(Path(positional[0]))
+        report = audit_database(Path(positional[0]), project_root)
         print(tr("preuves.summary", total=report["total"], counts=json.dumps(report["counts"], ensure_ascii=False)))
         if report["priorites_relations"]:
             print(tr("preuves.priorities", counts=json.dumps(

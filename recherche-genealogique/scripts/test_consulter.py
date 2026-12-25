@@ -81,6 +81,16 @@ class ConsulterTest(unittest.TestCase):
         sous.mkdir(parents=True)
         self.assertEqual(co.dossier_projet(sous), self.cache)
 
+    def test_dossier_projet_marqueurs_migration(self):
+        for nom in ("tmp", "travail", "sources", "cache_web"):
+            with self.subTest(nom=nom):
+                with tempfile.TemporaryDirectory() as dossier:
+                    racine = Path(dossier)
+                    (racine / nom).mkdir()
+                    sous = racine / "a" / "b"
+                    sous.mkdir(parents=True)
+                    self.assertEqual(co.dossier_projet(sous), racine)
+
     def test_pause_commune(self):
         pauses = []
         with closing(co.ouvrir(self.cache)) as autre:

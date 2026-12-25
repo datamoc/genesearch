@@ -1,4 +1,15 @@
 # Données personnelles : arbre familial, sauvegardes, bases et rapports (personnes vivantes)
+# Organisation du 2026-12-25, précisée le même jour :
+#   scripts/ = scripts propres destinés à Git (tous langages) — SUIVI, ne pas y mettre de données perso
+#   tools/   = scripts contenant des données personnelles — ignoré
+#   tmp/     = temporaire ; travail/ = résultats — ignorés
+/tmp/
+/travail/
+# tools/ contient des scripts avec des données familiales (lots, corrections, transcriptions)
+# et des modules propres conservés pour dépendances (controle_structure, comparer_deux_bases…) :
+# ignoré ; à revoir si les données sont fictionalisées.
+/tools/
+sauvegarde/
 sauvegardes/
 /sources/
 /agents/
@@ -18,6 +29,7 @@ gemini.txt
 
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Pages et images consultées, partagées entre agents (consulter.py)
 /cache_web/

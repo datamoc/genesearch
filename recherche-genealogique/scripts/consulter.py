@@ -2,7 +2,7 @@
 """Mémoire commune des pages et images déjà consultées, partagée par les agents.
 
 But : ne pas rouvrir dans le navigateur une page qu'un agent a déjà lue.
-Tout reste en local dans `cache_web/` (ignoré par Git : personnes de l'arbre).
+Tout reste en local dans `tmp/cache_web/` (ignoré par Git : personnes de l'arbre).
 
   python consulter.py page URL                 texte déjà lu (code 3 : à ouvrir au navigateur)
   python consulter.py deposer URL [--titre T]  enregistre le texte reçu sur l'entrée standard
@@ -271,7 +271,9 @@ def chercher(base, arbre: Path, mots, limite=15):
 def dossier_projet(depart: Path) -> Path:
     """Dossier de l'enquête : le premier, en remontant, qui contient la base ou la mémoire."""
     for dossier in (depart, *depart.parents):
-        if (dossier / "arbre.db").exists() or (dossier / "cache_web").is_dir():
+        if (dossier / "arbre.db").exists() or any(
+                (dossier / nom).is_dir()
+                for nom in ("cache_web", "tmp", "travail", "sources")):
             return dossier
     return depart
 
@@ -279,7 +281,7 @@ def dossier_projet(depart: Path) -> Path:
 def analyser(arguments=None):
     commun = argparse.ArgumentParser(add_help=False)
     racine = dossier_projet(Path.cwd())
-    commun.add_argument("--cache", type=Path, default=racine / "cache_web")
+    commun.add_argument("--cache", type=Path, default=racine / "tmp" / "cache_web")
     commun.add_argument("--base", type=Path, default=racine / "arbre.db")
     commun.add_argument("--max", type=int, default=3000)
     commun.add_argument("--agent")

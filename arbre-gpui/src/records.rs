@@ -110,7 +110,8 @@ impl<'a> Usage<'a> {
 }
 
 impl Records {
-    /// `folder` holds the database, `sources/` and `cache_web/`.
+    /// `folder` holds the database, `travail/sources/` and `tmp/cache_web/`
+    /// (before the 2026-12-25 migration: `sources/` and `cache_web/`).
     pub fn build(tree: &Tree, folder: &Path) -> Self {
         let mut usages: HashMap<i64, Usage> = HashMap::new();
         let mut links: BTreeMap<i64, BTreeSet<PersonId>> = BTreeMap::new();
@@ -275,7 +276,14 @@ fn images(source: &Source, folder: &Path) -> Vec<PathBuf> {
     let Some((register, pages)) = register_pages(source) else {
         return Vec::new();
     };
-    let register = folder.join("cache_web").join("images").join(register);
+    // Since the 2026-12-25 migration the cache lives in tmp/cache_web; fall back
+    // to the old cache_web/ location while a base still references it.
+    let images = folder.join("tmp").join("cache_web").join("images");
+    let register = if images.join(register).is_dir() {
+        images.join(register)
+    } else {
+        folder.join("cache_web").join("images").join(register)
+    };
     pages
         .into_iter()
         .filter_map(|page| cached_page(&register, page))

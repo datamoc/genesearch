@@ -99,6 +99,96 @@ class ControlePreuvesTests(unittest.TestCase):
             self.assertEqual(report["total"], 1)
             self.assertEqual(report["issues"][0]["type"], "fichier_manquant")
             self.assertEqual(report["issues"][0]["source_id"], 2)
+            self.assertTrue(report["issues"][0]["prive"])
+
+    def test_snapshot_discovers_project_root_for_relative_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            backup = root / "sauvegardes"
+            backup.mkdir()
+            (backup / "sources").mkdir()  # marqueur proche non confirmé : à ignorer
+            (root / "arbre.db").write_bytes(b"")
+            (root / "sources").mkdir()
+            (root / "sources" / "present.png").write_bytes(b"synthetic")
+            db_path = backup / "copy.db"
+            conn = sqlite3.connect(db_path)
+            seed(conn)
+            conn.execute("UPDATE sources SET local_file='sources/present.png' WHERE id=1")
+            add_proof(conn, 1)
+            conn.commit()
+            conn.close()
+            self.assertEqual(cp.default_project_root(db_path), root.resolve())
+            explicit = cp.audit_database(db_path, backup)
+            self.assertEqual(explicit["counts"].get("fichier_manquant"), 1)
+            discovered = cp.audit_database(db_path)
+            self.assertEqual(discovered["counts"].get("fichier_manquant", 0), 0)
+
+    def test_cli_root_overrides_discovered_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "project"
+            backup = project / "sauvegardes"
+            backup.mkdir(parents=True)
+            (project / "arbre.db").write_bytes(b"")
+            (project / "sources").mkdir()
+            other = root / "other"
+            other.mkdir()
+            (other / "present.png").write_bytes(b"synthetic")
+            db_path = backup / "copy.db"
+            conn = sqlite3.connect(db_path)
+            seed(conn)
+            conn.execute("UPDATE sources SET local_file='present.png' WHERE id=1")
+            add_proof(conn, 1)
+            conn.commit()
+            conn.close()
+            for option in ("--root", "--racine"):
+                with self.subTest(option=option):
+                    json_path = root / (option[2:] + ".json")
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        status = cp.main([str(db_path), option, str(other),
+                                          "--json", str(json_path)])
+                    report = json.loads(json_path.read_text(encoding="utf-8"))
+                    self.assertEqual(status, 0)
+                    self.assertEqual(report["counts"].get("fichier_manquant", 0), 0)
+
+    def test_default_root_requires_confirmation_and_supports_cache_web(self):
+        for marker in ("sources", "cache_web", "tmp", "travail"):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                backup = root / "sauvegardes"
+                backup.mkdir()
+                (root / marker).mkdir()
+                (backup / marker).mkdir()  # plus proche, mais sans arbre.db : non confirmé
+                db_path = backup / "copy.db"
+                db_path.write_bytes(b"")
+                self.assertEqual(cp.default_project_root(db_path), backup)
+                (root / "arbre.db").write_bytes(b"")
+                self.assertEqual(cp.default_project_root(db_path), root.resolve())
+
+    def test_default_root_search_is_bounded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "arbre.db").write_bytes(b"")
+            (root / "sources").mkdir()
+            deep = root / "a" / "b" / "c" / "d" / "sauvegardes"
+            deep.mkdir(parents=True)
+            db_path = deep / "copy.db"
+            db_path.write_bytes(b"")
+            self.assertEqual(cp.default_project_root(db_path), deep)
+
+    def test_explicit_missing_root_is_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            db_path = root / "copy.db"
+            db_path.write_bytes(b"")
+            missing = root / "absent"
+            with self.assertRaises(OSError):
+                cp.audit_database(db_path, missing)
+            errors = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                status = cp.main([str(db_path), "--racine", str(missing)])
+            self.assertEqual(status, 1)
+            self.assertIn("Racine de projet invalide", errors.getvalue())
 
     def test_source_target_and_reader_integrity(self):
         conn = connection()
@@ -614,7 +704,15 @@ class ControlePreuvesTests(unittest.TestCase):
                          "refutee_ou_corrigee_par_A")
         self.assertEqual(cp.b_variant_arbitration("[COMPATIBLE AVEC A n°11992] nuit"),
                          "compatible_avec_A")
+        self.assertEqual(cp.b_variant_arbitration("[RÉFUTÉ/CORRIGÉ PAR A n°16314] variante"),
+                         "refutee_ou_corrigee_par_A")
+        self.assertEqual(cp.b_variant_arbitration("[CORRIGÉ/RÉFUTÉ PAR A n°1] variante"),
+                         "refutee_ou_corrigee_par_A")
+        self.assertEqual(cp.b_variant_arbitration("[réfuté / corrigé par A n°7] variante"),
+                         "refutee_ou_corrigee_par_A")
         self.assertIsNone(cp.b_variant_arbitration("Date réfutée par l'acte"))
+        self.assertIsNone(cp.b_variant_arbitration(
+            "[RÉFUTÉ par l'acte de décès : 12 APR 1824, et non 11 APR 1824]"))
         self.assertIsNone(cp.b_variant_arbitration("[ECART] à vérifier"))
 
     def test_arbitrated_B_variant_is_private_metadata_not_an_open_issue(self):
@@ -635,6 +733,75 @@ class ControlePreuvesTests(unittest.TestCase):
         self.assertTrue(issue["prive"])
         self.assertEqual([proof["proof_id"] for proof in
                           issue["preuves_A_meme_evenement"]], [2])
+
+    def test_slash_arbitration_marker_keeps_same_strictness(self):
+        proofs = [
+            {"proof_id": 1, "claim": "Parent : naissance 26 MAY 1755", "notes": "« acte »"},
+            {"proof_id": 2, "claim": "Parent : naissance 27 MAY 1755",
+             "notes": "[RÉFUTÉ/CORRIGÉ PAR A n°1] « acte »"},
+        ]
+        target = cp.a_arbitration_target_proof(2, proofs[1]["claim"], proofs[1]["notes"],
+                                               proofs, "naissance")
+        self.assertIsNotNone(target)
+        self.assertEqual(target["proof_id"], 1)
+        self.assertIsNone(cp.a_arbitration_target_proof(
+            2, proofs[1]["claim"], "[RÉFUTÉ/CORRIGÉ PAR A n°99] « acte »",
+            proofs, "naissance"))
+        self.assertIsNone(cp.a_arbitration_target_proof(
+            2, proofs[1]["claim"],
+            "[RÉFUTÉ/CORRIGÉ PAR A n°1] « acte » [CORRIGÉ PAR A n°1]",
+            proofs, "naissance"))
+        same_date = [proofs[0], {"proof_id": 2, "claim": "Parent : naissance 1755-05-26",
+                                "notes": "[CORRIGÉ/RÉFUTÉ PAR A n°1] « acte »"}]
+        self.assertIsNone(cp.a_arbitration_target_proof(
+            2, same_date[1]["claim"], same_date[1]["notes"], same_date, "naissance"))
+        self.assertIsNone(cp.a_arbitration_target_proof(
+            2, proofs[1]["claim"], "[RÉFUTÉ par l'acte : 27 MAY 1755]",
+            proofs, "naissance"))
+
+    def test_audit_moves_slash_marked_A_arbitration_to_private_metadata(self):
+        conn = connection()
+        conn.execute("UPDATE events SET date='26 MAY 1755' WHERE id=1")
+        add_proof(conn, 1, event_id=1, claim="Parent SYNTHETIQUE : naissance 26 MAY 1755")
+        add_proof(conn, 2, event_id=1, claim="Parent SYNTHETIQUE : naissance 27 MAY 1755",
+                  notes="[CORRIGÉ/RÉFUTÉ PAR A n°1] « acte du baptême »")
+        report = cp.audit_connection(conn, Path("."))
+        self.assertNotIn("date_A_divergente", report["counts"])
+        self.assertNotIn("date_A_A_divergente", report["counts"])
+        self.assertEqual(report["total"], 0)
+        event_variant = report["dates_A_variantes_arbitrees"][0]
+        self.assertEqual(event_variant["id"], 2)
+        self.assertEqual(event_variant["arbitre_par_preuve_id"], 1)
+        pair_variant = report["dates_A_A_variantes_arbitrees"][0]
+        self.assertEqual(pair_variant["preuve_id"], 2)
+        self.assertEqual(pair_variant["arbitre_par_preuve_id"], 1)
+
+    def test_audit_moves_slash_marked_B_variant_to_private_metadata(self):
+        conn = connection()
+        add_proof(conn, 1, certainty="B", event_id=1,
+                  claim="Parent SYNTHETIQUE : naissance ABT 1750",
+                  notes="[RÉFUTÉ/CORRIGÉ PAR A n°2] variante conservée pour traçabilité")
+        add_proof(conn, 2, certainty="A", event_id=1,
+                  claim="Parent SYNTHETIQUE : naissance 1800")
+        report = cp.audit_connection(conn, Path("."))
+        self.assertEqual(report["total"], 0)
+        self.assertNotIn("date_B_divergente", report["counts"])
+        self.assertEqual(len(report["dates_B_variantes_arbitrees"]), 1)
+        issue = report["dates_B_variantes_arbitrees"][0]
+        self.assertEqual(issue["id"], 1)
+        self.assertEqual(issue["arbitration"], "refutee_ou_corrigee_par_A")
+        self.assertTrue(issue["prive"])
+
+    def test_audit_keeps_free_form_B_marker_open(self):
+        conn = connection()
+        add_proof(conn, 1, certainty="B", event_id=1,
+                  claim="Parent SYNTHETIQUE : naissance ABT 1750",
+                  notes="[RÉFUTÉ par l'acte de décès : 1800, et non 1750]")
+        add_proof(conn, 2, certainty="A", event_id=1,
+                  claim="Parent SYNTHETIQUE : naissance 1800")
+        report = cp.audit_connection(conn, Path("."))
+        self.assertEqual(report["counts"].get("date_B_divergente"), 1)
+        self.assertEqual(report["dates_B_variantes_arbitrees"], [])
 
     def test_place_divergence_accepts_compatible_precision_and_ignores_free_claims(self):
         compatible = [

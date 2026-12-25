@@ -1,0 +1,179 @@
+"""Réécrit sources.local_file dans arbre.db pour la migration du 2026-12-25.
+
+Mapping (validé par Michel) :
+  sources/...                              -> travail/sources/...
+  cache_web/...                            -> tmp/cache_web/...
+  sauvegardes/2026-12-23_annesso/...        -> travail/2026-12-23_annesso/...
+  sauvegardes/2026-12-24_storyboard_thais/ -> travail/2026-12-24_storyboard_thais/...
+Les backslashes sont normalisés en '/'. Toute valeur commençant par
+« sauvegardes » hors de ces deux dossiers interrompt le script.
+
+Usage :
+  python scripts/rewrite_local_file_migration.py essai BASE.db COPIE.db
+  python scripts/rewrite_local_file_migration.py appliquer BASE.db HASH_ATTENDU
+
+« appliquer » exige le SHA-256 attendu de la base (abandon sinon), fait une
+sauvegarde SQLite dans tmp/, écrit en transaction courte, ajoute une entrée
+research_log et vérifie que seules sources.local_file et research_log changent.
+"""
+import hashlib
+import shutil
+import sqlite3
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+JOUR = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+REGLES = [
+    ("sources/", "travail/sources/"),
+    ("cache_web/", "tmp/cache_web/"),
+    ("sauvegardes/2026-12-23_annesso/", "travail/2026-12-23_annesso/"),
+    ("sauvegardes/2026-12-24_storyboard_thais/", "travail/2026-12-24_storyboard_thais/"),
+]
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for bloc in iter(lambda: f.read(1 << 20), b""):
+            h.update(bloc)
+    return h.hexdigest()
+
+
+def reecrire_valeur(valeur):
+    """Réécrit une valeur local_file ; lève ValueError sur préfixe inconnu."""
+    partes = []
+    for part in valeur.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        p = part.replace("\\", "/")
+        for ancien, nouveau in REGLES:
+            if p.startswith(ancien):
+                p = nouveau + p[len(ancien):]
+                break
+        else:
+            if p.lower().startswith("sauvegardes"):
+                raise ValueError(f"préfixe sauvegardes inconnu : {part!r}")
+        partes.append(p)
+    return "; ".join(partes)
+
+
+def appliquer_reecriture(conn):
+    """Applique la réécriture dans la connexion ; retourne les statistiques."""
+    rows = conn.execute(
+        "SELECT id, local_file FROM sources WHERE coalesce(local_file,'')<>''"
+    ).fetchall()
+    changes, inchanges, erreurs = 0, 0, []
+    for identifiant, valeur in rows:
+        try:
+            nouvelle = reecrire_valeur(valeur)
+        except ValueError as exc:
+            erreurs.append(str(exc))
+            continue
+        if nouvelle != valeur:
+            conn.execute("UPDATE sources SET local_file=? WHERE id=?",
+                         (nouvelle, identifiant))
+            changes += 1
+        else:
+            inchanges += 1
+    if erreurs:
+        raise ValueError("valeurs non réécrites : " + " | ".join(erreurs[:5]))
+    return {"lues": len(rows), "changees": changes, "inchangees": inchanges}
+
+
+def journaliser(conn):
+    conn.execute(
+        "INSERT INTO research_log (searched_on, base, query, period, result, next_step) "
+        "VALUES (?,?,?,?,?,?)",
+        (JOUR, "Migration d'organisation 2026-12-25",
+         "Réécriture de sources.local_file (sources/ -> travail/sources/, "
+         "cache_web/ -> tmp/cache_web/, sauvegardes/2026-12-23_annesso/ et "
+         "sauvegardes/2026-12-24_storyboard_thais/ -> travail/...)",
+         None,
+         "Faite : chemins local_file alignés sur tmp/, travail/, tools/ ; "
+         "dossiers déplacés ; backslashes normalisés",
+         "Vérifier fichier_manquant=0 au prochain contrôle"))
+
+
+def verifier(avant, apres):
+    """Compare deux bases : seules sources.local_file et research_log changent."""
+    problemes = []
+    for table in ("persons", "events", "relations", "evidence", "help_requests"):
+        a = avant.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+        b = apres.execute(f"SELECT * FROM {table} ORDER BY id").fetchall()
+        if a != b:
+            problemes.append(f"table {table} modifiée")
+    a = avant.execute("SELECT id, label, reference, url FROM sources ORDER BY id").fetchall()
+    b = apres.execute("SELECT id, label, reference, url FROM sources ORDER BY id").fetchall()
+    if a != b:
+        problemes.append("sources hors local_file modifiées")
+    logs_a = avant.execute("SELECT COUNT(*) FROM research_log").fetchone()[0]
+    logs_b = apres.execute("SELECT COUNT(*) FROM research_log").fetchone()[0]
+    if logs_b != logs_a + 1:
+        problemes.append(f"research_log {logs_a} -> {logs_b} (attendu +1)")
+    for conn, nom in ((apres, "après"),):
+        if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            problemes.append(f"intégrité {nom}")
+        if conn.execute("PRAGMA foreign_key_check").fetchall():
+            problemes.append(f"clés étrangères {nom}")
+    return problemes
+
+
+def main():
+    if len(sys.argv) < 4:
+        print(__doc__)
+        return 2
+    mode, base = sys.argv[1], Path(sys.argv[2])
+    if mode == "essai":
+        copie = Path(sys.argv[3])
+        shutil.copyfile(base, copie)
+        conn = sqlite3.connect(copie)
+        with conn:
+            stats = appliquer_reecriture(conn)
+            journaliser(conn)
+        avant = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
+        problemes = verifier(avant, conn)
+        avant.close()
+        conn.close()
+        print("essai:", stats)
+        print("problèmes:", problemes or "aucun")
+        print("sha256 copie:", sha256(copie))
+        return 1 if problemes else 0
+    if mode == "appliquer":
+        attendu = sys.argv[3].strip()
+        reel = sha256(base)
+        if reel != attendu:
+            print(f"ABANDON : hash réel {reel} != attendu {attendu}")
+            return 1
+        horodatage = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+        sauvegarde = ROOT / "tmp" / f"arbre_{horodatage}_avant-migration-local_file.db"
+        source = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
+        cible = sqlite3.connect(sauvegarde)
+        with cible:
+            source.backup(cible)
+        cible.close()
+        source.close()
+        print("sauvegarde:", sauvegarde, sha256(sauvegarde))
+        conn = sqlite3.connect(base)
+        try:
+            with conn:
+                stats = appliquer_reecriture(conn)
+                journaliser(conn)
+            avant = sqlite3.connect(f"file:{sauvegarde}?mode=ro", uri=True)
+            problemes = verifier(avant, conn)
+            avant.close()
+        finally:
+            conn.close()
+        print("appliqué:", stats)
+        print("problèmes:", problemes or "aucun")
+        print("nouveau hash:", sha256(base))
+        return 1 if problemes else 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

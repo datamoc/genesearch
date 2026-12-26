@@ -50,7 +50,7 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-const NAVIGATION: [(&str, &[ViewMode]); 3] = [
+const NAVIGATION: [(&str, &[ViewMode]); 4] = [
     (
         "ARBRE",
         &[
@@ -75,6 +75,7 @@ const NAVIGATION: [(&str, &[ViewMode]); 3] = [
             ViewMode::Statistics,
         ],
     ),
+    ("EN LIGNE", &[ViewMode::Filae, ViewMode::Geneanet]),
 ];
 
 impl GenealogyApp {
@@ -165,7 +166,7 @@ impl GenealogyApp {
                     .when(!folder.is_empty(), |box_el| {
                         box_el.child(div().truncate().child(folder))
                     })
-                    .child("Les fiches ne sont pas modifiables ici"),
+                    .child("Fiches modifiables par la vue Filae seulement"),
             )
     }
 
@@ -321,6 +322,9 @@ impl GenealogyApp {
             .then_some((mode, self.current_id));
         self.close_record(cx);
         self.view = mode;
+        if mode == ViewMode::Filae {
+            self.filae_shown(cx);
+        }
         self.search_visible = false;
         cx.notify();
     }

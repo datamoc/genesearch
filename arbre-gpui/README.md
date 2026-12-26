@@ -4,7 +4,7 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 
 ## L’interface
 
-- **Navigation latérale** : les douze vues, groupées en Arbre, Éventails et Explorer, avec affichage permanent du nom et du dossier de la base courante en bas.
+- **Navigation latérale** : les treize vues, groupées en Arbre, Éventails, Explorer et En ligne, avec affichage permanent du nom et du dossier de la base courante en bas.
 - **Barre supérieure** : menu **Fichier** (ouvrir, créer, recharger, sauvegarder une copie, définir la personne racine, bases récentes), précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
 - **Panneau de détails** : identité, événements et liens de famille de la personne, chacun avec ses preuves.
 - Thème sombre prune, titres à empattements ; le jaune est réservé à la personne choisie et à ce qui demande attention.
@@ -20,6 +20,20 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 | Ctrl + = / − / 0 | Agrandir / réduire / ajuster |
 | Ctrl + D | Afficher ou masquer les détails |
 | Maj + molette | Défiler horizontalement |
+
+## Filae et Geneanet
+
+La vue **Filae** (`--vue filae`) met la fiche en ligne à côté de la fiche locale. Chaque échange part d’un clic, pour une personne et un événement à la fois.
+
+- **Connexion** : adresse et mot de passe vont directement à `connect.filae.com`. Le mot de passe n’est pas gardé ; le gestionnaire d’identification de Windows conserve la session.
+- **Relier** : copier l’adresse d’une fiche Filae, puis « Coller l’adresse de la fiche ». Les proches reconnus se relient ensuite d’un clic. Les liens sont dans la table `parametres` (`filae.personne.N`).
+- **Base → Filae** : l’application montre l’ancienne et la nouvelle valeur, envoie après confirmation, puis relit la fiche. Rien ne part pour une personne née depuis 1900 ou peut-être vivante.
+- **Filae → base** : la valeur entre avec une preuve de niveau B. L’ancienne valeur est notée dans `research_log`.
+- **Arrêt** : au premier avertissement, refus ou captcha, la session est oubliée et plus rien n’est envoyé. Le client envoie un user-agent de navigateur.
+
+Les conditions de Filae prévoient un accès par navigateur : l’usage de ce connecteur est un choix de l’abonné. Geneanet protège ses arbres par un contrôle anti-robot ; l’échange passe par le presse-papiers ou par GEDCOM.
+
+Hors de cette vue, l’application n’utilise pas le réseau.
 
 ## Ouvrir, créer et choisir la base
 
@@ -50,7 +64,7 @@ Ordre de résolution du chemin au démarrage :
 
 Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre. Sur la **carte**, un clic sur un point ou sur un lieu de la liste ouvre à droite la commune et les personnes publiques qui y sont liées. Les boutons au-dessus de la carte la filtrent par période (avant 1700, XVIIIᵉ, XIXᵉ, depuis 1900) ; les événements sans date ne figurent que sous « Toutes dates ». Les commandes de zoom et de générations restent fixées au-dessus de chaque dessin.
 
-## Les douze représentations
+## Les douze représentations de l’arbre
 
 | Vue | Contenu |
 | --- | --- |
@@ -185,7 +199,7 @@ Dans la recherche, les huit premiers résultats sont proposés. **Entrée** sél
 
 ## Carte entièrement hors ligne
 
-L’application n’envoie aucune donnée familiale à un service de géocodage et n’effectue aucun accès réseau pendant son utilisation. La carte utilise une **projection Mercator avec échelle uniforme sur les deux axes** et centre le contenu au lieu de l’étirer ; le zoom agrandit ensuite l’ensemble sans déformer les formes. Les longitudes sont normalisées et les routes qui franchissent l’antiméridien sont scindées au lieu de tracer un trait à travers toute la carte. La carte lit uniquement :
+L’application n’envoie aucune donnée familiale à un service de géocodage ; la carte n’effectue aucun accès réseau. Elle utilise une **projection Mercator avec échelle uniforme sur les deux axes** et centre le contenu au lieu de l’étirer ; le zoom agrandit ensuite l’ensemble sans déformer les formes. Les longitudes sont normalisées et les routes qui franchissent l’antiméridien sont scindées au lieu de tracer un trait à travers toute la carte. La carte lit uniquement :
 
 - `data/FR.txt` : lieux habités et sites GeoNames de classes `P` et `S` ;
 - `data/ne_110m_admin_0_countries.geojson` : frontières Natural Earth.
@@ -220,7 +234,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **91 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, le journal de corrections `edits.json`, le modèle d’atelier (doublons conservateurs, estimation de vie marquée non certaine), le socle d’enrichissement hors ligne par défaut (cache local et garde-fou zéro nom), l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **101 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, le journal de corrections `edits.json`, le modèle d’atelier (doublons conservateurs, estimation de vie marquée non certaine), le socle d’enrichissement hors ligne par défaut (cache local et garde-fou zéro nom), l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 

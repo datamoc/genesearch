@@ -41,10 +41,12 @@ pub enum ViewMode {
     Proofs,
     Kinship,
     Map,
+    Filae,
+    Geneanet,
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::Family,
         Self::Ancestors,
         Self::Descendants,
@@ -57,6 +59,8 @@ impl ViewMode {
         Self::Proofs,
         Self::Kinship,
         Self::Map,
+        Self::Filae,
+        Self::Geneanet,
     ];
 
     pub fn is_tree(self) -> bool {
@@ -92,6 +96,8 @@ impl ViewMode {
             Self::Proofs => "preuves",
             Self::Kinship => "parente",
             Self::Map => "carte",
+            Self::Filae => "filae",
+            Self::Geneanet => "geneanet",
         }
     }
 
@@ -113,6 +119,8 @@ impl ViewMode {
             Self::Proofs => "Preuves",
             Self::Kinship => "Parenté / graphe",
             Self::Map => "Carte",
+            Self::Filae => "Filae",
+            Self::Geneanet => "Geneanet",
         }
     }
 }
@@ -365,6 +373,8 @@ impl GenealogyApp {
             ViewMode::Proofs => self.proofs_view(root, cx),
             ViewMode::Kinship => self.kinship_view(root, cx),
             ViewMode::Map => self.map_view(cx),
+            ViewMode::Filae => self.filae_view(root, cx),
+            ViewMode::Geneanet => self.geneanet_view(cx),
         };
         let zoomable = self.view_is_zoomable();
         let content = if zoomable {

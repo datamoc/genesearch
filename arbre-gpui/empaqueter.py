@@ -38,8 +38,8 @@ arbre-gpui\\               l'application : arbre-gpui.exe
    à côté d'elle ou dans ce dossier. Vous pouvez aussi glisser une base sur l'exe.
 
 L'exécutable n'est pas signé : Windows peut afficher un avertissement
-SmartScreen. L'application lit la base sans la modifier et n'utilise pas le
-réseau.
+SmartScreen. L'application n'utilise le réseau que dans la vue Filae,
+à votre demande.
 
 Pour installer le skill, copiez le dossier recherche-genealogique dans votre
 dossier de skills, ou importez le fichier .skill de la même version.

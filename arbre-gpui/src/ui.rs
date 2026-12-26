@@ -1,6 +1,8 @@
 mod database;
 mod details;
+mod filae_ui;
 mod gedcom_ui;
+mod geneanet_ui;
 mod shell;
 mod theme;
 mod views;
@@ -53,6 +55,8 @@ pub struct GenealogyApp {
     file_menu_open: bool,
     root_picker_open: bool,
     gedcom_state: gedcom_ui::GedcomUiState,
+    filae: filae_ui::FilaeUi,
+    geneanet: geneanet_ui::GeneanetUi,
     root_search: Entity<InputState>,
     root_picker_query: String,
     status_message: Option<(SharedString, database::StatusMessage)>,
@@ -172,6 +176,8 @@ impl GenealogyApp {
             Some(path) => crate::records::Records::build(&tree, crate::database_folder(path)),
             None => crate::records::Records::build(&tree, std::path::Path::new(".")),
         };
+        let filae = filae_ui::FilaeUi::new(database_path.as_deref(), window, cx);
+        let geneanet = geneanet_ui::GeneanetUi::new(window, cx);
         let proof_index = crate::view_model::ProofIndex::build(&tree);
         let coherence_alerts = crate::view_model::coherence_alerts(&tree);
         let focus = cx.focus_handle();
@@ -202,6 +208,8 @@ impl GenealogyApp {
             file_menu_open: false,
             root_picker_open: false,
             gedcom_state: gedcom_ui::GedcomUiState::default(),
+            filae,
+            geneanet,
             root_search,
             root_picker_query: String::new(),
             status_message: None,

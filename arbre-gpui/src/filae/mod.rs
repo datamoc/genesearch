@@ -1,0 +1,718 @@
+//! Filae connector: reads one sheet, compares it with the local person, and
+//! copies one event at a time, in either direction, when the person asks.
+
+mod client;
+
+use std::{collections::HashMap, path::Path, time::Duration};
+
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+
+pub use client::{Client, Failure};
+
+use crate::{
+    model::{PersonId, Tree, exact_year, extract_year, normalize_key},
+    privacy,
+    services::{today_iso, validate_database},
+};
+
+const LINK_PREFIX: &str = "filae.personne.";
+const SITE_NAME: &str = "Filae";
+/// Children of this century stay out of the exchanges with the site.
+const PRIVATE_BIRTH_YEAR: i32 = 1900;
+
+/// GEDCOM tag of the site and kind used in the database.
+const KINDS: [(&str, &str); 6] = [
+    ("BIRT", "naissance"),
+    ("BAPM", "baptême"),
+    ("MARR", "mariage"),
+    ("DEAT", "décès"),
+    ("BURI", "inhumation"),
+    ("OCCU", "profession"),
+];
+
+fn kind_of(tag: &str) -> Option<&'static str> {
+    KINDS
+        .iter()
+        .find(|(known, _)| *known == tag)
+        .map(|(_, kind)| *kind)
+}
+
+fn tag_of(kind: &str) -> Option<&'static str> {
+    let kind = normalize_key(kind);
+    KINDS
+        .iter()
+        .find(|(_, known)| normalize_key(known) == kind)
+        .map(|(tag, _)| *tag)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteEvent {
+    pub kind: &'static str,
+    pub date: String,
+    pub place: String,
+    /// The event as received: a change sends back what it does not touch.
+    raw: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteRelative {
+    pub id: String,
+    pub name: String,
+    pub birth: Option<i32>,
+    pub death: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sheet {
+    pub id: String,
+    pub name: String,
+    pub events: Vec<RemoteEvent>,
+    pub relatives: Vec<RemoteRelative>,
+}
+
+fn text(value: &Value, key: &str) -> String {
+    value[key].as_str().unwrap_or_default().trim().to_string()
+}
+
+fn year(value: &Value, key: &str) -> Option<i32> {
+    value[key]
+        .as_i64()
+        .and_then(|year| i32::try_from(year).ok())
+        .filter(|year| *year > 0)
+}
+
+fn full_name(value: &Value) -> String {
+    format!("{} {}", text(value, "firstname"), text(value, "lastname"))
+        .trim()
+        .to_string()
+}
+
+/// Reads one sheet: three requests, for one click.
+pub fn read_sheet(client: &mut Client, id: &str) -> Result<Sheet, Failure> {
+    let person = client.get(&format!("tree/person?filaeDocId={id}"))?;
+    let events = client.get(&format!("tree/event/by-person?filaeDocId={id}"))?;
+    let relatives = client.get(&format!("tree/relationship/by-person?filaeDocId={id}"))?;
+    Ok(sheet(id, &person, &events, &relatives))
+}
+
+fn sheet(id: &str, person: &Value, events: &Value, relatives: &Value) -> Sheet {
+    let own = |event: &Value| {
+        // The list also holds the births and deaths of the relatives.
+        event["relation"]
+            .as_str()
+            .is_some_and(|role| matches!(role.to_lowercase().as_str(), "sujet" | "subject"))
+    };
+    Sheet {
+        id: id.to_string(),
+        name: full_name(person),
+        events: events
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|event| own(event))
+            .filter_map(|event| {
+                Some(RemoteEvent {
+                    kind: kind_of(event["type"].as_str()?)?,
+                    date: text(event, "dateText"),
+                    place: text(&event["place"], "FullName"),
+                    raw: event.clone(),
+                })
+            })
+            .collect(),
+        relatives: relatives
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|relative| {
+                let other = relative["personguid"].as_str()?.to_lowercase();
+                (other != id && is_uuid(&other)).then(|| RemoteRelative {
+                    id: other,
+                    name: full_name(relative),
+                    birth: year(relative, "birthYear"),
+                    death: year(relative, "deathYear"),
+                })
+            })
+            .collect(),
+    }
+}
+
+/// Changes or adds one event of the sheet.
+pub fn write_event(client: &mut Client, change: &Change) -> Result<(), Failure> {
+    client.post("tree/event/event", &change.body)
+}
+
+/// A change ready to be sent, with the words that describe it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub before: String,
+    pub after: String,
+    body: Value,
+}
+
+/// Prepares the copy of a local event to the site.
+pub fn prepare_change(sheet: &Sheet, line: &Line) -> Result<Change> {
+    let Some(local) = &line.local else {
+        bail!("Cet événement n’est pas dans la base locale.");
+    };
+    ensure!(
+        !local.date.is_empty() || !local.place.is_empty(),
+        "L’événement local n’a ni date ni lieu."
+    );
+    let tag = tag_of(line.kind).context("Ce type d’événement ne se copie pas vers Filae.")?;
+    let raw = line.remote.as_ref().map(|remote| &remote.raw);
+    ensure!(
+        raw.is_some() || tag != "MARR",
+        "Ajoutez d’abord le conjoint et le mariage sur Filae : ils créent la famille."
+    );
+    let old_place = line.remote.as_ref().map(|remote| remote.place.as_str());
+    // An empty local value never erases the one of the site.
+    let date = line
+        .remote
+        .as_ref()
+        .map(|remote| remote.date.as_str())
+        .filter(|_| local.date.is_empty())
+        .unwrap_or(&local.date);
+    let place = old_place
+        .filter(|_| local.place.is_empty())
+        .unwrap_or(&local.place);
+    let kept = |key: &str| raw.map(|raw| raw[key].clone()).unwrap_or(Value::Null);
+    let list = |key: &str| match kept(key) {
+        Value::Array(list) => Value::Array(list),
+        _ => json!([]),
+    };
+    let mut body = json!({
+        "FilaeDocId": sheet.id,
+        "EventType": tag,
+        "GedcomDate": date,
+        "PlaceName": place,
+        "Description": kept("description"),
+        "Tags": list("tags"),
+        "Participants": list("participants"),
+    });
+    if let Some(raw) = raw {
+        body["EventGuid"] = raw["eventGuid"].clone();
+        if raw["familyGuid"].is_string() {
+            body["FamilyGuid"] = raw["familyGuid"].clone();
+        }
+        // The map reference belongs to the old place only.
+        if old_place == Some(place) && raw["place"]["id"].as_i64().is_some_and(|id| id > 0) {
+            body["GeonameId"] = raw["place"]["id"].clone();
+        }
+        ensure!(
+            body["EventGuid"].is_string(),
+            "Filae n’a pas donné la référence de cet événement."
+        );
+    }
+    Ok(Change {
+        before: line.remote.as_ref().map_or_else(
+            || "rien".to_string(),
+            |remote| words(&remote.date, &remote.place),
+        ),
+        after: words(date, place),
+        body,
+    })
+}
+
+pub fn words(date: &str, place: &str) -> String {
+    match (date.is_empty(), place.is_empty()) {
+        (true, true) => "sans date ni lieu".to_string(),
+        (false, true) => date.to_string(),
+        (true, false) => place.to_string(),
+        (false, false) => format!("{date}, {place}"),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalEvent {
+    pub id: i64,
+    pub date: String,
+    pub place: String,
+}
+
+/// The same event on both sides, or on one only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub kind: &'static str,
+    pub local: Option<LocalEvent>,
+    pub remote: Option<RemoteEvent>,
+}
+
+impl Line {
+    pub fn agrees(&self) -> bool {
+        match (&self.local, &self.remote) {
+            (Some(local), Some(remote)) => {
+                normalize_key(&local.date) == normalize_key(&remote.date)
+                    && normalize_key(&local.place) == normalize_key(&remote.place)
+            }
+            _ => false,
+        }
+    }
+}
+
+pub fn compare(tree: &Tree, person: PersonId, sheet: &Sheet) -> Vec<Line> {
+    let mut lines = Vec::new();
+    for (_, kind) in KINDS {
+        let mut remotes = sheet
+            .events
+            .iter()
+            .filter(|event| event.kind == kind)
+            .cloned()
+            .collect::<Vec<_>>();
+        let locals = tree
+            .events(person)
+            .iter()
+            .filter(|event| normalize_key(&event.kind) == normalize_key(kind))
+            .map(|event| LocalEvent {
+                id: event.id,
+                date: event.date.clone().unwrap_or_default(),
+                place: event.place.clone().unwrap_or_default(),
+            })
+            .collect::<Vec<_>>();
+        // Several marriages or trades: only the same year makes the same event.
+        let single = remotes.len() <= 1 && locals.len() <= 1;
+        for local in locals {
+            let found = remotes.iter().position(|remote| {
+                single
+                    || match (extract_year(&local.date), extract_year(&remote.date)) {
+                        (Some(left), Some(right)) => left == right,
+                        (None, None) => {
+                            normalize_key(&local.date) == normalize_key(&remote.date)
+                                && normalize_key(&local.place) == normalize_key(&remote.place)
+                        }
+                        _ => false,
+                    }
+            });
+            lines.push(Line {
+                kind,
+                local: Some(local),
+                remote: found.map(|index| remotes.remove(index)),
+            });
+        }
+        lines.extend(remotes.into_iter().map(|remote| Line {
+            kind,
+            local: None,
+            remote: Some(remote),
+        }));
+    }
+    lines
+}
+
+/// A person who may be alive, or born since 1900, is not sent to the site.
+pub fn may_be_sent(tree: &Tree, person: PersonId) -> bool {
+    let recent = tree
+        .life_dates(person)
+        .0
+        .as_deref()
+        .and_then(extract_year)
+        .is_some_and(|year| year >= PRIVATE_BIRTH_YEAR);
+    let status = privacy::life_status(
+        tree.person(person)
+            .and_then(|person| person.notes.as_deref()),
+        tree.events(person)
+            .iter()
+            .map(|event| (event.kind.as_str(), event.date.as_deref())),
+        privacy::birth_cutoff(),
+    );
+    !recent && !status.maybe_living
+}
+
+pub fn is_filae(address: &str) -> bool {
+    address
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .is_some_and(|host| host == "filae.com" || host.ends_with(".filae.com"))
+}
+
+/// Identifier of the person designated by an address of the site.
+pub fn sheet_id(address: &str) -> Option<String> {
+    let address = address.trim();
+    if !is_filae(address) {
+        return None;
+    }
+    address
+        .split_once('?')?
+        .1
+        .split(['&', '#'])
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| key.eq_ignore_ascii_case("filaeDocId"))
+        .map(|(_, value)| value.to_lowercase())
+        .filter(|value| is_uuid(value))
+}
+
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(index, letter)| match index {
+            8 | 13 | 18 | 23 => letter == '-',
+            _ => letter.is_ascii_hexdigit(),
+        })
+}
+
+pub fn sheet_url(id: &str) -> String {
+    format!("https://www.filae.com/individualsheet?filaeDocId={id}")
+}
+
+/// The one relative of `person` in the tree who can be this one of the site.
+pub fn matching_relative(
+    tree: &Tree,
+    person: PersonId,
+    remote: &RemoteRelative,
+) -> Option<PersonId> {
+    let name_words = |text: &str| {
+        let mut words = normalize_key(text)
+            .split(|letter: char| !letter.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        words.sort();
+        words
+    };
+    let wanted = name_words(&remote.name);
+    let agrees = |shown: Option<i32>, known: Option<String>| match (
+        shown,
+        known.as_deref().and_then(exact_year),
+    ) {
+        (Some(shown), Some(known)) => shown == known,
+        _ => true,
+    };
+    let mut found = [
+        tree.parents(person),
+        tree.spouses(person),
+        tree.children(person),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|relative| relative.person_id)
+    .filter(|id| {
+        tree.person(*id)
+            .is_some_and(|other| name_words(&other.full_name) == wanted)
+    })
+    .filter(|id| {
+        let (birth, death) = tree.life_dates(*id);
+        agrees(remote.birth, birth) && agrees(remote.death, death)
+    })
+    .collect::<Vec<_>>();
+    found.sort_unstable();
+    found.dedup();
+    match found[..] {
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
+fn open_for_writing(path: &Path) -> Result<Connection> {
+    validate_database(path)?;
+    let connection = Connection::open(path)
+        .with_context(|| format!("Impossible d’ouvrir {} en écriture", path.display()))?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    connection.execute_batch("PRAGMA foreign_keys = ON")?;
+    Ok(connection)
+}
+
+/// Links kept in `parametres`: local person → identifier of the site.
+pub fn load_links(path: &Path) -> Result<HashMap<PersonId, String>> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let table = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'parametres'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?;
+    if table.is_none() {
+        return Ok(HashMap::new());
+    }
+    let mut statement = connection
+        .prepare("SELECT cle, valeur FROM parametres WHERE cle LIKE 'filae.personne.%'")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut links = HashMap::new();
+    for row in rows {
+        let (key, value) = row?;
+        if let Some(id) = key.strip_prefix(LINK_PREFIX).and_then(|id| id.parse().ok()) {
+            links.insert(id, value);
+        }
+    }
+    Ok(links)
+}
+
+pub fn save_link(path: &Path, person: PersonId, id: &str) -> Result<()> {
+    ensure!(is_uuid(id), "Ce n’est pas l’adresse d’une fiche Filae.");
+    let mut connection = open_for_writing(path)?;
+    let tx = connection.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)",
+    )?;
+    let key = format!("{LINK_PREFIX}{person}");
+    let taken: Option<String> = tx
+        .query_row(
+            "SELECT cle FROM parametres
+             WHERE valeur = ?1 AND cle LIKE 'filae.personne.%' AND cle <> ?2",
+            params![id, key],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(other) = taken {
+        bail!(
+            "Cette fiche Filae est déjà reliée au n° {}.",
+            other.trim_start_matches(LINK_PREFIX)
+        );
+    }
+    tx.execute(
+        "INSERT INTO parametres (cle, valeur) VALUES (?1, ?2)
+         ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+        params![key, id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn log(tx: &Transaction, query: &str, result: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO research_log (searched_on, base, query, period, result, next_step)
+         VALUES (?1, ?2, ?3, '', ?4, '')",
+        params![today_iso(), SITE_NAME, query, result],
+    )?;
+    Ok(())
+}
+
+/// Journal of a change made on the site.
+pub fn log_change(path: &Path, person: PersonId, kind: &str, change: &Change) -> Result<()> {
+    let mut connection = open_for_writing(path)?;
+    let tx = connection.transaction()?;
+    log(
+        &tx,
+        &format!("n° {person}, {kind}"),
+        &format!("base → Filae : {} devient {}", change.before, change.after),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Copies an event of the site into the database, at level B: a tree is no
+/// record. The previous value goes to the journal.
+pub fn copy_to_database(path: &Path, person: PersonId, sheet: &Sheet, line: &Line) -> Result<()> {
+    let remote = line
+        .remote
+        .as_ref()
+        .context("Cet événement n’est pas sur Filae.")?;
+    let mut connection = open_for_writing(path)?;
+    let tx = connection.transaction()?;
+    let filled = |text: &str| (!text.is_empty()).then(|| text.to_string());
+    let (event, before) = match &line.local {
+        Some(local) => {
+            let changed = tx.execute(
+                "UPDATE events SET date = COALESCE(?1, date), place = COALESCE(?2, place)
+                 WHERE id = ?3 AND person_id = ?4
+                   AND COALESCE(date, '') = ?5 AND COALESCE(place, '') = ?6",
+                params![
+                    filled(&remote.date),
+                    filled(&remote.place),
+                    local.id,
+                    person,
+                    local.date,
+                    local.place
+                ],
+            )?;
+            ensure!(
+                changed == 1,
+                "La base a changé entre-temps : rechargez-la avant de copier."
+            );
+            (local.id, words(&local.date, &local.place))
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO events (person_id, kind, date, place) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    person,
+                    line.kind,
+                    filled(&remote.date),
+                    filled(&remote.place)
+                ],
+            )?;
+            (tx.last_insert_rowid(), "rien".to_string())
+        }
+    };
+    let after = words(&remote.date, &remote.place);
+    tx.execute(
+        "INSERT INTO sources (label, url, consulted) VALUES (?1, ?2, ?3)",
+        params![
+            format!("Filae, arbre en ligne, fiche de {}", sheet.name),
+            sheet_url(&sheet.id),
+            today_iso()
+        ],
+    )?;
+    let source = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO evidence (claim, event_id, source_id, certainty, reader, notes)
+         VALUES (?1, ?2, ?3, 'B', 'utilisateur', 'Copié de l’arbre en ligne ; acte non lu.')",
+        params![format!("{} : {after}", line.kind), event, source],
+    )?;
+    log(
+        &tx,
+        &format!("n° {person}, {}", line.kind),
+        &format!("Filae → base : {before} devient {after}"),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    const ID: &str = "7e0e582f-38cc-4c15-a1c1-31e671ca5d90";
+    const OTHER: &str = "d66fdca7-c615-425f-88ab-248fef4c4522";
+
+    fn sample(label: &str) -> (PathBuf, PathBuf) {
+        let folder =
+            std::env::temp_dir().join(format!("arbre-gpui-filae-{}-{label}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let database = folder.join("arbre.db");
+        crate::services::create_database(&database, None).unwrap();
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO persons (id, full_name) VALUES (1, 'Anne EXEMPLE'), (2, 'Jean EXEMPLE'), (3, 'Luc RECENT');
+                 INSERT INTO relations (person_a, person_b, kind) VALUES (2, 1, 'parent');
+                 INSERT INTO events (id, person_id, kind, date, place) VALUES
+                   (10, 1, 'naissance', '25 NOV 1731', 'Bourg, France'),
+                   (11, 1, 'mariage', '3 MAY 1757', NULL),
+                   (12, 1, 'mariage', '1770', NULL),
+                   (13, 2, 'naissance', '1700', NULL),
+                   (14, 3, 'naissance', '1950', NULL);",
+            )
+            .unwrap();
+        (folder, database)
+    }
+
+    fn remote_sheet() -> Sheet {
+        let event = |kind: &str, date: &str, place: &str, role: &str| {
+            json!({"type": kind, "dateText": date, "relation": role, "eventGuid": OTHER,
+                   "description": "note", "tags": [], "participants": [{"id": ID}],
+                   "place": {"id": 7, "FullName": place}})
+        };
+        sheet(
+            ID,
+            &json!({"firstname": "Anne", "lastname": "EXEMPLE"}),
+            &json!([
+                event("BIRT", "1731", "Bourg, France", "Sujet"),
+                event("BIRT", "1758", "", "Enfant"),
+                event("MARR", "3 MAY 1757", "Ville, France", "Sujet"),
+                event("DEAT", "15 OCT 1814", "Bourg, France", "Sujet"),
+            ]),
+            &json!([
+                {"personguid": ID, "firstname": "Anne", "lastname": "EXEMPLE"},
+                {"personguid": OTHER, "firstname": "Jean", "lastname": "EXEMPLE", "birthYear": 1700, "deathYear": 0},
+            ]),
+        )
+    }
+
+    #[test]
+    fn a_sheet_holds_the_own_events_and_the_relatives() {
+        let sheet = remote_sheet();
+        assert_eq!(sheet.events.len(), 3);
+        assert_eq!(sheet.relatives.len(), 1);
+        assert_eq!(sheet.relatives[0].death, None);
+    }
+
+    #[test]
+    fn events_are_paired_by_kind_and_year() {
+        let (folder, database) = sample("compare");
+        let tree = Tree::load(&database).unwrap();
+        let sheet = remote_sheet();
+        let lines = compare(&tree, 1, &sheet);
+        let sides = lines
+            .iter()
+            .map(|line| (line.kind, line.local.is_some(), line.remote.is_some()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sides,
+            [
+                ("naissance", true, true),
+                ("mariage", true, true),
+                ("mariage", true, false),
+                ("décès", false, true)
+            ]
+        );
+        assert!(!lines[0].agrees());
+        assert_eq!(matching_relative(&tree, 1, &sheet.relatives[0]), Some(2));
+        assert!(may_be_sent(&tree, 1) && !may_be_sent(&tree, 3));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_change_keeps_what_it_does_not_touch() {
+        let (folder, database) = sample("change");
+        let tree = Tree::load(&database).unwrap();
+        let sheet = remote_sheet();
+        let lines = compare(&tree, 1, &sheet);
+        let birth = prepare_change(&sheet, &lines[0]).unwrap();
+        assert_eq!(birth.body["GedcomDate"], "25 NOV 1731");
+        assert_eq!(birth.body["EventGuid"], OTHER);
+        assert_eq!(birth.body["GeonameId"], 7);
+        assert_eq!(birth.body["Description"], "note");
+        assert_eq!(birth.body["Participants"], json!([{"id": ID}]));
+        // The local marriage has no place: the one of the site stays.
+        let marriage = prepare_change(&sheet, &lines[1]).unwrap();
+        assert_eq!(marriage.body["PlaceName"], "Ville, France");
+        assert!(prepare_change(&sheet, &lines[2]).is_err());
+        assert!(prepare_change(&sheet, &lines[3]).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_copy_to_the_database_is_proved_at_level_b_and_logged() {
+        let (folder, database) = sample("copy");
+        let tree = Tree::load(&database).unwrap();
+        let sheet = remote_sheet();
+        let lines = compare(&tree, 1, &sheet);
+        copy_to_database(&database, 1, &sheet, &lines[1]).unwrap();
+        copy_to_database(&database, 1, &sheet, &lines[3]).unwrap();
+        // The event is no longer the one that was compared.
+        assert!(copy_to_database(&database, 1, &sheet, &lines[1]).is_err());
+        let tree = Tree::load(&database).unwrap();
+        let marriage = tree.events(1).iter().find(|event| event.id == 11).unwrap();
+        assert_eq!(marriage.place.as_deref(), Some("Ville, France"));
+        assert_eq!(tree.event_evidence(11)[0].certainty, "B");
+        assert_eq!(tree.life_dates(1).1.as_deref(), Some("15 OCT 1814"));
+        let logged: i64 = Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM research_log WHERE base = 'Filae'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, 2);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_sheet_belongs_to_one_person() {
+        let (folder, database) = sample("links");
+        save_link(&database, 1, ID).unwrap();
+        save_link(&database, 1, ID).unwrap();
+        assert!(save_link(&database, 2, ID).is_err());
+        assert!(save_link(&database, 2, "abc").is_err());
+        assert_eq!(
+            load_links(&database).unwrap(),
+            HashMap::from([(1, ID.to_string())])
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_addresses_of_the_site_are_accepted() {
+        assert_eq!(sheet_id(&sheet_url(ID)).as_deref(), Some(ID));
+        assert_eq!(
+            sheet_id(&format!("https://filae.com.exemple.org/?filaeDocId={ID}")),
+            None
+        );
+        assert_eq!(sheet_id("https://www.filae.com/tree/map?gedcomId=1"), None);
+    }
+}

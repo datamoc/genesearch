@@ -1,0 +1,622 @@
+//! Direct Filae client: sign-in, then one request for each action of the person.
+//!
+//! It sends a browser User-Agent, as its user chose, and never works around a
+//! refusal. A warning, a
+//! suspension, a captcha or a blocked page ends the session at once.
+
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use ureq::{Agent, Body, http::Response};
+
+const CONNECT: &str = "https://connect.filae.com";
+const SITE: &str = "https://www.filae.com";
+const CLIENT_ID: &str = "filaereact";
+const SCOPE: &str = "openid profile email offline_access";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const PACE: Duration = Duration::from_secs(1);
+const MAX_REDIRECTS: usize = 8;
+const MAX_BODY: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Filae asks to stop, or wants a human in a browser: nothing more is sent.
+    Stopped(String),
+    /// The session has ended: sign in again.
+    SignedOut,
+    Other(String),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stopped(reason) => write!(
+                out,
+                "{reason} Le connecteur s’est arrêté : ouvrez Filae dans votre navigateur avant de vous reconnecter."
+            ),
+            Self::SignedOut => write!(out, "La session Filae est terminée : reconnectez-vous."),
+            Self::Other(message) => write!(out, "{message}"),
+        }
+    }
+}
+
+type Outcome<T> = Result<T, Failure>;
+
+/// Keeps the refresh token between two launches; the password is never kept.
+pub trait Vault: Send {
+    fn load(&self) -> Option<String>;
+    fn store(&self, token: Option<&str>);
+}
+
+/// Windows Credential Manager. Its entries are limited to 2,560 bytes, so a
+/// long token is cut into numbered parts.
+pub struct WindowsVault;
+
+const VAULT_SERVICE: &str = "arbre-gpui Filae";
+const VAULT_PART: usize = 1000;
+const VAULT_PARTS: usize = 12;
+
+impl WindowsVault {
+    fn entry(part: usize) -> Option<keyring::Entry> {
+        keyring::Entry::new(VAULT_SERVICE, &format!("session-{part}")).ok()
+    }
+}
+
+impl Vault for WindowsVault {
+    fn load(&self) -> Option<String> {
+        let parts = (0..VAULT_PARTS)
+            .map_while(|part| Self::entry(part)?.get_password().ok())
+            .collect::<String>();
+        (!parts.is_empty()).then_some(parts)
+    }
+
+    fn store(&self, token: Option<&str>) {
+        for part in 0..VAULT_PARTS {
+            if let Some(entry) = Self::entry(part) {
+                let _ = entry.delete_credential();
+            }
+        }
+        let token = token.unwrap_or_default();
+        if !token.is_ascii() || token.len() > VAULT_PART * VAULT_PARTS {
+            return;
+        }
+        for (part, start) in (0..token.len()).step_by(VAULT_PART).enumerate() {
+            let end = (start + VAULT_PART).min(token.len());
+            if let Some(entry) = Self::entry(part) {
+                let _ = entry.set_password(&token[start..end]);
+            }
+        }
+    }
+}
+
+struct Access {
+    token: String,
+    until: Instant,
+}
+
+pub struct Client {
+    agent: Agent,
+    connect: String,
+    site: String,
+    pace: Duration,
+    last: Option<Instant>,
+    access: Option<Access>,
+    vault: Box<dyn Vault>,
+}
+
+impl Client {
+    pub fn new() -> Self {
+        Self::with(CONNECT, SITE, PACE, Box::new(WindowsVault))
+    }
+
+    fn with(connect: &str, site: &str, pace: Duration, vault: Box<dyn Vault>) -> Self {
+        Self {
+            agent: agent(),
+            connect: connect.to_string(),
+            site: site.to_string(),
+            pace,
+            last: None,
+            access: None,
+            vault,
+        }
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.access.is_some()
+    }
+
+    pub fn sign_out(&mut self) {
+        self.access = None;
+        self.vault.store(None);
+        // The cookies go with the agent.
+        self.agent = agent();
+    }
+
+    /// Opens the session kept from the previous launch, if there is one.
+    pub fn resume(&mut self) -> Outcome<bool> {
+        let Some(token) = self.vault.load() else {
+            return Ok(false);
+        };
+        match self.exchange(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", CLIENT_ID),
+            ("refresh_token", &token),
+        ]) {
+            Ok(()) => Ok(true),
+            Err(Failure::SignedOut) => {
+                self.sign_out();
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn sign_in(&mut self, email: &str, password: &str) -> Outcome<()> {
+        self.sign_out();
+        let verifier = random_text()?;
+        let state = random_text()?;
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let callback = format!("{SITE}/authentication/callback");
+        let authorize = format!(
+            "{}/connect/authorize?client_id={CLIENT_ID}&response_type=code&redirect_uri={}&scope={}&state={state}&code_challenge={challenge}&code_challenge_method=S256",
+            self.connect,
+            encode(&callback),
+            encode(SCOPE),
+        );
+        // Shows the sign-in page, which sets the cookies.
+        let first = self.follow(&authorize, &callback)?;
+        let code = match first {
+            Some(address) => address,
+            None => {
+                self.wait();
+                let response = self
+                    .agent
+                    .post(format!("{}/account/login", self.connect))
+                    .header("X-Requested-With", "XMLHttpRequest")
+                    .send_form([
+                        ("Email", email.trim().to_lowercase().as_str()),
+                        ("Password", password),
+                        ("RememberLogin", "false"),
+                        ("RecaptchaResponseToken", ""),
+                    ])
+                    .map_err(network)?;
+                let answer = self.json(response)?;
+                if answer["showCaptcha"] == json!(true) {
+                    return Err(self.stop("Filae demande un captcha."));
+                }
+                if answer["success"] != json!(true) {
+                    return Err(Failure::Other(
+                        answer["error"]
+                            .as_str()
+                            .filter(|message| !message.is_empty())
+                            .unwrap_or("Filae a refusé la connexion.")
+                            .to_string(),
+                    ));
+                }
+                self.follow(&authorize, &callback)?.ok_or_else(|| {
+                    Failure::Other(
+                        "Filae attend une étape de plus : connectez-vous une fois dans votre navigateur."
+                            .to_string(),
+                    )
+                })?
+            }
+        };
+        if parameter(&code, "state").as_deref() != Some(state.as_str()) {
+            return Err(Failure::Other(
+                "Réponse de connexion inattendue de Filae.".to_string(),
+            ));
+        }
+        let code = parameter(&code, "code").ok_or_else(|| {
+            Failure::Other("Filae n’a pas donné d’autorisation de connexion.".to_string())
+        })?;
+        self.exchange(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", CLIENT_ID),
+            ("redirect_uri", &callback),
+            ("code", &code),
+            ("code_verifier", &verifier),
+        ])
+    }
+
+    /// Follows the redirections of the sign-in until `callback`, which is not
+    /// requested: its address holds the authorization. `None`: a page is shown.
+    fn follow(&mut self, start: &str, callback: &str) -> Outcome<Option<String>> {
+        let mut address = start.to_string();
+        for _ in 0..MAX_REDIRECTS {
+            // Credentials and cookies stay with the sign-in server.
+            if !address.starts_with(&format!("{}/", self.connect)) {
+                return Err(Failure::Other(
+                    "La connexion renvoie vers un autre site : abandon.".to_string(),
+                ));
+            }
+            self.wait();
+            let response = self.agent.get(&address).call().map_err(network)?;
+            self.check(&response)?;
+            if !response.status().is_redirection() {
+                return Ok(None);
+            }
+            let next = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            address = if next.starts_with('/') && !next.starts_with("//") {
+                format!("{}{next}", self.connect)
+            } else {
+                next.to_string()
+            };
+            if address
+                .strip_prefix(callback)
+                .is_some_and(|rest| rest.starts_with('?'))
+            {
+                return Ok(Some(address));
+            }
+        }
+        Err(Failure::Other(
+            "Trop de redirections pendant la connexion.".to_string(),
+        ))
+    }
+
+    fn exchange(&mut self, form: &[(&str, &str)]) -> Outcome<()> {
+        self.wait();
+        let response = self
+            .agent
+            .post(format!("{}/connect/token", self.connect))
+            .send_form(form.iter().copied())
+            .map_err(network)?;
+        if response.status() == 400 {
+            return Err(Failure::SignedOut);
+        }
+        let answer = self.json(response)?;
+        let token = answer["access_token"]
+            .as_str()
+            .ok_or_else(|| Failure::Other("Filae n’a pas ouvert de session.".to_string()))?;
+        let seconds = answer["expires_in"].as_u64().unwrap_or(300);
+        self.access = Some(Access {
+            token: token.to_string(),
+            until: Instant::now() + Duration::from_secs(seconds.saturating_sub(30)),
+        });
+        if let Some(refresh) = answer["refresh_token"].as_str() {
+            self.vault.store(Some(refresh));
+        }
+        Ok(())
+    }
+
+    fn bearer(&mut self) -> Outcome<String> {
+        let expired = match &self.access {
+            None => return Err(Failure::SignedOut),
+            Some(access) => access.until <= Instant::now(),
+        };
+        if expired && !self.resume()? {
+            return Err(Failure::SignedOut);
+        }
+        self.access
+            .as_ref()
+            .map(|access| format!("Bearer {}", access.token))
+            .ok_or(Failure::SignedOut)
+    }
+
+    /// `path` starts after `/api2/`.
+    pub fn get(&mut self, path: &str) -> Outcome<Value> {
+        let bearer = self.bearer()?;
+        self.wait();
+        let response = self
+            .agent
+            .get(format!("{}/api2/{path}", self.site))
+            .header("Authorization", bearer)
+            .call()
+            .map_err(network)?;
+        self.json(response)
+    }
+
+    pub fn post(&mut self, path: &str, body: &Value) -> Outcome<()> {
+        let bearer = self.bearer()?;
+        self.wait();
+        let response = self
+            .agent
+            .post(format!("{}/api2/{path}", self.site))
+            .header("Authorization", bearer)
+            .send_json(body)
+            .map_err(network)?;
+        self.check(&response)
+    }
+
+    fn json(&mut self, mut response: Response<Body>) -> Outcome<Value> {
+        self.check(&response)?;
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_string()
+            .map_err(network)?;
+        if text.trim_start().starts_with('<') {
+            return Err(self.stop("Filae a répondu par une page de contrôle."));
+        }
+        serde_json::from_str(&text)
+            .map_err(|_| Failure::Other("Réponse illisible de Filae.".to_string()))
+    }
+
+    fn check(&mut self, response: &Response<Body>) -> Outcome<()> {
+        let warned = response
+            .headers()
+            .get("x-anti-theft-level")
+            .is_some_and(|level| level != "0");
+        if warned {
+            return Err(self.stop("Filae signale une utilisation inhabituelle du compte."));
+        }
+        match response.status().as_u16() {
+            401 => {
+                self.access = None;
+                Err(Failure::SignedOut)
+            }
+            403 | 429 => Err(self.stop("Filae a refusé la demande.")),
+            status @ 400.. => Err(Failure::Other(format!("Erreur {status} de Filae."))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Forgets the session, so that only the person can start again.
+    fn stop(&mut self, reason: &str) -> Failure {
+        self.sign_out();
+        Failure::Stopped(reason.to_string())
+    }
+
+    fn wait(&mut self) {
+        if let Some(last) = self.last {
+            std::thread::sleep(self.pace.saturating_sub(last.elapsed()));
+        }
+        self.last = Some(Instant::now());
+    }
+}
+
+fn agent() -> Agent {
+    Agent::config_builder()
+        .user_agent(USER_AGENT)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false)
+        .https_only(!cfg!(test))
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .build()
+        .into()
+}
+
+/// The error may quote an address, never what was typed.
+fn network(error: ureq::Error) -> Failure {
+    Failure::Other(format!("Filae est injoignable : {error}"))
+}
+
+fn random_text() -> Outcome<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| Failure::Other("Aucune source de hasard disponible.".to_string()))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = (bytes[index] == b'%')
+            .then(|| text.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(hex.unwrap_or(bytes[index]));
+        index += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parameter(address: &str, name: &str) -> Option<String> {
+    address
+        .split_once('?')?
+        .1
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| decode(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+
+    #[derive(Clone, Default)]
+    struct Memory(Arc<Mutex<Option<String>>>);
+
+    impl Vault for Memory {
+        fn load(&self) -> Option<String> {
+            self.0.lock().unwrap().clone()
+        }
+        fn store(&self, token: Option<&str>) {
+            *self.0.lock().unwrap() = token.map(str::to_string);
+        }
+    }
+
+    type Seen = Arc<Mutex<Vec<String>>>;
+
+    /// A false Filae: `answer` turns a request into a status, headers and a body.
+    fn server(answer: fn(&str, usize) -> (u16, String, String)) -> (String, Seen) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Seen::default();
+        let kept = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                loop {
+                    let size = stream.read(&mut buffer).unwrap_or(0);
+                    request.extend_from_slice(&buffer[..size]);
+                    let text = String::from_utf8_lossy(&request);
+                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .filter_map(|line| line.split_once(": "))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, value)| value.parse().ok())
+                            .unwrap_or(0);
+                        body.len() >= length
+                    });
+                    if complete || size == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let mut kept = kept.lock().unwrap();
+                let (status, headers, body) = answer(&text, kept.len());
+                kept.push(text);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (address, seen)
+    }
+
+    fn client(address: &str, vault: &Memory) -> Client {
+        Client::with(address, address, Duration::ZERO, Box::new(vault.clone()))
+    }
+
+    fn sign_in_server(request: &str, _: usize) -> (u16, String, String) {
+        let none = String::new();
+        if request.starts_with("GET /connect/authorize") {
+            if !request.to_lowercase().contains("cookie: session=") {
+                return (302, "location: /account/login?ReturnUrl=x\r\n".into(), none);
+            }
+            let state = parameter(request.split(' ').nth(1).unwrap(), "state").unwrap();
+            return (
+                302,
+                format!("location: {SITE}/authentication/callback?code=c%2B1&state={state}\r\n"),
+                none,
+            );
+        }
+        if request.starts_with("POST /account/login") {
+            return if request.contains("Password=bon") {
+                (
+                    200,
+                    "set-cookie: session=1; path=/\r\n".into(),
+                    r#"{"success":true}"#.into(),
+                )
+            } else if request.contains("Password=robot") {
+                (200, none, r#"{"success":false,"showCaptcha":true}"#.into())
+            } else {
+                (
+                    200,
+                    none,
+                    r#"{"success":false,"error":"Mot de passe incorrect"}"#.into(),
+                )
+            };
+        }
+        if request.starts_with("POST /connect/token") {
+            return (
+                200,
+                none,
+                r#"{"access_token":"jeton","refresh_token":"suite","expires_in":3600}"#.into(),
+            );
+        }
+        if request.starts_with("GET /api2/") {
+            return (200, none, r#"{"lu":true}"#.into());
+        }
+        (200, none, "page".into())
+    }
+
+    #[test]
+    fn a_sign_in_opens_a_session_and_keeps_no_password() {
+        let (address, seen) = server(sign_in_server);
+        let vault = Memory::default();
+        let mut client = client(&address, &vault);
+        client.sign_in(" Nom@Exemple.fr ", "bon").unwrap();
+        assert_eq!(vault.load().as_deref(), Some("suite"));
+        assert_eq!(client.get("tree/person").unwrap(), json!({"lu": true}));
+        let seen = seen.lock().unwrap();
+        let last = seen.last().unwrap().to_lowercase();
+        assert!(last.contains("authorization: bearer jeton"));
+        assert!(last.contains("user-agent: mozilla/5.0"));
+        let token = seen
+            .iter()
+            .find(|request| request.starts_with("POST /connect/token"))
+            .unwrap();
+        assert!(token.contains("code=c%2B1") && token.contains("code_verifier="));
+        assert!(
+            seen.iter()
+                .any(|request| request.contains("Email=nom%40exemple.fr"))
+        );
+    }
+
+    #[test]
+    fn a_wrong_password_is_told_and_a_captcha_stops() {
+        let (address, _) = server(sign_in_server);
+        let mut client = client(&address, &Memory::default());
+        assert_eq!(
+            client.sign_in("a@b.fr", "faux"),
+            Err(Failure::Other("Mot de passe incorrect".into()))
+        );
+        assert!(matches!(
+            client.sign_in("a@b.fr", "robot"),
+            Err(Failure::Stopped(_))
+        ));
+        assert!(!client.signed_in());
+    }
+
+    #[test]
+    fn a_warning_ends_the_session_and_nothing_more_is_sent() {
+        for answer in [
+            (|_: &str, _| {
+                (
+                    200,
+                    "x-anti-theft-level: 1\r\n".to_string(),
+                    "{}".to_string(),
+                )
+            }) as fn(&str, usize) -> (u16, String, String),
+            |_, _| (429, String::new(), "{}".to_string()),
+            |_, _| (403, String::new(), String::new()),
+            |_, _| (200, String::new(), "<html>contrôle</html>".to_string()),
+        ] {
+            let (address, seen) = server(answer);
+            let vault = Memory::default();
+            vault.store(Some("suite"));
+            let mut client = client(&address, &vault);
+            client.access = Some(Access {
+                token: "jeton".into(),
+                until: Instant::now() + Duration::from_secs(60),
+            });
+            assert!(matches!(client.get("a"), Err(Failure::Stopped(_))));
+            assert_eq!(client.get("a"), Err(Failure::SignedOut));
+            assert_eq!(client.resume(), Ok(false));
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn addresses_are_encoded_and_decoded() {
+        assert_eq!(encode("a b/é"), "a%20b%2F%C3%A9");
+        assert_eq!(decode("a%20b%2F%C3%A9%"), "a b/é%");
+        assert_eq!(parameter("x?a=1&b=2", "b").as_deref(), Some("2"));
+    }
+}

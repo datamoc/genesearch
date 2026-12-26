@@ -317,6 +317,7 @@ impl GenealogyApp {
     /// Everything computed from the tree. The view state is left to the caller.
     fn install_tree(&mut self, tree: Tree, path: &Path, disk: services::DiskState) {
         self.records = crate::records::Records::build(&tree, crate::database_folder(path));
+        self.filae.database_loaded(path);
         self.proof_index = crate::view_model::ProofIndex::build(&tree);
         self.coherence_alerts = crate::view_model::coherence_alerts(&tree);
         self.statistics = OnceCell::new();

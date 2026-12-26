@@ -2,7 +2,9 @@ mod atlas;
 mod config;
 mod edits;
 mod enrich;
+mod filae;
 mod gedcom;
+mod geneanet;
 mod geo;
 mod model;
 mod portable;
@@ -110,7 +112,7 @@ fn usage() -> &'static str {
        --racine ID   Personne affichée au démarrage (personne racine ou premier identifiant)\n\
        --vue NOM     Vue ouverte au démarrage : famille, ascendance, descendance, sablier,\n\
                      eventail, eventail-descendants, frise, actes, carte, parente, preuves,\n\
-                     statistiques\n\
+                     statistiques, filae\n\
        --check       Lire la base et afficher ses statistiques sans ouvrir de fenêtre\n\
        -h, --help    Afficher cette aide\n\
      \n\

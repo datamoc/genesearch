@@ -1116,6 +1116,146 @@ fn trade_families(professions: &BTreeMap<String, usize>) -> Vec<(&'static str, u
     out
 }
 
+/// Ancestral depth, generation completeness, and oldest known ancestors from a root.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DepthStats {
+    pub root_id: PersonId,
+    pub root_name: String,
+    pub direct_ancestors: usize,
+    pub max_gen: usize,
+    pub highest_full_gen: usize,
+    /// `(gen, theoretical, filled_slots, unique_ids)` for each generation from G0 up to `max_gen` (capped at G14 for slot counting).
+    pub generations: Vec<(usize, usize, usize, usize)>,
+    /// Oldest reachable ancestor with any birth/baptism/death year (name, year, gen).
+    pub oldest_any: Option<(String, i32, usize)>,
+    /// Oldest reachable ancestor carrying at least one non-refuted level-A event proof (name, year, gen).
+    pub oldest_record_a: Option<(String, i32, usize)>,
+}
+
+/// Extracts the first 3- or 4-digit year (e.g. `1150`, `ABT 1480`, `1792-07-15`) for broad chronological ranking.
+fn any_year(text: &str) -> Option<i32> {
+    let mut digits = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+            if digits.len() == 4 {
+                if let Ok(y) = digits.parse::<i32>()
+                    && (500..=2100).contains(&y)
+                {
+                    return Some(y);
+                }
+                digits.remove(0);
+            }
+        } else {
+            digits.clear();
+        }
+    }
+    None
+}
+
+/// Computes ancestral depth, highest complete generation (0 missing slots), and oldest ancestors.
+pub fn depth_stats(tree: &Tree, root_id: PersonId) -> DepthStats {
+    let Some(root) = tree.person(root_id) else {
+        return DepthStats::default();
+    };
+    let mut out = DepthStats {
+        root_id,
+        root_name: root.full_name.clone(),
+        ..DepthStats::default()
+    };
+
+    // Full BFS for max_gen, direct_ancestors, and oldest ancestors (cycle-safe)
+    let mut gen_map: BTreeMap<PersonId, usize> = BTreeMap::new();
+    let mut queue = std::collections::VecDeque::new();
+    gen_map.insert(root_id, 0);
+    queue.push_back(root_id);
+
+    while let Some(pid) = queue.pop_front() {
+        let g = gen_map[&pid];
+        if g > out.max_gen {
+            out.max_gen = g;
+        }
+        // Check earliest year on person's events
+        let mut earliest_any: Option<i32> = None;
+        let mut earliest_a: Option<i32> = None;
+        for ev in tree.events(pid) {
+            let Some(date_str) = ev.date.as_deref() else {
+                continue;
+            };
+            let Some(y) = any_year(date_str) else {
+                continue;
+            };
+            earliest_any = Some(earliest_any.map_or(y, |cur| cur.min(y)));
+            let has_a = tree
+                .event_evidence(ev.id)
+                .iter()
+                .any(|e| e.is_record() && !e.is_refuted());
+            if has_a {
+                earliest_a = Some(earliest_a.map_or(y, |cur| cur.min(y)));
+            }
+        }
+        if let Some(person) = tree.person(pid) {
+            if let Some(y) = earliest_any
+                && out.oldest_any.as_ref().is_none_or(|(_, oy, _)| y < *oy)
+            {
+                out.oldest_any = Some((person.full_name.clone(), y, g));
+            }
+            if let Some(y) = earliest_a
+                && out
+                    .oldest_record_a
+                    .as_ref()
+                    .is_none_or(|(_, oy, _)| y < *oy)
+            {
+                out.oldest_record_a = Some((person.full_name.clone(), y, g));
+            }
+        }
+
+        for parent in tree.parents(pid) {
+            if let std::collections::btree_map::Entry::Vacant(slot) =
+                gen_map.entry(parent.person_id)
+            {
+                slot.insert(g + 1);
+                queue.push_back(parent.person_id);
+            }
+        }
+    }
+    out.direct_ancestors = gen_map.len().saturating_sub(1);
+
+    // Slot-based completeness table (up to G12 to stay instant on large trees with implexes)
+    let mut level = vec![root_id];
+    let mut full_broken = false;
+    for g in 0..=12usize {
+        if level.is_empty() {
+            break;
+        }
+        let theo = 1usize << g;
+        let filled = level.len();
+        let uniq = level
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        out.generations.push((g, theo, filled, uniq));
+        if !full_broken && filled == theo {
+            out.highest_full_gen = g;
+        } else {
+            full_broken = true;
+        }
+        let mut next = Vec::new();
+        for pid in level {
+            let mut seen = std::collections::HashSet::new();
+            for p in tree.parents(pid) {
+                if seen.insert(p.person_id) && seen.len() <= 2 {
+                    next.push(p.person_id);
+                }
+            }
+        }
+        level = next;
+    }
+
+    out
+}
+
 /// Computes normalized statistics over all people and their events.
 pub fn statistics(tree: &Tree) -> Statistics {
     let mut result = Statistics::default();
@@ -2430,5 +2570,14 @@ mod tests {
             notes: None,
         };
         assert_eq!(primary_first_name(&p).as_deref(), Some("jean-pierre"));
+    }
+
+    #[test]
+    fn any_year_extracts_historical_years() {
+        assert_eq!(any_year("ABT 1150"), Some(1150));
+        assert_eq!(any_year("1792-07-15"), Some(1792));
+        assert_eq!(any_year("15 JUL 1792"), Some(1792));
+        assert_eq!(any_year("vers 1480"), Some(1480));
+        assert_eq!(any_year("sans date"), None);
     }
 }

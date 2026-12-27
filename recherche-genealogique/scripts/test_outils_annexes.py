@@ -15,6 +15,7 @@ import fiche_detail
 import generations
 import grep_base
 import lieu
+import statistiques
 
 SCHEMA = Path(__file__).parent / "schema.sql"
 
@@ -100,6 +101,7 @@ class OutilsAnnexesTest(unittest.TestCase):
             (audit_suspect_unsourced.main, ["--base", str(self.db), "--root", "1"]),
             (fiche_detail.main, ["--base", str(self.db), "1"]),
             (lieu.main, ["--base", str(self.db), "--root", "1", "Rodez", "1800", "1950"]),
+            (statistiques.main, ["--base", str(self.db), "--root", "1"]),
         ):
             buf = io.StringIO()
             with redirect_stdout(buf):

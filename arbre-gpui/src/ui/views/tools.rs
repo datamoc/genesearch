@@ -324,6 +324,7 @@ impl GenealogyApp {
 
     pub(super) fn statistics_view(&self, _cx: &mut Context<Self>) -> Div {
         let statistics = self.statistics.get_or_init(|| statistics(&self.tree));
+        let depth = crate::view_model::depth_stats(&self.tree, self.current_id);
         let ages = &statistics.death_ages;
         let ext = &statistics.extended;
         let fmt_tenths = |v: i32| {
@@ -488,7 +489,52 @@ impl GenealogyApp {
                             "Âge mariage F (n={})",
                             ext.marriage_age_female.count
                         ),
+                    ))
+                    .child(theme::stat_tile(
+                        format!("G{}", depth.highest_full_gen),
+                        "Gén. complète max",
+                    ))
+                    .child(theme::stat_tile(
+                        format!("G{}", depth.max_gen),
+                        format!("Profondeur ({} anc.)", depth.direct_ancestors),
                     )),
+            )
+            .child(
+                theme::card()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(theme::section_title(format!(
+                        "Profondeur & complétude (depuis {})",
+                        depth.root_name
+                    )))
+                    .child(stat_row(
+                        "Ancêtre le plus ancien (toutes preuves)",
+                        match &depth.oldest_any {
+                            Some((name, y, g)) => format!("{name} — {y} (G{g})"),
+                            None => "—".to_string(),
+                        },
+                    ))
+                    .child(stat_row(
+                        "Ancêtre le plus ancien (preuve A lue)",
+                        match &depth.oldest_record_a {
+                            Some((name, y, g)) => format!("{name} — {y} (G{g})"),
+                            None => "—".to_string(),
+                        },
+                    ))
+                    .children(depth.generations.iter().map(|(g, theo, filled, uniq)| {
+                        let pct = (*filled as f32 * 100. / (*theo).max(1) as f32).round() as usize;
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .text_xs()
+                            .child(div().text_color(rgb(theme::TEXT)).child(format!("G{g}")))
+                            .child(div().text_color(rgb(theme::MUTED)).child(format!(
+                                "{filled}/{theo} ({pct} %) · {uniq} unique(s)"
+                            )))
+                    })),
             )
             .child(
                 theme::card()

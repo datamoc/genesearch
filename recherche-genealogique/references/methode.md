@@ -49,3 +49,14 @@ Une réponse « trouvée instantanément » qui donne le lieu de décès sans po
 ## 4. Quand s'arrêter
 
 Arrête et rends compte quand : la prochaine piste exige des images que seul un humain peut consulter, ou un compte que tu n'as pas, ou plus de trois pistes consécutives sont négatives sans nouvelle hypothèse. Présente alors l'état des connaissances, les négatifs, et la demande d'aide la plus rentable.
+
+## 5. Contrôles qualité (travail assisté par IA / multi-agents)
+
+Bonnes pratiques issues des retours d'expérience communautaires (voir `sites-utiles.md § 10`) :
+
+1. **Règle du « témoin positif »** (*Tracery*) : avant de déclarer un nom absent d'un moteur ou d'un registre, recherche un nom **dont tu sais déjà qu'il s'y trouve**. S'il ne ressort pas non plus, c'est ta requête ou l'index qui est cassé — ne conclus jamais à une absence.
+2. **Relecture à l'aveugle par un second agent / modèle** (*`genealogy-harness`*) : lorsqu'une filiation critique repose sur **un seul document manuscrit**, fais relire la page par un autre modèle **sans lui donner la réponse attendue**, afin d'éviter le biais de confirmation (notamment sur la fin d'un patronyme ou le dernier chiffre d'une année).
+3. **Ne jamais rejeter une piste sur une seule date divergente** : un arbre en ligne ou un jugement supplétif peut se tromper d'année (ex. *Jean Antoine BIRON* : jugement de 1815 indiquant `15/07/1790`, acte original de Cassuéjouls au `15/07/1792`). Croise toujours conjoint, parents, hameau et **mentions marginales**.
+4. **Lecture obligatoire de tout document téléchargé** : un scan ou un relevé enregistré en local n'est pas « traité » tant que ce que **chaque page** contient (*y compris « rien trouvé »*) n'a pas été consigné dans le journal ou dans `consulter.py`.
+5. **Verrou par site** : paralléliser sur des sites différents est acceptable ; sur un **même site** (FamilySearch, AD, Geneanet), **un seul agent à la fois**. Si un site renvoie une erreur 429, un blocage ou un captcha, tout le monde s'arrête.
+6. **Audit des « maillons porteurs »** : évalue combien d'ancêtres dépendent de chaque lien **non prouvé en niveau A**, en commençant par les générations récentes (G2–G5). Toute branche lointaine repose sur ces maillons proches.

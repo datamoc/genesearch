@@ -9,6 +9,8 @@ Tout reste en local dans `tmp/cache_web/` (ignoré par Git : personnes de l'arbr
   python consulter.py chercher MOT [MOT...]    cherche dans les pages, les registres et arbre.db
   python consulter.py registres [MOT]          registres dont l'adresse des images est connue
   python consulter.py registre ARK URL_IMAGE [--titre T]   ajoute un registre
+  python consulter.py repere ARK VUE NOTE                  mémorise un repère de vue (film_map)
+  python consulter.py reperes [ARK]                        liste les repères connus d'un registre
   python consulter.py image ARK N [--zone x,y,l,h]         chemin local de l'image N
   python consulter.py importer JOURNAL.jsonl   reprend les pages d'une session Claude Code
 
@@ -46,6 +48,9 @@ CREATE TABLE IF NOT EXISTS pages(
   lu_le TEXT NOT NULL, agent TEXT);
 CREATE TABLE IF NOT EXISTS registres(
   ark TEXT PRIMARY KEY, dossier TEXT NOT NULL, titre TEXT);
+CREATE TABLE IF NOT EXISTS reperes(
+  ark TEXT NOT NULL, vue INTEGER NOT NULL, note TEXT NOT NULL, agent TEXT,
+  PRIMARY KEY (ark, vue));
 CREATE TABLE IF NOT EXISTS requetes(hote TEXT PRIMARY KEY, derniere REAL NOT NULL);
 """
 # Paramètres sans effet sur le contenu, ou identifiants de session à ne pas garder.
@@ -114,6 +119,32 @@ def ajouter_registre(base, ark, url_image, titre=None) -> str:
                  "titre=coalesce(excluded.titre, titre), chiffres=excluded.chiffres",
                  (ark, dossier, titre, chiffres))
     return dossier
+
+
+def ajouter_repere(base, ark, vue: int, note: str, agent=None) -> str:
+    note = note.strip()
+    if not note:
+        raise Refus("note vide, rien n'est enregistré")
+    if vue < 1:
+        raise Refus("numéro de vue invalide (doit être >= 1)")
+    court = ARK.search(ark)
+    ark_key = court.group(1) if court else ark.strip()
+    base.execute(
+        "INSERT INTO reperes(ark, vue, note, agent) VALUES(?,?,?,?) "
+        "ON CONFLICT(ark, vue) DO UPDATE SET note=excluded.note, agent=excluded.agent",
+        (ark_key, vue, note, agent),
+    )
+    return ark_key
+
+
+def lister_reperes(base, ark=None):
+    if ark:
+        court = ARK.search(ark)
+        ark_key = court.group(1) if court else ark.strip()
+        return base.execute(
+            "SELECT ark, vue, note, agent FROM reperes WHERE ark=? ORDER BY vue", (ark_key,)
+        ).fetchall()
+    return base.execute("SELECT ark, vue, note, agent FROM reperes ORDER BY ark, vue").fetchall()
 
 
 def attendre_tour(base, hote, pause=PAUSE, horloge=time.time, dormir=time.sleep):
@@ -295,6 +326,11 @@ def analyser(arguments=None):
             ordre.add_argument(champ)
     ordres.add_parser("chercher", parents=[commun]).add_argument("mots", nargs="+")
     ordres.add_parser("registres", parents=[commun]).add_argument("mot", nargs="?", default="")
+    rep = ordres.add_parser("repere", parents=[commun])
+    rep.add_argument("ark")
+    rep.add_argument("vue", type=int)
+    rep.add_argument("note")
+    ordres.add_parser("reperes", parents=[commun]).add_argument("ark", nargs="?", default=None)
     ordres.add_parser("importer", parents=[commun]).add_argument("journal", type=Path)
     vue = ordres.add_parser("image", parents=[commun])
     vue.add_argument("ark")
@@ -330,6 +366,16 @@ def main(arguments=None) -> int:
                         print(ark, "|", titre or "(sans titre)")
             elif o.ordre == "registre":
                 print(ajouter_registre(base, o.ark, o.url_image, o.titre))
+            elif o.ordre == "repere":
+                cle = ajouter_repere(base, o.ark, o.vue, o.note, o.agent)
+                print(f"repère enregistré : {cle} vue {o.vue}")
+            elif o.ordre == "reperes":
+                lignes = lister_reperes(base, o.ark)
+                if not lignes:
+                    print("aucun repère")
+                for ark, vue, note, agent in lignes:
+                    qui = f" [{agent}]" if agent else ""
+                    print(f"{ark} vue {vue:03d} | {note}{qui}")
             elif o.ordre == "image":
                 print(image(base, o.cache, o.ark, o.numero, o.zone))
             elif o.ordre == "importer":

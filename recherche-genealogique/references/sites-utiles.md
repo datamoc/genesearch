@@ -54,11 +54,14 @@ Les adresses changent ; si une adresse ne répond plus, cherche le nom du site. 
 | **Remonter le temps** (remonterletemps.ign.fr) | Cartes et photos aériennes anciennes : situer un hameau, une ferme |
 | **Géoportail** (geoportail.gouv.fr) | Cartes, cadastre actuel |
 
-## 6. Allemagne, Alsace-Moselle, Sarre
+## 6. Allemagne, Alsace-Moselle, Sarre, Benelux
 
-- Avant 1792, les actes sont des **registres paroissiaux** (catholiques ou protestants, souvent en latin ou en allemand). Entre 1871 et 1918, l'état civil d'Alsace-Moselle est **en allemand**, parfois en écriture gothique (Kurrent) : prévoir une aide humaine pour la lecture.
+- Avant 1792, les actes sont des **registres paroissiaux** (catholiques ou protestants, souvent en latin ou en allemand). Entre 1871 et 1918, l'état civil d'Alsace-Moselle est **en allemand**, parfois en écriture gothique (Kurrent) : prévoir une aide humaine pour la lecture. Penser aussi aux **listes d'optants (1871–1872)** pour les familles qui ont choisi de conserver la nationalité française.
 - **Archives départementales de la Moselle et du Bas-Rhin** : chercher le site du département.
-- **FamilySearch** couvre de nombreux registres allemands. **Archion** (archion.de, payant) pour les registres protestants allemands, **Matricula** (matricula-online.eu) surtout pour des registres catholiques d'Europe centrale.
+- **FamilySearch** couvre de nombreux registres allemands. **Archion** (archion.de, payant) pour les registres protestants allemands, **Matricula Online** (data.matricula-online.eu, gratuit) pour les registres catholiques (Allemagne, Autriche, Pologne).
+- **Ortsfamilienbücher** (online-ofb.de, gratuit, HTML lisible directement) : livres des familles de village compilés par des bénévoles (Sarre, Rhénanie, Allemagne).
+- **Début de l'état civil allemand (*Standesamt*)** : Rhénanie dès **1798** (influence française), Prusse **1874**, Bavière et ensemble de l'Empire **1876**.
+- **Belgique & Pays-Bas** : **Archives de l'État en Belgique** (agatha.arch.be, compte gratuit ; *registres de population* depuis 1846) et **OpenArchieven** (openarchieven.nl, utile aussi pour les Églises wallonnes).
 - Les communes de Sarre et du Palatinat voisines de la Moselle apparaissent souvent dans les arbres : les noms de lieux ont des graphies françaises et allemandes.
 
 ## 7. Logiciels pour le poste
@@ -77,3 +80,21 @@ Peu de sources ouvertes : voir `recherche-heritiers.md`, § 5 (accessibilité de
 3. Décès récent (1970 et après) : MatchID ; avant : tables de décès, Gallica, RetroNews.
 4. Vie professionnelle ou notable : Léonore, Gallica, annuaires, archives d'entreprise.
 5. Toujours noter la source, le niveau et les échecs dans le journal, y compris pour un site qui n'a rien donné.
+
+## 10. Projets et skills open-source (méthode & outils IA)
+
+Sélection issue de la synthèse de Nacho Iacovino (*« I tried everyone's family tree skills »*), utile pour comparer les méthodes, guides d'archives et interfaces :
+
+| Projet / Auteur | Lien | Apport principal |
+|---|---|---|
+| **paper-trail** (`@nachoiacovino`) | https://github.com/nachoiacovino/skills/tree/main/skills/paper-trail | Synthèse globale + mode interview de départ |
+| **genealogy-research** (`@staskulesh`) | https://github.com/sliday/genealogy-research | Méthode GPS, paléographie, niveaux de certitude, 80+ bases |
+| **autoresearch-genealogy** (`@MattPrusak`) | https://github.com/mattprusak/autoresearch-genealogy | 12 boucles de recherche, kit Obsidian, 24 guides d'archives par pays |
+| **genealogy-harness** (`@grod220`) | https://github.com/grod220/genealogy-harness | Relecture des parents **à l'aveugle** par un second agent |
+| **genealogy-toolkit** (*Tracery*) | https://github.com/Tracery-Genealogy/genealogy-toolkit | Règle du **témoin positif**, gardes/hooks de conformité, UI locale |
+| **found** (`@bread_`) | https://github.com/0xBreadguy/found | Interface : barres de confiance + page « mystères non résolus » |
+| **agentic-genealogy** (`@DanielKravtsov`) | https://github.com/kravtsovd/agentic-genealogy | Cadre d'agents (spécialisé ex-URSS / cyrillique) avec garde-fous |
+| **genealogy-agent-skills** (`@ItsCuthulhu`) | https://github.com/ItIsCuthNotCup/genealogy-agent-skills | 6 skills spécialisés (dont Italie) |
+| **genealogy-research-skill** (`@heshie`) | https://github.com/anihakutin/genealogy-research-skill | Recherche spécialisée familles juives |
+| **Gist tickets** (`@steveruizok`) | https://gist.github.com/steveruizok/9741dbc3726334adbc037f7316aa1914 | Un ticket par ancêtre + boucle sur les tickets ouverts |
+| **Article audit** (`@denyse__allen`) | https://x.com/denyse__allen/status/2136108133411860979 | Retour d'expérience d'audit critique d'un arbre construit par IA |

@@ -91,6 +91,20 @@ class ConsulterTest(unittest.TestCase):
                     sous.mkdir(parents=True)
                     self.assertEqual(co.dossier_projet(sous), racine)
 
+    def test_reperes_film_map(self):
+        self.assertEqual(co.ajouter_repere(self.base, "ark:/11971/vta52abc", 20, "septembre 1790", "agent1"), "vta52abc")
+        co.ajouter_repere(self.base, "vta52abc", 18, "juin 1790")
+        co.ajouter_repere(self.base, "vta52abc", 20, "septembre 1790 (corrigé)", "agent2")
+        lignes = co.lister_reperes(self.base, "vta52abc")
+        self.assertEqual(lignes, [
+            ("vta52abc", 18, "juin 1790", None),
+            ("vta52abc", 20, "septembre 1790 (corrigé)", "agent2"),
+        ])
+        with self.assertRaises(co.Refus):
+            co.ajouter_repere(self.base, "vta52abc", 0, "invalide")
+        with self.assertRaises(co.Refus):
+            co.ajouter_repere(self.base, "vta52abc", 5, "   ")
+
     def test_pause_commune(self):
         pauses = []
         with closing(co.ouvrir(self.cache)) as autre:

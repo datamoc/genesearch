@@ -82,6 +82,20 @@ def build():
         "-Clink-arg=/PDBALTPATH:%_PDB%",
     ]
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags))
+    # Strip host paths embedded by C dependencies (e.g. aws-lc-sys __FILE__) on MSVC.
+    trim = " ".join(
+        f"/d1trimfile:{p}"
+        for p in (
+            f"{REPO}\\",
+            f"{REPO.as_posix()}/",
+            f"{cargo}\\",
+            f"{cargo.as_posix()}/",
+            f"{home}\\",
+            f"{home.as_posix()}/",
+        )
+    )
+    for var in ("CFLAGS", "CXXFLAGS", "CMAKE_C_FLAGS", "CMAKE_CXX_FLAGS"):
+        env[var] = f"{env.get(var, '')} {trim}".strip()
     run("cargo", "build", "--release", "--locked", "--target", TARGET, env=env)
     exe = APP / "target" / TARGET / "release" / "arbre-gpui.exe"
     raw = exe.read_bytes()

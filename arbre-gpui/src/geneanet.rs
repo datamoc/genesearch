@@ -16,8 +16,11 @@ use std::{
 
 use ureq::{Agent, Body, http::Response};
 
-/// Default browser User-Agent sent to Geneanet.
-pub const DEFAULT_BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+use crate::connectors::{Site, Vault, WindowsVault};
+
+/// Default browser User-Agent sent to Geneanet: the connectors' shared
+/// Firefox identity.
+pub const DEFAULT_BROWSER_USER_AGENT: &str = crate::connectors::BROWSER_USER_AGENT;
 
 const SITE: &str = "https://www.geneanet.org";
 const GW: &str = "https://gw.geneanet.org";
@@ -26,7 +29,11 @@ const DEFAULT_PACE: Duration = Duration::from_secs(2);
 pub const BATCH_MEDIA_PACE: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: u32 = 8;
 const MAX_BODY: u64 = 16 * 1024 * 1024;
-const VAULT_SERVICE: &str = "arbre-gpui Geneanet";
+const VAULT_KEY_LOGIN: &str = "username";
+
+fn vault_service() -> String {
+    Site::Geneanet.vault_service()
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -51,40 +58,6 @@ impl fmt::Display for Failure {
 }
 
 pub type Outcome<T> = Result<T, Failure>;
-
-/// Optional storage for the Geneanet account login (never stores the password in plain text).
-pub trait Vault: Send {
-    fn load(&self, key: &str) -> Option<String>;
-    fn store(&self, key: &str, value: Option<&str>);
-}
-
-pub struct WindowsVault;
-
-impl WindowsVault {
-    fn entry(key: &str) -> Option<keyring::Entry> {
-        keyring::Entry::new(VAULT_SERVICE, key).ok()
-    }
-}
-
-impl Vault for WindowsVault {
-    fn load(&self, key: &str) -> Option<String> {
-        Self::entry(key)?.get_password().ok()
-    }
-
-    fn store(&self, key: &str, value: Option<&str>) {
-        let Some(entry) = Self::entry(key) else {
-            return;
-        };
-        match value.filter(|v| !v.is_empty()) {
-            Some(val) => {
-                let _ = entry.set_password(val);
-            }
-            None => {
-                let _ = entry.delete_credential();
-            }
-        }
-    }
-}
 
 pub struct Client {
     agent: Agent,
@@ -151,11 +124,12 @@ impl Client {
     }
 
     pub fn remember_login(&self, username: Option<&str>) {
-        self.vault.store("username", username);
+        self.vault
+            .store(&vault_service(), VAULT_KEY_LOGIN, username);
     }
 
     pub fn remembered_login(&self) -> Option<String> {
-        self.vault.load("username")
+        self.vault.load(&vault_service(), VAULT_KEY_LOGIN)
     }
 
     fn wait_pace(&mut self) {
@@ -360,35 +334,16 @@ pub fn extract_csrf_token(html: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
-
-    struct MemoryVault(Arc<Mutex<HashMap<String, String>>>);
-
-    impl Vault for MemoryVault {
-        fn load(&self, key: &str) -> Option<String> {
-            self.0.lock().ok()?.get(key).cloned()
-        }
-
-        fn store(&self, key: &str, value: Option<&str>) {
-            if let Ok(mut map) = self.0.lock() {
-                match value {
-                    Some(v) => {
-                        map.insert(key.to_string(), v.to_string());
-                    }
-                    None => {
-                        map.remove(key);
-                    }
-                }
-            }
-        }
-    }
+    use crate::connectors::MemoryVault;
 
     #[test]
-    fn default_user_agent_looks_like_desktop_browser() {
+    fn default_user_agent_is_the_shared_firefox_identity() {
+        assert_eq!(
+            DEFAULT_BROWSER_USER_AGENT,
+            crate::connectors::BROWSER_USER_AGENT
+        );
         assert!(DEFAULT_BROWSER_USER_AGENT.starts_with("Mozilla/5.0"));
-        assert!(DEFAULT_BROWSER_USER_AGENT.contains("Chrome/"));
-        assert!(DEFAULT_BROWSER_USER_AGENT.contains("Safari/"));
+        assert!(DEFAULT_BROWSER_USER_AGENT.contains("Firefox/"));
     }
 
     #[test]
@@ -408,13 +363,12 @@ mod tests {
 
     #[test]
     fn vault_remembers_and_clears_username() {
-        let store = Arc::new(Mutex::new(HashMap::new()));
         let client = Client::with(
             SITE,
             GW,
             DEFAULT_BROWSER_USER_AGENT,
             Duration::from_millis(0),
-            Box::new(MemoryVault(store)),
+            Box::new(MemoryVault::new()),
         );
         assert_eq!(client.remembered_login(), None);
         client.remember_login(Some("annesso"));
@@ -425,13 +379,12 @@ mod tests {
 
     #[test]
     fn empty_credentials_rejected_before_network() {
-        let store = Arc::new(Mutex::new(HashMap::new()));
         let mut client = Client::with(
             SITE,
             GW,
             DEFAULT_BROWSER_USER_AGENT,
             Duration::from_millis(0),
-            Box::new(MemoryVault(store)),
+            Box::new(MemoryVault::new()),
         );
         assert!(matches!(client.login("", "secret"), Err(Failure::Other(_))));
         assert!(matches!(

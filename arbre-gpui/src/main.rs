@@ -1,5 +1,6 @@
 mod atlas;
 mod config;
+mod connectors;
 mod edits;
 mod enrich;
 mod filae;

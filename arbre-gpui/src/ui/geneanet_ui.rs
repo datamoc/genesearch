@@ -7,10 +7,16 @@ use gpui::{Context, Div, Entity, Stateful, Window, div, prelude::*, px, rgb};
 use gpui_component::input::{Input, InputState};
 
 use super::{GenealogyApp, theme};
-use crate::geneanet::{Client, DEFAULT_BROWSER_USER_AGENT, Failure};
+use crate::{
+    connectors::{JobBoard, JobStatus, Site, SiteSession, SyncStatus, load_path, save_path},
+    geneanet::{Client, DEFAULT_BROWSER_USER_AGENT, Failure},
+    services::today_iso,
+};
 
 pub(super) struct GeneanetUi {
     client: Arc<Mutex<Client>>,
+    jobs: JobBoard,
+    session: SiteSession,
     username: Entity<InputState>,
     password: Entity<InputState>,
     signed_in: bool,
@@ -37,12 +43,22 @@ impl GeneanetUi {
         });
         Self {
             client: Arc::new(Mutex::new(client)),
+            jobs: JobBoard::new(),
+            session: SiteSession::new(Site::Geneanet),
             username,
             password,
             signed_in: false,
             busy: None,
             message: None,
             preview: None,
+        }
+    }
+
+    pub fn sync_from_db(&mut self, db_path: Option<&std::path::Path>) {
+        if let Some(path) = db_path
+            && let Ok(loaded) = load_path(path, Site::Geneanet)
+        {
+            self.session = loaded;
         }
     }
 }
@@ -62,9 +78,20 @@ impl GenealogyApp {
         if self.geneanet.busy.is_some() {
             return;
         }
+        let job_id = self.geneanet.jobs.enqueue(Site::Geneanet, label).ok();
+        if job_id.is_some() {
+            let _ = self.geneanet.jobs.start_next(Site::Geneanet);
+        }
+        let _ = self.geneanet.session.move_to(SyncStatus::Queued);
+        let _ = self.geneanet.session.move_to(SyncStatus::Running);
+        self.geneanet.session.last_started = Some(today_iso());
+        if let Some(path) = self.database_path.as_deref() {
+            let _ = save_path(&self.geneanet.session, path);
+        }
         self.geneanet.busy = Some(label);
         self.geneanet.message = None;
         let client = Arc::clone(&self.geneanet.client);
+        let jobs = self.geneanet.jobs.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -76,6 +103,29 @@ impl GenealogyApp {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.geneanet.busy = None;
+                let outcome = match &result {
+                    Ok(_) => Ok(format!("{label} — terminé.")),
+                    Err(err) => Err(err.to_string()),
+                };
+                if let Some(id) = job_id {
+                    let _ = jobs.finish(id, outcome.clone());
+                }
+                match outcome {
+                    Ok(msg) => {
+                        let _ = this.geneanet.session.move_to(SyncStatus::Success);
+                        this.geneanet.session.last_completed = Some(today_iso());
+                        this.geneanet.session.last_error = None;
+                        this.geneanet.session.last_report = Some(msg);
+                    }
+                    Err(err) => {
+                        let _ = this.geneanet.session.move_to(SyncStatus::Failed);
+                        this.geneanet.session.last_completed = Some(today_iso());
+                        this.geneanet.session.last_error = Some(err);
+                    }
+                }
+                if let Some(path) = this.database_path.as_deref() {
+                    let _ = save_path(&this.geneanet.session, path);
+                }
                 done(this, result, cx);
                 cx.notify();
             });
@@ -361,6 +411,102 @@ impl GenealogyApp {
             );
         }
 
+        panel = panel.child(self.geneanet_jobs_card());
+
         panel
+    }
+
+    fn geneanet_jobs_card(&self) -> Div {
+        let session = &self.geneanet.session;
+        let status_color = match session.status {
+            SyncStatus::Success => rgb(theme::SUCCESS),
+            SyncStatus::Failed => rgb(theme::DANGER),
+            SyncStatus::Running | SyncStatus::Queued => rgb(theme::TEXT),
+            SyncStatus::Idle => rgb(theme::MUTED),
+        };
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .p(px(14.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(rgb(theme::BORDER))
+            .bg(rgb(theme::SURFACE))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme::TEXT))
+                            .child("Activité & jobs"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(status_color)
+                            .child(format!("État : {}", session.status)),
+                    ),
+            );
+
+        if let Some(err) = &session.last_error {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::DANGER))
+                    .child(format!("Dernière erreur : {err}")),
+            );
+        } else if let Some(report) = &session.last_report {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::MUTED))
+                    .child(report.clone()),
+            );
+        }
+
+        let snapshots = self.geneanet.jobs.snapshots(Site::Geneanet);
+        if snapshots.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(theme::MUTED))
+                    .child("Aucun job lancé dans cette session."),
+            );
+        } else {
+            for job in snapshots.into_iter().take(6) {
+                let color = match job.status {
+                    JobStatus::Success => rgb(theme::SUCCESS),
+                    JobStatus::Failed => rgb(theme::DANGER),
+                    JobStatus::Running | JobStatus::Queued => rgb(theme::TEXT),
+                    JobStatus::Canceled => rgb(theme::MUTED),
+                };
+                let progress = job
+                    .progress
+                    .map(|(done, total)| format!(" ({done}/{total})"))
+                    .unwrap_or_default();
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(12.))
+                        .child(
+                            div()
+                                .text_color(rgb(theme::TEXT))
+                                .child(format!("#{} {}{}", job.id, job.kind, progress)),
+                        )
+                        .child(div().text_color(color).child(job.status.as_str())),
+                );
+            }
+        }
+        card
     }
 }

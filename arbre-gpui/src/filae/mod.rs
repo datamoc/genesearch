@@ -299,6 +299,113 @@ pub fn compare(tree: &Tree, person: PersonId, sheet: &Sheet) -> Vec<Line> {
     lines
 }
 
+// Wired into the Filae view with the batch job (phase 4).
+#[allow(dead_code)]
+/// One linked person in a batch comparison.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchEntry {
+    pub person: PersonId,
+    pub name: String,
+    pub remote_id: String,
+    /// The agreements and differences of the sheet; empty when unread.
+    pub lines: Vec<Line>,
+    /// Why the sheet could not be read or compared, when it could not.
+    pub error: Option<String>,
+}
+
+#[allow(dead_code)]
+/// The report of a batch comparison over the linked persons.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BatchReport {
+    pub entries: Vec<BatchEntry>,
+    /// Persons the privacy gate keeps home.
+    pub skipped: usize,
+}
+
+#[allow(dead_code)]
+impl BatchReport {
+    /// Persons whose sheet was read.
+    pub fn read(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.error.is_none())
+            .count()
+    }
+
+    /// Persons whose sheet could not be read or compared.
+    pub fn failed(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.error.is_some())
+            .count()
+    }
+
+    /// Persons whose sheet disagrees with the base on at least one event.
+    pub fn differing(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.error.is_none() && entry.lines.iter().any(|line| !line.agrees()))
+            .count()
+    }
+}
+
+/// Compares every linked person with their sheet, one request per person.
+/// `read` fetches one sheet: the site client in the app, a fake in tests.
+/// Persons the privacy gate refuses are skipped, a person missing from the
+/// base or a sheet that cannot be read is reported, and neither stops the lot.
+#[allow(dead_code)]
+pub fn compare_linked(
+    tree: &Tree,
+    links: &HashMap<PersonId, String>,
+    mut read: impl FnMut(&str) -> Result<Sheet, Failure>,
+) -> BatchReport {
+    let mut report = BatchReport::default();
+    let mut linked: Vec<(PersonId, String)> = links
+        .iter()
+        .map(|(person, remote)| (*person, remote.clone()))
+        .collect();
+    linked.sort_by_key(|(person, _)| *person);
+    for (person, remote_id) in linked {
+        let Some(local) = tree.person(person) else {
+            report.entries.push(BatchEntry {
+                person,
+                name: String::new(),
+                remote_id,
+                lines: Vec::new(),
+                error: Some("Personne absente de la base.".to_string()),
+            });
+            continue;
+        };
+        if !may_be_sent(tree, person) {
+            report.skipped += 1;
+            continue;
+        }
+        let name = local.full_name.clone();
+        match read(&remote_id) {
+            Ok(sheet) => {
+                let lines = compare(tree, person, &sheet);
+                report.entries.push(BatchEntry {
+                    person,
+                    name,
+                    remote_id,
+                    lines,
+                    error: None,
+                });
+            }
+            Err(failure) => {
+                report.entries.push(BatchEntry {
+                    person,
+                    name,
+                    remote_id,
+                    lines: Vec::new(),
+                    error: Some(failure.to_string()),
+                });
+            }
+        }
+    }
+    report
+}
+
 /// A person who may be alive, or born since 1900, is not sent to the site.
 pub fn may_be_sent(tree: &Tree, person: PersonId) -> bool {
     let recent = tree
@@ -714,5 +821,56 @@ mod tests {
             None
         );
         assert_eq!(sheet_id("https://www.filae.com/tree/map?gedcomId=1"), None);
+    }
+
+    #[test]
+    fn a_batch_compares_the_linked_persons_and_skips_the_private_ones() {
+        let (folder, database) = sample("batch");
+        let tree = Tree::load(&database).unwrap();
+        // Person 1 is linked and readable, person 2's sheet fails, person 3
+        // (born 1950) is kept home by the privacy gate, person 9 is unknown.
+        let links = HashMap::from([
+            (1, ID.to_string()),
+            (2, OTHER.to_string()),
+            (3, ID.to_string()),
+            (9, ID.to_string()),
+        ]);
+        let mut asked = Vec::new();
+        let report = compare_linked(&tree, &links, |id| {
+            asked.push(id.to_string());
+            if id == OTHER {
+                Err(Failure::SignedOut)
+            } else {
+                Ok(remote_sheet())
+            }
+        });
+        // The private person and the unknown one are never asked for.
+        assert_eq!(asked, vec![ID.to_string(), OTHER.to_string()]);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.read(), 1);
+        assert_eq!(report.failed(), 2);
+        assert_eq!(report.differing(), 1);
+        assert_eq!(report.entries.len(), 3);
+        // Entries come out in person order, whatever the map's order.
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .map(|entry| entry.person)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 9]
+        );
+        assert_eq!(report.entries[0].name, "Anne EXEMPLE");
+        assert!(report.entries[0].error.is_none());
+        assert!(!report.entries[0].lines.is_empty());
+        assert_eq!(
+            report.entries[1].error.as_deref(),
+            Some("La session Filae est terminée : reconnectez-vous.")
+        );
+        assert_eq!(
+            report.entries[2].error.as_deref(),
+            Some("Personne absente de la base.")
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 }

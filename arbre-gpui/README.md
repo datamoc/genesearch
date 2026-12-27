@@ -29,7 +29,7 @@ La vue **Filae** (`--vue filae`) met la fiche en ligne à côté de la fiche loc
 - **Relier** : copier l’adresse d’une fiche Filae, puis « Coller l’adresse de la fiche ». Les proches reconnus se relient ensuite d’un clic. Les liens sont dans la table `parametres` (`filae.personne.N`).
 - **Base → Filae** : l’application montre l’ancienne et la nouvelle valeur, envoie après confirmation, puis relit la fiche. Rien ne part pour une personne née depuis 1900 ou peut-être vivante.
 - **Filae → base** : la valeur entre avec une preuve de niveau B. L’ancienne valeur est notée dans `research_log`.
-- **Arrêt** : au premier avertissement, refus ou captcha, la session est oubliée et plus rien n’est envoyé. Le client envoie un user-agent de navigateur.
+- **Arrêt** : au premier avertissement, refus ou captcha, la session est oubliée et plus rien n’est envoyé. Le client envoie le user-agent de Firefox (identité partagée par tous les connecteurs, `connectors::BROWSER_USER_AGENT`).
 
 Les conditions de Filae prévoient un accès par navigateur : l’usage de ce connecteur est un choix de l’abonné. Geneanet protège ses arbres par un contrôle anti-robot ; l’échange passe par le presse-papiers ou par GEDCOM.
 

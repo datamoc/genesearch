@@ -14,11 +14,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ureq::{Agent, Body, http::Response};
 
+use crate::connectors::{Site, Vault, WindowsVault};
+
 const CONNECT: &str = "https://connect.filae.com";
 const SITE: &str = "https://www.filae.com";
 const CLIENT_ID: &str = "filaereact";
 const SCOPE: &str = "openid profile email offline_access";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const USER_AGENT: &str = crate::connectors::BROWSER_USER_AGENT;
 const PACE: Duration = Duration::from_secs(1);
 const MAX_REDIRECTS: usize = 8;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
@@ -47,51 +49,13 @@ impl fmt::Display for Failure {
 
 type Outcome<T> = Result<T, Failure>;
 
-/// Keeps the refresh token between two launches; the password is never kept.
-pub trait Vault: Send {
-    fn load(&self) -> Option<String>;
-    fn store(&self, token: Option<&str>);
-}
+/// The refresh token is kept in the connectors' shared vault, under the
+/// service and key that name the historical `session-N` parts: sessions
+/// stored by the previous client keep working.
+const VAULT_KEY: &str = "session";
 
-/// Windows Credential Manager. Its entries are limited to 2,560 bytes, so a
-/// long token is cut into numbered parts.
-pub struct WindowsVault;
-
-const VAULT_SERVICE: &str = "arbre-gpui Filae";
-const VAULT_PART: usize = 1000;
-const VAULT_PARTS: usize = 12;
-
-impl WindowsVault {
-    fn entry(part: usize) -> Option<keyring::Entry> {
-        keyring::Entry::new(VAULT_SERVICE, &format!("session-{part}")).ok()
-    }
-}
-
-impl Vault for WindowsVault {
-    fn load(&self) -> Option<String> {
-        let parts = (0..VAULT_PARTS)
-            .map_while(|part| Self::entry(part)?.get_password().ok())
-            .collect::<String>();
-        (!parts.is_empty()).then_some(parts)
-    }
-
-    fn store(&self, token: Option<&str>) {
-        for part in 0..VAULT_PARTS {
-            if let Some(entry) = Self::entry(part) {
-                let _ = entry.delete_credential();
-            }
-        }
-        let token = token.unwrap_or_default();
-        if !token.is_ascii() || token.len() > VAULT_PART * VAULT_PARTS {
-            return;
-        }
-        for (part, start) in (0..token.len()).step_by(VAULT_PART).enumerate() {
-            let end = (start + VAULT_PART).min(token.len());
-            if let Some(entry) = Self::entry(part) {
-                let _ = entry.set_password(&token[start..end]);
-            }
-        }
-    }
+fn vault_service() -> String {
+    Site::Filae.vault_service()
 }
 
 struct Access {
@@ -132,14 +96,14 @@ impl Client {
 
     pub fn sign_out(&mut self) {
         self.access = None;
-        self.vault.store(None);
+        self.vault.store(&vault_service(), VAULT_KEY, None);
         // The cookies go with the agent.
         self.agent = agent();
     }
 
     /// Opens the session kept from the previous launch, if there is one.
     pub fn resume(&mut self) -> Outcome<bool> {
-        let Some(token) = self.vault.load() else {
+        let Some(token) = self.vault.load(&vault_service(), VAULT_KEY) else {
             return Ok(false);
         };
         match self.exchange(&[
@@ -282,7 +246,7 @@ impl Client {
             until: Instant::now() + Duration::from_secs(seconds.saturating_sub(30)),
         });
         if let Some(refresh) = answer["refresh_token"].as_str() {
-            self.vault.store(Some(refresh));
+            self.vault.store(&vault_service(), VAULT_KEY, Some(refresh));
         }
         Ok(())
     }
@@ -447,10 +411,10 @@ mod tests {
     struct Memory(Arc<Mutex<Option<String>>>);
 
     impl Vault for Memory {
-        fn load(&self) -> Option<String> {
+        fn load(&self, _service: &str, _key: &str) -> Option<String> {
             self.0.lock().unwrap().clone()
         }
-        fn store(&self, token: Option<&str>) {
+        fn store(&self, _service: &str, _key: &str, token: Option<&str>) {
             *self.0.lock().unwrap() = token.map(str::to_string);
         }
     }
@@ -552,7 +516,10 @@ mod tests {
         let vault = Memory::default();
         let mut client = client(&address, &vault);
         client.sign_in(" Nom@Exemple.fr ", "bon").unwrap();
-        assert_eq!(vault.load().as_deref(), Some("suite"));
+        assert_eq!(
+            vault.load("arbre-gpui Filae", "session").as_deref(),
+            Some("suite")
+        );
         assert_eq!(client.get("tree/person").unwrap(), json!({"lu": true}));
         let seen = seen.lock().unwrap();
         let last = seen.last().unwrap().to_lowercase();
@@ -600,7 +567,7 @@ mod tests {
         ] {
             let (address, seen) = server(answer);
             let vault = Memory::default();
-            vault.store(Some("suite"));
+            vault.store("arbre-gpui Filae", "session", Some("suite"));
             let mut client = client(&address, &vault);
             client.access = Some(Access {
                 token: "jeton".into(),

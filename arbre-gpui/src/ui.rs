@@ -177,7 +177,8 @@ impl GenealogyApp {
             None => crate::records::Records::build(&tree, std::path::Path::new(".")),
         };
         let filae = filae_ui::FilaeUi::new(database_path.as_deref(), window, cx);
-        let geneanet = geneanet_ui::GeneanetUi::new(window, cx);
+        let mut geneanet = geneanet_ui::GeneanetUi::new(window, cx);
+        geneanet.sync_from_db(database_path.as_deref());
         let proof_index = crate::view_model::ProofIndex::build(&tree);
         let coherence_alerts = crate::view_model::coherence_alerts(&tree);
         let focus = cx.focus_handle();

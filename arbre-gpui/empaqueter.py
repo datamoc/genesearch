@@ -77,17 +77,22 @@ def build():
         f"--remap-path-prefix={REPO}=genesearch",
         f"--remap-path-prefix={cargo}=cargo",
         f"--remap-path-prefix={rustup}=rustup",
+        f"--remap-path-prefix={home}=home",
         "-Ctarget-feature=+crt-static",
         "-Clink-arg=/PDBALTPATH:%_PDB%",
     ]
     env = dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags))
     run("cargo", "build", "--release", "--locked", "--target", TARGET, env=env)
     exe = APP / "target" / TARGET / "release" / "arbre-gpui.exe"
-    content = exe.read_bytes().lower()
+    raw = exe.read_bytes()
+    content = raw.lower()
     for private in {str(home), str(REPO), home.as_posix(), REPO.as_posix()}:
         for encoding in ("utf-8", "utf-16-le"):
-            if private.lower().encode(encoding) in content:
-                sys.exit(f"L'exécutable contient un chemin du poste : {private}")
+            needle = private.lower().encode(encoding)
+            pos = content.find(needle)
+            if pos != -1:
+                sample = raw[max(0, pos - 10):pos + 120].decode(encoding, errors="replace")
+                sys.exit(f"L'exécutable contient un chemin du poste : {private} ({encoding}) -> {sample!r}")
     return exe
 
 

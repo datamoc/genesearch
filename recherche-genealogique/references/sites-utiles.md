@@ -60,6 +60,8 @@ Les adresses changent ; si une adresse ne répond plus, cherche le nom du site. 
 - **Archives départementales de la Moselle et du Bas-Rhin** : chercher le site du département.
 - **FamilySearch** couvre de nombreux registres allemands. **Archion** (archion.de, payant) pour les registres protestants allemands, **Matricula Online** (data.matricula-online.eu, gratuit) pour les registres catholiques (Allemagne, Autriche, Pologne).
 - **Ortsfamilienbücher** (online-ofb.de, gratuit, HTML lisible directement) : livres des familles de village compilés par des bénévoles (Sarre, Rhénanie, Allemagne).
+- **Sarre** : **Landesarchiv Saarland** (bestaende-landesarchiv.saarland.de), **ASF** (saargenealogie.de, société généalogique régionale), **Bistumsarchiv Trier / Speyer** (paroissiaux catholiques) et **Archiv der Evangelischen Kirche im Rheinland** (via Archion).
+- **Luxembourg** : **ANLux** (archives.services-publics.lu — état civil 1795–1920, tables décennales, recensements, notaires, dénombrements de feux ; remplace `query.anlux.lu`), **Matricula Online** (data.matricula-online.eu/de/LU/luxemburg/ — paroissiaux catholiques avant 1795) et **FamilySearch** (1601–1948).
 - **Début de l'état civil allemand (*Standesamt*)** : Rhénanie dès **1798** (influence française), Prusse **1874**, Bavière et ensemble de l'Empire **1876**.
 - **Belgique & Pays-Bas** : **Archives de l'État en Belgique** (agatha.arch.be, compte gratuit ; *registres de population* depuis 1846) et **OpenArchieven** (openarchieven.nl, utile aussi pour les Églises wallonnes).
 - Les communes de Sarre et du Palatinat voisines de la Moselle apparaissent souvent dans les arbres : les noms de lieux ont des graphies françaises et allemandes.

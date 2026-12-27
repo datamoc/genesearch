@@ -28,7 +28,15 @@ def parse_year(text):
     m = YEAR_RE.search(text)
     if not m:
         return None
-    return int(m.group(1)), bool(APPROX_RE.search(text))
+    upper = text.upper()
+    qual = "exact"
+    if re.search(r"\b(AFT|APR[ÈE]S)\b", upper):
+        qual = "aft"
+    elif re.search(r"\b(BEF|AVANT)\b", upper):
+        qual = "bef"
+    elif APPROX_RE.search(text):
+        qual = "approx"
+    return int(m.group(1)), qual != "exact", qual
 
 
 def load_db(db_path: Path):
@@ -138,7 +146,7 @@ def audit(persons, parents_of, rel_cert, birth_cert, root: int):
                 anomalies.append(
                     f"#{par} {persons[par]['name']} avait {age} ans à la naissance de #{child} {persons[child]['name']}"
                 )
-        if cb and pd:
+        if cb and pd and pd[2] != "aft":
             slack = 3 if (cb[1] or pd[1]) else 0
             if cb[0] > pd[0] + (0 if is_mother else 1) + slack:
                 anomalies.append(

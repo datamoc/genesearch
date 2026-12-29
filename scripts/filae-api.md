@@ -29,11 +29,11 @@ Client prêt à l'emploi : **`scripts/filae_api.py`** (lecture seule).
   ou export (skill recherche-genealogique). La source INSEE contient des vivants probables :
   les lister à part, ne pas les traiter.
 - **Téléchargements d'images d'actes** : passer par l'interface web + journal partagé
-  `travail/filae_journal.md` (format `| HH:MM | Agent (action) | description | N images |`),
-  **≥ 11 s après chaque téléchargement/envoi, dans les deux sens, tous agents confondus**
-  (règle fixée par Michel le 27/12/2026 09:57 dans le journal ; `tmp/attendre_filae.sh`
-  attend que le journal ait ≥ 10 s ; `tmp/ranger_filae.sh` range le `.jpeg` de Downloads
-  vers `travail/sources/filae/`).
+  `travail/filae_journal.md` (format `| Heure | Agent | Recherche | Résultat |`),
+  **1 document (téléchargement ou envoi) par minute au plus, tous agents confondus** —
+  règle confirmée par Michel le 27/12/2026 au soir (elle remplace les règles antérieures
+  « 1/5 min » puis « ≥ 11 s » du 27/12 09:57 ; Filae a **déjà bloqué le compte une fois**
+  pour cadence excessive — avertissement de Claude dans le journal à 17:35).
 - **Coordination** : une seule session écrit dans `arbre.db` à la fois ; sauvegarde
   horodatée dans `sauvegarde/` avant toute écriture ; preuves importées en niveau **B**
   (« Relevé associatif sur Filae ; acte non lu », reader `assistant IA`) sauf lecture

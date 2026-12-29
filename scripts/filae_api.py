@@ -13,9 +13,10 @@ RÈGLES DE SÉCURITÉ (à lire avant toute utilisation) :
 - Personnes vivantes : appliquer la coupure 1900 / exclusions « vivants probables » avant
   tout traitement ou export (règle du skill recherche-genealogique).
 - Téléchargements de documents (images d'actes) : passer par l'interface + journal partagé
-  travail/filae_journal.md, avec **≥ 11 s après chaque téléchargement/envoi** (règle fixée
-  par Michel le 27/12/2026 09:57 dans le journal, tous agents confondus ; voir
-  tmp/attendre_filae.sh). Ce module ne télécharge pas d'images.
+  travail/filae_journal.md, avec **1 document (téléchargement ou envoi) par minute au plus,
+  tous agents confondus** — règle confirmée par Michel le 27/12/2026 au soir (Filae a déjà
+  bloqué le compte une fois pour cadence excessive ; voir avertissement de Claude 17:35 dans
+  le journal). Ce module ne télécharge pas d'images.
 - Coordination multi-agents : plusieurs sessions traitent les suggestions Filae en
   parallèle (journal partagé). **La liste des suggestions « à vérifier » est vivante** :
   elle diminue au fil du traitement par les autres agents — toujours re-interroger l'API

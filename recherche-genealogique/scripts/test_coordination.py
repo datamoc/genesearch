@@ -625,11 +625,22 @@ coord.merge('alice')
             stdout, stderr = process.communicate(timeout=30)
             results.append((agent, process.returncode, stdout, stderr))
         winners = [result for result in results if result[1] == 0]
-        self.assertEqual(len(winners), 1, results)
+        # A fast winner may exit before a sibling checks its PID, so a sibling
+        # can legitimately recover the now-orphaned lock. Exactly one process
+        # may acquire the lock without recovery; any other exit-0 must report
+        # recovered=True.
+        fresh_winners = [
+            result for result in winners
+            if not json.loads(result[2]).get("recovered")
+        ]
+        self.assertEqual(len(fresh_winners), 1, results)
         for _agent, code, stdout, _stderr in results:
+            payload = json.loads(stdout)
             if code:
-                self.assertEqual(json.loads(stdout)["code"], "agents.lock_busy")
-        release_lock(self.coord, winners[0][0], "site:example.org")
+                self.assertEqual(payload["code"], "agents.lock_busy")
+            elif not payload.get("recovered"):
+                self.assertEqual(_agent, fresh_winners[0][0])
+        release_lock(self.coord, winners[-1][0], "site:example.org")
 
     def test_interprocess_disjoint_merges(self):
         alice = self.coord.checkout("alice")

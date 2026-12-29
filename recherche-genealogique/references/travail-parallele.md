@@ -57,7 +57,7 @@ python scripts/genealogie.py agents arbre.db lock release alice browser:chrome-p
 
 Ces verrous ne donnent aucune permission d'accès. Les robots.txt, captchas,
 comptes, cadences et accords humains restent applicables. En particulier, la
-cadence IIIF partagée de `consulter.py` et la limite Filae d'un document par minute
+cadence IIIF partagée de `consulter.py` et la limite Filae d'un document toutes les 10 secondes
 ne sont pas remplacées par ce mécanisme.
 
 ### 2. Créer une copie de travail

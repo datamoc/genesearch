@@ -65,7 +65,7 @@ python scripts/chrome_cdp.py click X Y                 # clic gauche à (X, Y)
 python scripts/chrome_cdp.py screenshot SORTIE         # capture PNG du viewport
 ```
 
-Garde-fous : ne jamais lire les cookies du profil Chrome principal, ne jamais saisir de mot de passe, une seule page à la fois au rythme d'un lecteur, s'arrêter au premier captcha / blocage / HTTP 429, et sur Filae ne pas dépasser **1 document téléchargé ou envoyé par minute** (cadence demandée par l'utilisateur le 25/12/2026 à 16 h 19).
+Garde-fous : ne jamais lire les cookies du profil Chrome principal, ne jamais saisir de mot de passe, une seule page à la fois au rythme d'un lecteur, s'arrêter au premier captcha / blocage / HTTP 429, et sur Filae ne pas dépasser **1 document téléchargé ou envoyé toutes les 10 secondes** (cadence mise à jour par l'utilisateur le 29/12/2026).
 
 ### Ressources ouvertes et MCP
 

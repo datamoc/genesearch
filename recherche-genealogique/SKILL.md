@@ -3,7 +3,7 @@ name: recherche-genealogique
 description: Genealogy and family-history research with proof levels (A record read, B notice or tree, C deduction), named sources and human help for hard-to-read records. Use when the user researches ancestors, a person's death, spouse or children, verifies a record or an AI answer that looks unsourced, backs up, imports or rebuilds a family tree (Geneanet, GEDCOM), asks "what do we do today?", wants to prove facts, go back a branch, find missing people, spot patterns in occupations or places, estimate kinship, or look for the heirs of an estate. / Enquête généalogique (état civil, actes, recensements, hypothèques, presse, Léonore, Geneanet, Gallica, archives, arbre, GEDCOM, sauvegarde, preuves, parenté, recherche d'héritiers, succession, dévolution). Répondre dans la langue de l'utilisateur.
 license: MIT
 metadata:
-  version: "0.14.0"
+  version: "0.14.1"
 compatibility: Fonctionne avec tout assistant IA (conversation seule, document partagé, poste de travail). Facultatif - navigateur piloté, exécution de Python 3.8+ (scripts à bibliothèque standard, reportlab pour le PDF).
 ---
 
@@ -27,7 +27,7 @@ Les scripts parlent français, anglais et allemand : ajoute `--lang fr|en|de` (o
    - **C – déduction** : conclusion tirée de plusieurs indices, à dire comme telle.
    - **B− – non lu** : information tirée d'un extrait de moteur de recherche dont tu n'as pas ouvert la page. Elle sert de piste, jamais d'affirmation : ne conseille pas à l'utilisateur de la reprendre telle quelle dans un article ou une conférence.
 
-   Un arbre en ligne nommé peut étayer **B**, mais ne devient jamais **A** sans lecture de la pièce originale. La **tradition familiale** se consigne comme piste à recouper dans le journal ou les notes, pas comme preuve A/B autonome ; une notice secondaire nommée qui la rapporte peut, elle, être **B**. La connaissance directe de l'utilisateur (ou d'un proche vivant) sur ses propres parents et grands-parents compte comme **B**, sauf contradiction.
+   Un arbre en ligne nommé **qui cite une source vérifiable** (registre, cote, livre, transcription) peut étayer **B**, mais ne devient jamais **A** sans lecture de la pièce originale. Plusieurs arbres en ligne **sans source citée** qui convergent (souvent par copie mutuelle) comptent pour **une seule allégation** et restent de niveau **C** (piste à vérifier), pas **B**. La **tradition familiale** se consigne comme piste à recouper dans le journal ou les notes, pas comme preuve A/B autonome ; une notice secondaire nommée qui la rapporte peut, elle, être **B**. La connaissance directe de l'utilisateur (ou d'un proche vivant) sur ses propres parents et grands-parents compte comme **B**, sauf contradiction.
 
    Des sources qui se recopient (Wikipédia, Wikidata, notices reprenant la même étude) comptent pour **une seule** source. Deux notices concordantes ne valent pas deux preuves.
 
@@ -88,6 +88,15 @@ Où chercher, par période et par lieu (Paris et ses particularités, Rhône, L�
   cible `event_id` / `relation_id` n'est pas convertie en `readings` / `claims` ;
   la table `evidence` d'origine est conservée. Vérifie les comptages et ne déclare
   pas que toutes les preuves ont été converties sans cette comparaison.
+
+## Reprise sur base mobile et contrôles locaux
+
+- **Rebase avant réutilisation.** Une base et ses outils peuvent changer pendant la séance. Avant de réutiliser un rapport, des IDs, des comptes ou un checkout, revérifie le hash fichier, le hash logique si disponible, `schema_version`, les verrous et les hashs des scripts. Un ancien constat reste historique tant qu'il n'a pas été rebase sur l'état courant.
+- **Scripts officiels d'abord.** Pour lire, comparer, sauvegarder, fusionner ou vérifier une base, utilise les scripts du projet et leurs options documentées. N'improvise pas de SQL manuel ou de Python inline pour remplacer une fusion ou un contrôle. Si un outil manque, demande un helper visible, avec gardes, tests et revue ; ne contourne jamais un refus d'approbation.
+- **Mesure des maillons.** `controle_ascendance.py` donne la couverture A ; `audit_goulots.py --root ID --limit 100 --json` liste les maillons sans A et leur meilleur niveau — augmente `--limit` si nécessaire. `relation_sans_preuve` ne couvre pas tous les liens non A : des preuves B ou C peuvent exister. Ne déduis jamais une parenté ou une union du seul graphe.
+- **Périmètres et réfutations.** Ne compare que des périmètres identiques : `relation_sans_preuve` couvre toutes les relations de la base, alors que `controle_ascendance.py` ne porte que sur les liens parent de la racine et exclut les liens privés. Dans la version actuelle, `audit_goulots.py` ne filtre pas les notes `[RÉFUTÉ…]`, contrairement à `controle_ascendance.py` : `relation_cert='A'` ne suffit donc pas ; vérifie les marqueurs et l'acte avant de conclure, et revérifie ce filtre après toute mise à jour de l'outil.
+- **Après toute écriture ou fusion.** Conserve source, référence, niveau, `research_log` et sauvegarde ; vérifie les lignes réelles, `verify-log`, l'intégrité et les clés étrangères, la structure et les audits. Après une fusion, vérifie aussi l'égalité logique live/work avec les scripts officiels. Distingue hash fichier et hash logique. Tout contrôle non exécuté est marqué « non exécuté / not_run » dans le rapport de contrôle ou la note de suivi, avec sa raison ; n'invente pas de valeur `research_log.outcome` non documentée.
+- **Négatifs et confidentialité.** Précise les tables et champs couverts par une recherche négative : absence dans ces champs n'est pas absence absolue. Le champ `prive` recopié par un audit n'est pas une classification fiable ; applique séparément les règles sur les vivants avant recherche d'actes, export ou partage.
 
 ## Outils et limites
 

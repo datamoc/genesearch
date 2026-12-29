@@ -17,6 +17,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+from schema_utils import ensure_current_schema
+
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
 
@@ -65,7 +67,9 @@ def importer_csv(csv_path: Path, db_path: Path, label: str = None, ajouter: bool
     label = label or f"Import CSV ({csv_path.name})"
     conn = sqlite3.connect(str(db_path))
     try:
-        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        ensure_current_schema(
+            conn, SCHEMA_PATH.read_text(encoding="utf-8"), CsvImportError
+        )
         cur = conn.cursor()
 
         cur.execute(

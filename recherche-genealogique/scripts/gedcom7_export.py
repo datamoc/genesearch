@@ -27,6 +27,7 @@ from gedcom_texte import (  # noqa: E402
     QUAY, TAGS, build_families, clean, identifiants, mariages_par_famille,
 )
 from i18n import tr  # noqa: E402
+from schema_utils import main_db_path as _chemin_base  # noqa: E402
 
 SCHEMA_EXT = [
     ("_CERT", "https://genesearch.local/ged7/cert"),
@@ -73,10 +74,6 @@ def _entete(complet: bool) -> list:
         for tag, uri in SCHEMA_EXT:
             lines.append(f"2 TAG {tag} {uri}")
     return lines
-
-
-def _chemin_base(conn) -> str:
-    return next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
 
 
 def _ecrire_sortie(lines: list, out_path: Path, masque: Masque) -> None:

@@ -4,15 +4,11 @@
 Usage : python synthese_a_sans_transcription.py ANCIEN.json NOUVEAU.json SORTIE.json
 Le JSON local contient uniquement des comptes et des IDs.
 """
-import hashlib
+from hash_utils import sha256
 import json
 import sys
 from collections import Counter
 from pathlib import Path
-
-
-def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def proof_rows(report):

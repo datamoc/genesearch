@@ -7,7 +7,6 @@ text in the chosen language. Living people are excluded by default; see the help
 import html
 import re
 import sys
-import unicodedata
 from datetime import date
 from pathlib import Path
 
@@ -15,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import i18n  # noqa: E402
 from analyse_arbre import Tree, cmd_anomalies, quiet  # noqa: E402
 from i18n import tr  # noqa: E402
+from schema_utils import fold  # noqa: E402
 
 
 
@@ -26,12 +26,6 @@ def status_label(status):
     """Translate the stored status of a help request (stored in French: ouverte, faite)."""
     label = tr(f"rep.status.{status}")
     return status if label == f"rep.status.{status}" else label
-
-
-def fold(text):
-    """Minuscules sans accents, pour comparer des noms sans tenir compte de la casse ni des accents."""
-    decomposed = unicodedata.normalize("NFD", text or "")
-    return "".join(c for c in decomposed if unicodedata.category(c) != "Mn").lower()
 
 
 def living_people(tree, current_year):

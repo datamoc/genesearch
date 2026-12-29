@@ -12,9 +12,10 @@ import json
 import re
 import sqlite3
 import sys
-import unicodedata
 from collections import Counter, defaultdict, deque
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+from schema_utils import fold as _fold, resolve_root as _resolve_root  # noqa: E402
 
 MONTH_NAMES = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -36,8 +37,7 @@ TRADE_FAMILIES = (
 
 
 def fold(text: str) -> str:
-    norm = unicodedata.normalize("NFD", (text or "").strip())
-    return "".join(c for c in norm if unicodedata.category(c) != "Mn").lower()
+    return _fold(text, strip=True)
 
 
 def exact_year(text):
@@ -101,16 +101,7 @@ def primary_first_name(given_names, full_name):
 
 
 def resolve_root(cur, root_arg):
-    if root_arg is not None:
-        return root_arg
-    try:
-        row = cur.execute("SELECT valeur FROM parametres WHERE cle='racine_person_id'").fetchone()
-        if row and str(row[0]).isdigit():
-            return int(row[0])
-    except sqlite3.OperationalError:
-        pass
-    row = cur.execute("SELECT id FROM persons ORDER BY id LIMIT 1").fetchone()
-    return row[0] if row else None
+    return _resolve_root(cur, root_arg, allow_missing_table=True, require_person=False)
 
 
 def compute(db_path: Path, root_id=None, top: int = 10):

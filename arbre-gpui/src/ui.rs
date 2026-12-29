@@ -709,6 +709,10 @@ impl GenealogyApp {
             _ => false,
         };
         let multiple_spouses = spouses.len() > 1;
+        let has_union_children = multiple_spouses
+            && spouses
+                .iter()
+                .any(|spouse| !self.tree.union_children(spouse.relation_id).is_empty());
         let current_card = self.person_card(person_id, None, "current", true, cx);
         let current_view = match spouses {
             [spouse] => {
@@ -773,13 +777,18 @@ impl GenealogyApp {
                 )
             })
             .when(multiple_spouses, |this| {
+                let message = if has_union_children {
+                    "Plusieurs unions : voir le détail de chaque conjoint pour les enfants rattachés par union."
+                } else {
+                    "Plusieurs unions : aucun enfant n’est rattaché arbitrairement à un couple."
+                };
                 this.child(
                     div()
                         .max_w(px(720.))
                         .pt_2()
                         .text_xs()
                         .text_color(rgb(theme::MUTED))
-                        .child("Plusieurs unions : aucun enfant n’est rattaché arbitrairement à un couple."),
+                        .child(message),
                 )
             })
             .child(

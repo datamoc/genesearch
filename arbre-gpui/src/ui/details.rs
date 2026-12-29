@@ -204,6 +204,36 @@ impl GenealogyApp {
         let name = self.tree.person(other)?.full_name.clone();
         let level = self.proof_index.relation_level(relative.relation_id);
         let (label, color) = (level.short_label().to_string(), proof_color(level));
+        let link_meta = match role {
+            "PARENT" | "ENFANT" => self
+                .tree
+                .parentage_type(relative.relation_id)
+                .filter(|kind| !kind.eq_ignore_ascii_case("inconnu"))
+                .map(|kind| format!("Filiation : {kind}")),
+            "CONJOINT" => {
+                let mut parts = Vec::new();
+                if let Some(details) = self.tree.union_details(relative.relation_id) {
+                    parts.push(details.union_type.clone());
+                    if let Some(date) = details.date_text.as_deref().filter(|s| !s.is_empty()) {
+                        parts.push(date.to_string());
+                    }
+                    if let Some(place) = details.place.as_deref().filter(|s| !s.is_empty()) {
+                        parts.push(place.to_string());
+                    }
+                }
+                let child_count = self.tree.union_children(relative.relation_id).len();
+                if child_count > 0 {
+                    let noun = if child_count == 1 {
+                        "enfant rattaché"
+                    } else {
+                        "enfants rattachés"
+                    };
+                    parts.push(format!("{child_count} {noun}"));
+                }
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            }
+            _ => None,
+        };
         let proofs = self
             .tree
             .relation_evidence(relative.relation_id)
@@ -234,6 +264,15 @@ impl GenealogyApp {
                         .child(div().min_w_0().text_sm().child(name))
                         .child(theme::pill(label, color)),
                 )
+                .when_some(link_meta, |this, meta| {
+                    this.child(
+                        div()
+                            .mt_1()
+                            .text_xs()
+                            .text_color(rgb(theme::MUTED))
+                            .child(meta),
+                    )
+                })
                 .children(proofs),
         )
     }

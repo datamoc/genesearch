@@ -16,7 +16,7 @@ Usage :
 sauvegarde SQLite dans tmp/, écrit en transaction courte, ajoute une entrée
 research_log et vérifie que seules sources.local_file et research_log changent.
 """
-import hashlib
+from hash_utils import sha256
 import shutil
 import sqlite3
 import sys
@@ -32,14 +32,6 @@ REGLES = [
     ("sauvegardes/2026-12-23_annesso/", "travail/2026-12-23_annesso/"),
     ("sauvegardes/2026-12-24_storyboard_thais/", "travail/2026-12-24_storyboard_thais/"),
 ]
-
-
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for bloc in iter(lambda: f.read(1 << 20), b""):
-            h.update(bloc)
-    return h.hexdigest()
 
 
 def reecrire_valeur(valeur):

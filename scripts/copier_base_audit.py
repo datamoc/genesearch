@@ -4,17 +4,9 @@ Usage : python copiér_base_audit.py <base.db> <copie.db>
 Lecture seule sur la source ; la copie reçoit un backup SQLite complet.
 Empreintes SHA-256 imprimées pour la source et la copie.
 """
-import hashlib
+from hash_utils import sha256
 import sqlite3
 import sys
-
-
-def sha256(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for bloc in iter(lambda: f.read(1 << 20), b""):
-            h.update(bloc)
-    return h.hexdigest()
 
 
 def main():

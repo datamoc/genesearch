@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-import hashlib
+from hash_utils import sha256
 import json
 from pathlib import Path
 import re
@@ -32,14 +32,6 @@ GW_MEMBER = "annesso_2026-12-23.gw"
 def read_member(path: Path, member: str) -> str:
     with ZipFile(path) as archive:
         return archive.read(member).decode("utf-8-sig")
-
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def tag_paths(nodes, prefix=""):

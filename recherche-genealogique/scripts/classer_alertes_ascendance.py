@@ -8,20 +8,12 @@ la console ne donne que des comptes et des IDs. Un mariage ne transforme pas les
 parents du conjoint en ancêtres directs. Classes : direct, ascendance_conjoint,
 descendance_directe, partiel, hors_perimetre et relation_introuvable.
 """
-import hashlib
+from schema_utils import sha256
 import json
 import sqlite3
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def main():

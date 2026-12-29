@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from gedcom_masque import FuiteDetectee, Masque  # noqa: E402
 from gedcom_texte import build_families, clean, mariages_par_famille  # noqa: E402
 from i18n import tr  # noqa: E402
+from schema_utils import main_db_path as _chemin_base  # noqa: E402
 
 NS = "http://gramps-project.org/xml/1.7.1/"
 EVENT_TYPES = {
@@ -35,10 +36,6 @@ EVENT_TYPES = {
     "recensement": "Census",
 }
 CONFIDENCE = {"A": "3", "B": "2", "C": "1"}
-
-
-def _chemin_base(conn) -> str:
-    return next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
 
 
 def _controler_xml(xml_bytes: bytes, masque: Masque) -> None:

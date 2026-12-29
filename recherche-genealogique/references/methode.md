@@ -40,6 +40,12 @@ Commence par ce qui est peu coûteux et très discriminant, puis élargis. Entre
 - **Changement de lieu.** Si la dernière adresse connue est ancienne, cherche un déménagement vers la capitale, vers un enfant, ou une retraite en région. Les hypothèques et les recensements postérieurs servent à le repérer.
 - **Grandes villes.** Pas de table décennale partout. Quand l'on connaît l'arrondissement ou la période, la table annuelle de l'arrondissement suffit (voir `sources-france.md`).
 
+## 2 bis. Guide régional, famille entière et frontières
+
+- **Avant d'attaquer une nouvelle région**, rédige un mini-guide : début des registres civils et religieux, langues et écritures, délais de communicabilité, pertes/destructions, lieu de conservation actuel, meilleures bases gratuites et associations.
+- **Lis toute la famille** : l'acte d'un frère ou d'une sœur donne souvent un lieu d'origine, un métier ou un parent absent de l'acte de notre ancêtre.
+- **Vérifie les frontières et paroisses à l'année exacte** : un village a pu changer de commune, de canton, de département ou de pays ; interroge le dépôt compétent pour cette année-là.
+
 ## 3. Cas d'école (sans en donner la solution)
 
 Un industriel né dans le Rhône en 1866, dont la société est reprise en 1931, a un dossier Léonore à ligne de décès vide, pas de décès dans les tables de sa naissance ni de son ancien domicile, pas d'indication dans sa mention marginale. La résolution passe par plusieurs pivots enchaînés : domicile lors du dernier recensement, famille proche, mutations de biens, puis une base d'index de recensements interrogée par le nom de l'épouse, qui était indexée alors que le mari ne l'était pas. Retiens le schéma : une seule piste directe échoue presque toujours ; c'est l'enchaînement et l'essai du nom d'un proche qui aboutit.
@@ -50,6 +56,8 @@ Une réponse « trouvée instantanément » qui donne le lieu de décès sans po
 
 Arrête et rends compte quand : la prochaine piste exige des images que seul un humain peut consulter, ou un compte que tu n'as pas, ou plus de trois pistes consécutives sont négatives sans nouvelle hypothèse. Présente alors l'état des connaissances, les négatifs, et la demande d'aide la plus rentable.
 
+Une **branche est terminée** uniquement quand tu peux nommer **l'acte exact** qui la prolongerait et **pourquoi** tu ne peux pas le lire maintenant : **perdu**, **clos**, **non numérisé** ou **en attente de l'humain**. Si l'acte n'est pas en ligne, rédige un **courrier type prêt à envoyer** dans la langue de l'archive (personne, type d'acte, lieu, années, cote, question sur le tarif), sans rien envoyer, commander ni payer sans accord.
+
 ## 5. Contrôles qualité (travail assisté par IA / multi-agents)
 
 Bonnes pratiques issues des retours d'expérience communautaires (voir `sites-utiles.md § 10`) :
@@ -58,5 +66,6 @@ Bonnes pratiques issues des retours d'expérience communautaires (voir `sites-ut
 2. **Relecture à l'aveugle par un second agent / modèle** (*`genealogy-harness`*) : lorsqu'une filiation critique repose sur **un seul document manuscrit**, fais relire la page par un autre modèle **sans lui donner la réponse attendue**, afin d'éviter le biais de confirmation (notamment sur la fin d'un patronyme ou le dernier chiffre d'une année).
 3. **Ne jamais rejeter une piste sur une seule date divergente** : un arbre en ligne ou un jugement supplétif peut se tromper d'année (ex. *Jean Antoine BIRON* : jugement de 1815 indiquant `15/07/1790`, acte original de Cassuéjouls au `15/07/1792`). Croise toujours conjoint, parents, hameau et **mentions marginales**.
 4. **Lecture obligatoire de tout document téléchargé** : un scan ou un relevé enregistré en local n'est pas « traité » tant que ce que **chaque page** contient (*y compris « rien trouvé »*) n'a pas été consigné dans le journal ou dans `consulter.py`.
-5. **Verrou par site** : paralléliser sur des sites différents est acceptable ; sur un **même site** (FamilySearch, AD, Geneanet), **un seul agent à la fois**. Si un site renvoie une erreur 429, un blocage ou un captcha, tout le monde s'arrête.
-6. **Audit des « maillons porteurs »** : évalue combien d'ancêtres dépendent de chaque lien **non prouvé en niveau A**, en commençant par les générations récentes (G2–G5). Toute branche lointaine repose sur ces maillons proches.
+5. **Verrou par site et respect des conditions** : lis les conditions d'utilisation et `robots.txt` avant de parcourir un site ou ses scans, et va lentement. Paralléliser sur des sites différents est acceptable ; sur un **même site** (FamilySearch, AD, Geneanet), **un seul agent à la fois**. Si un site renvoie une erreur 429, un blocage, un captcha ou des **résultats sans rapport avec la requête** (signe possible de bridage), arrête-toi et écarte ces résultats.
+6. **Audit des « maillons porteurs » et propagation** : évalue combien d'ancêtres dépendent de chaque lien **non prouvé en niveau A**, en commençant par les générations récentes (G2–G5). Tout ce qui se trouve au-dessus d'un maillon **C** (ou d'un conflit non expliqué) reste non prouvé, même si ses propres actes sont excellents.
+7. **Double question, promotion C → B et tests de cohérence** : pour chaque lien parent-enfant, vérifie *(1)* que l'acte nomme bien le parent et *(2)* que c'est le bon homonyme (vérifie que le candidat n'est pas mort enfant ni marié ailleurs ; si deux personnes conviennent autant, ne connecte ni l'une ni l'autre). Sans acte direct, un lien **C** ne monte en **B** que si au moins deux détails indépendants présents **dans les deux sources** (jamais recopiés de l'arbre) concordent, que les homonymes sont exclus, que tous les registres disponibles ont été lus et que le raisonnement est écrit. Contrôle toujours l'arithmétique (âge de la mère, naissance posthume, fratrie à moins de 9 mois, marges d'âge aux décès) et attaque maillon par maillon tout saut soudain vers la noblesse ou une célébrité.

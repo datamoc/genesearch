@@ -14,6 +14,8 @@ import tarfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from schema_utils import ensure_current_schema
+
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 EVENT_MAP = {
     "birth": "naissance",
@@ -148,7 +150,9 @@ def importer_gramps(gramps_path: Path, db_path: Path, label: str = None, ajouter
     label = label or f"Import Gramps ({gramps_path.name})"
     conn = sqlite3.connect(str(db_path))
     try:
-        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        ensure_current_schema(
+            conn, SCHEMA_PATH.read_text(encoding="utf-8"), GrampsImportError
+        )
         cur = conn.cursor()
 
         cur.execute(

@@ -2,19 +2,11 @@
 
 Usage : PYTHONIOENCODING=utf-8 python rechercher_journal.py arbre.db TERME [TERME ...] --limite 20
 """
-import hashlib
+from hash_utils import sha256
 import json
 import sqlite3
 import sys
 from pathlib import Path
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def main():

@@ -60,6 +60,7 @@ impl ProofSink for DefaultProofSink {
         validate_database(db_path)?;
         let mut connection = Connection::open(db_path)
             .with_context(|| format!("Impossible d’ouvrir {} en écriture", db_path.display()))?;
+        connection.execute_batch("PRAGMA foreign_keys = ON;")?;
         connection.busy_timeout(Duration::from_secs(5))?;
         let tx = connection.transaction()?;
         let (from, to) = match exchange.direction {

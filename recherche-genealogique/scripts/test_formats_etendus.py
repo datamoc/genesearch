@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests aller-retour pour GEDCOM 7.0 (.ged/.gdz), Gramps XML (.gramps/.xml/.gpkg) et CSV d'arbres."""
 import gzip
+import hashlib
 import io
 import sqlite3
 import sys
@@ -19,6 +20,7 @@ import gedcom7_export  # noqa: E402
 import gedcom7_import  # noqa: E402
 import gramps_export  # noqa: E402
 import gramps_import  # noqa: E402
+from test_claims import create_old_db  # noqa: E402
 
 SCHEMA = (SCRIPTS / "schema.sql").read_text(encoding="utf-8")
 
@@ -170,6 +172,44 @@ class FormatsEtendusTest(unittest.TestCase):
             self.assertEqual(occu, "Menuisier")
         finally:
             conn.close()
+
+
+    def _cases_import(self):
+        return (
+            ("csv", csv_export, csv_import),
+            ("ged", gedcom7_export, gedcom7_import),
+            ("gramps", gramps_export, gramps_import),
+        )
+
+    def test_imports_refusent_base_ancienne_sans_ecrire(self):
+        for suffix, exporter, importer in self._cases_import():
+            with self.subTest(format=suffix):
+                source = self.dir / ("ajout." + suffix)
+                self.assertEqual(exporter.main([str(self.db), str(source)]), 0)
+                target = self.dir / ("ancienne_" + suffix + ".db")
+                create_old_db(target)
+                before = hashlib.sha256(target.read_bytes()).hexdigest()
+                result = importer.main([str(source), str(target), "--ajouter"])
+                self.assertEqual(result, 2)
+                after = hashlib.sha256(target.read_bytes()).hexdigest()
+                self.assertEqual(after, before)
+
+    def test_imports_ajoutent_base_courante(self):
+        for suffix, exporter, importer in self._cases_import():
+            with self.subTest(format=suffix):
+                source = self.dir / ("courant." + suffix)
+                self.assertEqual(exporter.main([str(self.db), str(source)]), 0)
+                target = self.dir / ("courante_" + suffix + ".db")
+                _creer_base_demo(target)
+                result = importer.main([str(source), str(target), "--ajouter"])
+                self.assertEqual(result, 0)
+                conn = sqlite3.connect(str(target))
+                try:
+                    self.assertGreater(
+                        conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0], 4
+                    )
+                finally:
+                    conn.close()
 
 
 if __name__ == "__main__":

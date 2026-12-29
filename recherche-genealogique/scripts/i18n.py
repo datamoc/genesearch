@@ -18,6 +18,7 @@ COMMAND_ALIASES = {
     "task": "tache", "frontier": "frontiere", "missing": "manquants", "kinship": "parente", "find": "trouver",
     "import": "importer", "export": "exporter", "compare": "comparer", "leads": "pistes", "proofs": "preuves", "analyze": "analyse", "validate": "valider", "report": "rapport",
     "inheritance": "devolution",
+    "migrate": "migrer", "parallel": "agents",
 }
 TASK_ALIASES = {
     "proof": "preuve", "climb": "remonter", "validate": "valider", "missing": "manquant",

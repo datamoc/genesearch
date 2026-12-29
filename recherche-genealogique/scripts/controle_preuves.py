@@ -19,6 +19,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Tuple
 sys.path.insert(0, str(Path(__file__).parent))
 import i18n  # noqa: E402
 from i18n import tr  # noqa: E402
+from schema_utils import fold as _fold  # noqa: E402
 
 
 DEDUCTION = re.compile(r"^\s*(?:déduit|déduction|deduit|deduction)\b", re.IGNORECASE)
@@ -70,9 +71,7 @@ KIND_WORDS = {
 
 
 def fold(text: Optional[str]) -> str:
-    decomposed = unicodedata.normalize("NFKD", text or "")
-    return "".join(char for char in decomposed
-                   if unicodedata.category(char) != "Mn").casefold()
+    return _fold(text, form="NFKD", casefold=True)
 
 
 def date_candidates(text: Optional[str]) -> List[Tuple[int, Tuple[int, int, int]]]:

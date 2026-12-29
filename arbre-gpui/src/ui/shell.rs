@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::input::Input;
 
 use super::{GRAPH_ZOOM_STEP, GenealogyApp, SEARCH_LIMIT, theme, views::ViewMode};
-use crate::model::PersonId;
+use crate::model::{PersonId, search_full_text};
 
 actions!(
     arbre,
@@ -208,16 +208,44 @@ impl GenealogyApp {
     }
 
     fn search_results(&self, cx: &mut Context<Self>) -> Div {
-        let results = self
+        let mut shown_ids = self
             .tree
             .search(&self.query, SEARCH_LIMIT)
             .into_iter()
             .map(|person| person.id)
-            .collect::<Vec<_>>()
-            .into_iter()
+            .collect::<Vec<_>>();
+        let results = shown_ids
+            .iter()
+            .copied()
             .filter_map(|id| self.search_result(id, cx))
             .collect::<Vec<_>>();
-        let no_results = results.is_empty();
+        let fts_results = if self.tree.has_fts() && self.query.trim().chars().count() >= 2 {
+            let mut fts_ids = Vec::new();
+            if let Some(path) = self.database_path.as_deref()
+                && let Ok(hits) = search_full_text(path, &self.query, 24)
+            {
+                for hit in hits {
+                    if let Some(person_id) = hit.person_id
+                        && self.tree.person(person_id).is_some()
+                        && !shown_ids.contains(&person_id)
+                    {
+                        shown_ids.push(person_id);
+                        fts_ids.push(person_id);
+                        if fts_ids.len() >= 5 {
+                            break;
+                        }
+                    }
+                }
+            }
+            fts_ids
+                .into_iter()
+                .filter_map(|id| self.search_result(id, cx))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let has_fts_results = !fts_results.is_empty();
+        let no_results = results.is_empty() && !has_fts_results;
         theme::card()
             .absolute()
             .top(px(42.))
@@ -227,6 +255,18 @@ impl GenealogyApp {
             .shadow_lg()
             .occlude()
             .children(results)
+            .when(has_fts_results, |list| {
+                list.child(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .pb_1()
+                        .border_t_1()
+                        .border_color(rgb(theme::BORDER))
+                        .child(theme::overline("AUTRES CORRESPONDANCES (FTS5)")),
+                )
+                .children(fts_results)
+            })
             .when(no_results, |list| {
                 list.child(
                     div()

@@ -3,7 +3,7 @@
 Usage : python verifier_relations_c.py arbre.db RAPPORT.json SORTIE.json
 La console ne donne que des comptes ; le JSON local contient les IDs, sans noms.
 """
-import hashlib
+from hash_utils import sha256
 import json
 import sqlite3
 import sys
@@ -12,14 +12,6 @@ from pathlib import Path
 
 # IDs récents encore attendus C-only : 273 et 313 ont depuis reçu des preuves A directes.
 EXPECTED_RECENT = {180, 210, 264, 322}
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b''):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def main():

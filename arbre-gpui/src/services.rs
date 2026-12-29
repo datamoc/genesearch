@@ -100,6 +100,9 @@ pub fn create_database(path: &Path, displayed: Option<&Path>) -> Result<Option<P
 fn build_empty_database(draft: &Path, path: &Path) -> Result<()> {
     let mut connection = Connection::open(draft)
         .with_context(|| format!("Impossible de créer la base {}", path.display()))?;
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .context("Impossible d’activer les clés étrangères")?;
     let tx = connection
         .transaction()
         .context("Impossible d’ouvrir la transaction de création")?;
@@ -304,6 +307,9 @@ pub fn set_root_person_id(path: &Path, person_id: PersonId) -> Result<()> {
     validate_database(path)?;
     let mut connection = Connection::open(path)
         .with_context(|| format!("Impossible d’ouvrir {} en écriture", path.display()))?;
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .context("Impossible d’activer les clés étrangères")?;
     let tx = connection
         .transaction()
         .context("Impossible d’ouvrir la transaction")?;

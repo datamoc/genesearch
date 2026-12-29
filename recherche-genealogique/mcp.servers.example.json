@@ -1,0 +1,31 @@
+{
+  "protocolVersion": "2025-03-26",
+  "servers": {
+    "wikitree-public": {
+      "enabled": false,
+      "description": "Exemple à adapter après revue du code et des conditions du serveur Genealogy-MCP/wikitree-mcp. Profils publics uniquement ; ne pas y envoyer de données familiales privées.",
+      "command": "uv",
+      "args": [
+        "--directory",
+        "/chemin/vers/wikitree-mcp",
+        "run",
+        "wikitree-mcp"
+      ],
+      "env": {
+        "WIKITREE_APP_ID": "${WIKITREE_APP_ID}"
+      },
+      "read_only": true,
+      "allow_calls": false,
+      "allowed_tools": ["search", "execute"],
+      "meta_tools": ["execute"],
+      "read_operations": [
+        "get_profile",
+        "get_person",
+        "get_people",
+        "search_person",
+        "get_ancestors",
+        "get_descendants"
+      ]
+    }
+  }
+}

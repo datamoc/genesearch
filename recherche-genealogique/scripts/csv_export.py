@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from gedcom_masque import FuiteDetectee, Masque  # noqa: E402
 from gedcom_texte import clean  # noqa: E402
 from i18n import tr  # noqa: E402
+from schema_utils import main_db_path as _chemin_base  # noqa: E402
 
 COLONNES = [
     "id", "given_names", "surname", "sex",
@@ -31,10 +32,6 @@ COLONNES = [
     "occupation", "father_id", "mother_id", "spouse_ids",
     "marriage_date", "marriage_place", "notes",
 ]
-
-
-def _chemin_base(conn) -> str:
-    return next(r[2] for r in conn.execute("PRAGMA database_list") if r[1] == "main")
 
 
 def _controler_csv(texte: str, sep: str, masque: Masque) -> None:

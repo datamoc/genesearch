@@ -8,19 +8,11 @@ preuves attachées à la relation puis les événements « mariage » des deux
 personnes et leurs preuves. Les autres types de relations sont seulement listés.
 Sortie locale sensible.
 """
-import hashlib
+from hash_utils import sha256
 import json
 import sqlite3
 import sys
 from pathlib import Path
-
-
-def sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def dicts(cursor):

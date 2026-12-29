@@ -190,6 +190,7 @@ pub fn save_path(session: &SiteSession, path: &Path) -> Result<()> {
     validate_database(path)?;
     let mut connection = Connection::open(path)
         .with_context(|| format!("Impossible d’ouvrir {} en écriture", path.display()))?;
+    connection.execute_batch("PRAGMA foreign_keys = ON;")?;
     connection.busy_timeout(Duration::from_secs(5))?;
     session.save(&mut connection)
 }

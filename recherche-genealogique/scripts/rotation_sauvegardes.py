@@ -29,7 +29,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path.cwd()
 
 MOTIFS_DATE = [
     re.compile(r"(20\d{2})-(\d{2})-(\d{2})[T_ ]?(\d{2})?[:\-]?(\d{2})?[:\-]?(\d{2})?"),

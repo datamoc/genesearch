@@ -4,15 +4,11 @@
 Usage : python comparer_revue_c_only.py ANCIEN.json NOUVEAU.json SORTIE.json
 Les entrées ne contiennent que des IDs, owners, types et preuves ; aucun nom.
 """
-import hashlib
+from hash_utils import sha256
 import json
 import sys
 from collections import Counter
 from pathlib import Path
-
-
-def sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def main():

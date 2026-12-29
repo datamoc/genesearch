@@ -84,6 +84,26 @@ pub struct Relative {
     pub person_id: PersonId,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnionDetails {
+    pub relation_id: i64,
+    pub union_type: String,
+    pub date_text: Option<String>,
+    pub date_min: Option<String>,
+    pub date_max: Option<String>,
+    pub place: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FtsHit {
+    pub kind: String,
+    pub id: i64,
+    pub person_id: Option<PersonId>,
+    pub title: String,
+    pub places: String,
+}
+
 /// A read-only, in-memory snapshot of the genealogical database.
 ///
 /// The SQLite connection is closed after loading. The UI therefore cannot
@@ -97,6 +117,10 @@ pub struct Tree {
     parents: HashMap<PersonId, Vec<Relative>>,
     children: HashMap<PersonId, Vec<Relative>>,
     spouses: HashMap<PersonId, Vec<Relative>>,
+    parentage_types: HashMap<i64, String>,
+    union_details: HashMap<i64, UnionDetails>,
+    union_children: HashMap<i64, Vec<PersonId>>,
+    has_fts: bool,
     pub event_count: usize,
     pub relation_count: usize,
     default_racine: Option<PersonId>,
@@ -113,6 +137,10 @@ impl Tree {
             parents: HashMap::new(),
             children: HashMap::new(),
             spouses: HashMap::new(),
+            parentage_types: HashMap::new(),
+            union_details: HashMap::new(),
+            union_children: HashMap::new(),
+            has_fts: false,
             event_count: 0,
             relation_count: 0,
             default_racine: None,
@@ -244,6 +272,10 @@ impl Tree {
             relatives.sort_by_key(|relative| people[&relative.person_id].sex_rank());
         }
 
+        let parentage_types = load_parentage_types(connection)?;
+        let union_details = load_union_details(connection)?;
+        let union_children = load_union_children(connection)?;
+        let has_fts = sqlite_object_exists(connection, "recherche_fts")?;
         let default_racine = read_default_racine(connection, &people);
 
         let tree = Self {
@@ -255,6 +287,10 @@ impl Tree {
             parents,
             children,
             spouses,
+            parentage_types,
+            union_details,
+            union_children,
+            has_fts,
             event_count,
             relation_count,
             default_racine,
@@ -304,6 +340,30 @@ impl Tree {
 
     pub fn relation_evidence(&self, relation_id: i64) -> &[Evidence] {
         self.relation_evidence
+            .get(&relation_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// Optional v0.14.0 parentage link type (e.g. `biologique`, `adoptif`)
+    /// for a parent/child `relations.id`.
+    pub fn parentage_type(&self, relation_id: i64) -> Option<&str> {
+        self.parentage_types.get(&relation_id).map(String::as_str)
+    }
+
+    /// Optional v0.14.0 union metadata for a couple `relations.id`.
+    pub fn union_details(&self, relation_id: i64) -> Option<&UnionDetails> {
+        self.union_details.get(&relation_id)
+    }
+
+    /// Whether the optional v0.14.0 `recherche_fts` FTS5 index is present.
+    pub fn has_fts(&self) -> bool {
+        self.has_fts
+    }
+
+    /// Optional v0.14.0 children linked to a couple `relations.id` via `union_enfants`.
+    pub fn union_children(&self, relation_id: i64) -> &[PersonId] {
+        self.union_children
             .get(&relation_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
@@ -408,6 +468,146 @@ fn read_default_racine(
         .ok()?;
     let id = raw.trim().parse::<PersonId>().ok()?;
     people.contains_key(&id).then_some(id)
+}
+
+/// Safe FTS5 query across persons, events and citations using the optional
+/// `recherche_fts` index, resolving each match back to its `person_id` when
+/// possible. Returns an empty list if the index is absent or if the query has
+/// no searchable terms.
+pub fn search_full_text(path: &Path, query: &str, limit: usize) -> Result<Vec<FtsHit>> {
+    let fts_query = build_fts_query(query);
+    if fts_query.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let connection = connect_read_only(path)
+        .with_context(|| format!("Impossible d’ouvrir {} en lecture seule", path.display()))?;
+    if !sqlite_object_exists(&connection, "recherche_fts")? {
+        return Ok(Vec::new());
+    }
+    let sql = if sqlite_object_exists(&connection, "reading_targets")? {
+        "SELECT f.cible_type, f.cible_id, f.titre, f.lieux,
+                COALESCE(
+                    CASE WHEN f.cible_type = 'personne' THEN f.cible_id END,
+                    e.person_id,
+                    rt.person_id,
+                    ert.person_id,
+                    rel.person_a,
+                    urel.person_a
+                ) AS person_id
+         FROM recherche_fts f
+         LEFT JOIN events e ON f.cible_type = 'evenement' AND e.id = f.cible_id
+         LEFT JOIN reading_targets rt ON f.cible_type = 'citation' AND rt.reading_id = f.cible_id
+         LEFT JOIN events ert ON rt.event_id = ert.id
+         LEFT JOIN relations rel ON rt.relation_id = rel.id
+         LEFT JOIN relations urel ON rt.union_relation_id = urel.id
+         WHERE recherche_fts MATCH ?1
+         LIMIT ?2"
+    } else {
+        "SELECT f.cible_type, f.cible_id, f.titre, f.lieux,
+                COALESCE(
+                    CASE WHEN f.cible_type = 'personne' THEN f.cible_id END,
+                    e.person_id
+                ) AS person_id
+         FROM recherche_fts f
+         LEFT JOIN events e ON f.cible_type = 'evenement' AND e.id = f.cible_id
+         WHERE recherche_fts MATCH ?1
+         LIMIT ?2"
+    };
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map(rusqlite::params![fts_query, limit as i64], |row| {
+        Ok(FtsHit {
+            kind: row.get(0)?,
+            id: row.get(1)?,
+            title: row.get(2)?,
+            places: row.get(3)?,
+            person_id: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn build_fts_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .map(|term| format!("\"{}\"*", term.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn sqlite_object_exists(connection: &Connection, name: &str) -> Result<bool> {
+    let exists: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1 LIMIT 1",
+            [name],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(exists.is_some())
+}
+
+fn load_parentage_types(connection: &Connection) -> Result<HashMap<i64, String>> {
+    let mut map = HashMap::new();
+    if !sqlite_object_exists(connection, "parentage_details")? {
+        return Ok(map);
+    }
+    let mut statement = connection.prepare(
+        "SELECT relation_id, lien_type FROM parentage_details WHERE lien_type IS NOT NULL",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (relation_id, lien_type) = row?;
+        let trimmed = lien_type.trim();
+        if !trimmed.is_empty() {
+            map.insert(relation_id, trimmed.to_string());
+        }
+    }
+    Ok(map)
+}
+
+fn load_union_details(connection: &Connection) -> Result<HashMap<i64, UnionDetails>> {
+    let mut map = HashMap::new();
+    if !sqlite_object_exists(connection, "union_details")? {
+        return Ok(map);
+    }
+    let mut statement = connection.prepare(
+        "SELECT relation_id, type_union, date_texte, date_min, date_max, lieu, notes
+         FROM union_details",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(UnionDetails {
+            relation_id: row.get(0)?,
+            union_type: row.get(1)?,
+            date_text: row.get(2)?,
+            date_min: row.get(3)?,
+            date_max: row.get(4)?,
+            place: row.get(5)?,
+            notes: row.get(6)?,
+        })
+    })?;
+    for row in rows {
+        let details = row?;
+        map.insert(details.relation_id, details);
+    }
+    Ok(map)
+}
+
+fn load_union_children(connection: &Connection) -> Result<HashMap<i64, Vec<PersonId>>> {
+    let mut map: HashMap<i64, Vec<PersonId>> = HashMap::new();
+    if !sqlite_object_exists(connection, "union_enfants")? {
+        return Ok(map);
+    }
+    let mut statement = connection
+        .prepare("SELECT union_id, enfant_id FROM union_enfants ORDER BY union_id, enfant_id")?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, PersonId>(1)?))
+    })?;
+    for row in rows {
+        let (union_id, child_id) = row?;
+        map.entry(union_id).or_default().push(child_id);
+    }
+    Ok(map)
 }
 
 fn load_sources(connection: &Connection) -> Result<Vec<Source>> {

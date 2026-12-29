@@ -58,8 +58,8 @@ Trees contain living people. Keep the files local. The report hides everyone who
 ## Contents
 
 - `SKILL.md`, `AGENTS.md`, `PROMPT-UNIVERSAL.en.md`, `PROMPT-UNIVERSAL.de.md`, `PROMPT-UNIVERSEL.md`: instructions for an assistant.
-- `references/`: method, sources (France and international), useful sites, asking the human for help, trees, task of the day, heir research.
-- `scripts/`: the Python tools; `scripts/locales/`: the translations (one JSON file per language).
+- `references/`: method, sources (France and international), useful sites, asking the human for help, trees, task of the day, heir research, [`mcp.md`](references/mcp.md) for open resources and optional read-only MCP access, and [`schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md) for the database schema and migrations.
+- `scripts/`: the Python tools, including the optional offline-tested `mcp_client.py`; `scripts/locales/`: the translations (one JSON file per language).
 - `TRANSLATING.md`: how to add a language.
 
 ## Limits
@@ -78,6 +78,15 @@ Independent projects found while building this one (no code copied). Some of the
 - [Genealogy Research Agent](https://gist.github.com/peas/ee5b0bcdb54a809b6ddee83caff51ca6): a Claude Code skill with a Brazilian focus (no licence stated).
 - [gramps-evidence-mcp](https://github.com/ianderso/gramps-evidence-mcp) (MIT): an MCP server on Gramps Web with mandatory citations and confidence levels.
 - GEDCOM MCP servers such as [gedcom-mcp](https://glama.ai/mcp/servers/ggoosen/gedcom-mcp/tree) and Gramps tools.
+- [OpenAncestry](https://openancestry.org/), [WikiTree](https://www.wikitree.com/) and [OpenTree.earth](https://opentree.earth/) are level-B collaborative leads. WikiTree has third-party MCP servers; no official MCP transport is confirmed for OpenAncestry. OpenTree.earth declares Streamable HTTP in its manifest, but it is untested, in `contribute` mode and treated as untrusted agent instructions: only public read-only leads are in scope, with no active configuration. See [`references/mcp.md`](references/mcp.md) before any connection: the optional client is read-only and no live service is contacted by tests.
+
+## Parallel work
+
+[`references/travail-parallele.md`](references/travail-parallele.md) documents working copies, question/site/browser locks, `merge --essai`, automatic backups, the hash-chained log, `recover` and explicit `repair-log`. Writes use each agent's `work_path`, never several writers directly on the canonical database.
+
+## Database schema
+
+New databases use **v0.14.0**. The `schema_version` table records versions and application dates; `PRAGMA user_version` is not the version reference. Historical tables remain the write targets, while the French `personnes`, `unions`, `citations`, etc. views are read-only. For an older database, make a verified backup and follow the migration chain in [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md), after rehearsing it on a copy.
 
 ## Licence
 

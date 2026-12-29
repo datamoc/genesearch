@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import i18n  # noqa: E402
 from i18n import tr  # noqa: E402
+from schema_utils import apply_optional_fts, execute_script, rebuild_fts  # noqa: E402
 
 
 def main() -> int:
@@ -22,11 +23,23 @@ def main() -> int:
         print(tr("init.usage"), file=sys.stderr)
         return 2
     db_path = Path(args[0])
-    schema = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
+    schema_dir = Path(__file__).parent
+    schema = (schema_dir / "schema.sql").read_text(encoding="utf-8")
+    fts_path = schema_dir / "schema_fts_v0140.sql"
+    fts_status = "skipped"
     with sqlite3.connect(db_path) as conn:
-        conn.executescript(schema)
+        conn.execute("PRAGMA foreign_keys = ON")
+        execute_script(conn, schema)
+        if fts_path.exists():
+            fts_status = apply_optional_fts(
+                conn, fts_path.read_text(encoding="utf-8"))
+            if fts_status == "ok":
+                rebuild_fts(conn)
         tables = [r[0] for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'recherche_fts_%' ORDER BY name")]
+    if fts_status == "unavailable":
+        print(tr("init.fts_unavailable"), file=sys.stderr)
     print(tr("init.ready", db=db_path, n=len(tables), names=", ".join(tables)))
     return 0
 

@@ -10,18 +10,8 @@ import sqlite3
 import sys
 from collections import defaultdict
 from pathlib import Path
-
-
-def resolve_root(cur, root_arg):
-    if root_arg is not None:
-        return root_arg
-    row = cur.execute("SELECT valeur FROM parametres WHERE cle='racine_person_id'").fetchone()
-    if row and str(row[0]).isdigit():
-        return int(row[0])
-    row = cur.execute("SELECT id FROM persons ORDER BY id LIMIT 1").fetchone()
-    if not row:
-        raise ValueError("La base ne contient aucune personne.")
-    return row[0]
+sys.path.insert(0, str(Path(__file__).parent))
+from schema_utils import resolve_root  # noqa: E402
 
 
 def main(argv=None) -> int:

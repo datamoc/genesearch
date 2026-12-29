@@ -33,4 +33,8 @@ __pycache__/
 
 # Pages et images consultées, partagées entre agents (consulter.py)
 /cache_web/
+# Configuration MCP locale : chemins, jetons et éventuels identifiants ne sont jamais versionnés.
+/recherche-genealogique/mcp.servers.json
+/recherche-genealogique/.env
+/recherche-genealogique/*.mcp-local.json
 dist/

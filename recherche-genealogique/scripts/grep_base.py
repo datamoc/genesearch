@@ -11,15 +11,11 @@ Usage :
 import argparse
 import sqlite3
 import sys
-import unicodedata
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+from schema_utils import fold  # noqa: E402
 
 TABLES = ("persons", "events", "evidence", "sources", "research_log")
-
-
-def fold(text: str) -> str:
-    norm = unicodedata.normalize("NFD", text or "")
-    return "".join(c for c in norm if unicodedata.category(c) != "Mn").lower()
 
 
 def excerpt(text: str, terms, width: int = 180) -> str:

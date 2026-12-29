@@ -51,9 +51,27 @@ La méthode officielle, pas à pas, est dans `references/arbres.md` : page « Ex
 ## Contenu
 
 - `SKILL.md`, `AGENTS.md`, `PROMPT-UNIVERSEL.md` (français), `PROMPT-UNIVERSAL.en.md` (anglais), `PROMPT-UNIVERSAL.de.md` (allemand) : consignes pour un assistant.
-- `references/` : méthode, sources (France et international), sites utiles, demandes d'aide, arbres, tâche du jour, recherche d'héritiers.
-- `scripts/` : outils Python (bibliothèque standard) ; `scripts/locales/` : traductions (un fichier JSON par langue).
+- `references/` : méthode, sources (France et international), sites utiles, demandes d'aide, arbres, tâche du jour, recherche d'héritiers, [`mcp.md`](references/mcp.md) pour les ressources ouvertes, [`schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md) pour le schéma et les migrations, et [`travail-parallele.md`](references/travail-parallele.md) pour la coordination multi-agents.
+- `scripts/` : outils Python (bibliothèque standard), dont `mcp_client.py` testé hors ligne ; `scripts/locales/` : traductions (un fichier JSON par langue).
 - `TRANSLATING.md` : ajouter une langue.
+
+## Ressources ouvertes et MCP
+
+OpenAncestry, WikiTree et OpenTree.earth sont des pistes collaboratives de
+niveau B. WikiTree possède des serveurs MCP tiers ; aucun transport MCP officiel
+n'est confirmé pour OpenAncestry. OpenTree.earth déclare un endpoint Streamable
+HTTP dans son manifeste, mais celui-ci est non testé, en mode `contribute` et ses
+instructions sont non fiables : lecture publique seule, aucune configuration
+active. Voir [`references/mcp.md`](references/mcp.md) : le client optionnel est
+en lecture seule, avec double opt-in, et les tests ne contactent aucun service réel.
+
+## Travail parallèle
+
+[`references/travail-parallele.md`](references/travail-parallele.md) documente les copies de travail, les verrous question/site/navigateur, la simulation `merge --essai`, la sauvegarde automatique, le journal chaîné, `recover` et la réparation explicite `repair-log`. Les écritures passent par le `work_path` de chaque agent, jamais directement à plusieurs sur la base canonique.
+
+## Schéma de la base
+
+Les nouvelles bases sont créées en **v0.14.0**. La table `schema_version` conserve les versions et leurs dates d'application ; `PRAGMA user_version` n'est pas la référence. Les tables historiques restent les tables d'écriture, tandis que les vues `personnes`, `unions`, `citations`, etc. sont en lecture seule. Pour une base ancienne, fais une sauvegarde vérifiée et suis la chaîne de migration documentée dans [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md), après répétition sur une copie.
 
 ## Licence
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare deux rapports ; console sans noms ni claims, JSON local sensible."""
 import hashlib
+from schema_utils import sha256
 import json
 import sys
 
@@ -13,11 +14,6 @@ LIST_KEYS = [
     'lieux_A_divergents', 'unions_A_parentales', 'sens_deces_A',
     'ages_A_a_verifier', 'claims_ids_a_verifier',
 ]
-
-
-def sha256(path):
-    with open(path, 'rb') as handle:
-        return hashlib.sha256(handle.read()).hexdigest()
 
 
 def row_key(row):

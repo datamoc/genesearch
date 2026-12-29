@@ -15,22 +15,12 @@ import sqlite3
 import sys
 from collections import defaultdict, deque
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+from schema_utils import resolve_root  # noqa: E402
 
 TITLE_RE = re.compile(
     r"\b(ROI|REINE|KING|QUEEN|PRINCE|PRINCESSE|DUC|DUCHESSE|DUKE|COMTE|COMTESSE|COUNT|MARQUIS|VICOMTE|BARON|EMP[EÉ]REUR)\b"
 )
-
-
-def resolve_root(cur, root_arg):
-    if root_arg is not None:
-        return root_arg
-    row = cur.execute("SELECT valeur FROM parametres WHERE cle='racine_person_id'").fetchone()
-    if row and str(row[0]).isdigit():
-        return int(row[0])
-    row = cur.execute("SELECT id FROM persons ORDER BY id LIMIT 1").fetchone()
-    if not row:
-        raise ValueError("La base ne contient aucune personne.")
-    return row[0]
 
 
 def main(argv=None) -> int:

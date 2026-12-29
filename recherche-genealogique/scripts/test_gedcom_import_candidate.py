@@ -13,8 +13,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "recherche-genealogique" / "scripts"
+SCRIPTS = Path(__file__).resolve().parent
+ROOT = SCRIPTS
 CANDIDATE = Path(__file__).with_name("gedcom_import_candidate.py")
 IMPORT_LABEL = "Test intégration (relations.ged)"
 

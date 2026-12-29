@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from gedcom_import import EVENT_KINDS, ImportImpossible, child, first, values  # noqa: E402
+from schema_utils import ensure_current_schema  # noqa: E402
 
 SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 LINE_RE = re.compile(r"^\s*(\d+)\s+(@[^@]+@\s+)?([A-Za-z0-9_]+)(?: (.*))?$")
@@ -87,7 +88,9 @@ def _split_name(raw_name: str, indi_node: dict) -> tuple:
 
 
 def _creer_schema_si_besoin(conn) -> None:
-    conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+    ensure_current_schema(
+        conn, SCHEMA_PATH.read_text(encoding="utf-8"), ImportImpossible
+    )
 
 
 def importer_gedcom7(ged_path: Path, db_path: Path, label: str = None,

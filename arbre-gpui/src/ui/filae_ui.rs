@@ -51,6 +51,10 @@ pub(super) struct FilaeUi {
     /// Progression du lot en cours, ou dernière progression persistée d'un lot
     /// interrompu (rechargée depuis la base à l'ouverture).
     progress: Option<String>,
+    /// À quelle carte appartient la progression (« sync » ou « match »).
+    progress_owner: Option<&'static str>,
+    /// Proposition d'appariements en masse, en attente de validation.
+    match_report: Option<filae::matching::MatchReport>,
     pending: Option<Pending>,
     message: Option<(String, bool)>,
 }
@@ -61,6 +65,7 @@ impl FilaeUi {
         window: &mut Window,
         cx: &mut Context<GenealogyApp>,
     ) -> Self {
+        let progress = database.and_then(filae::sync::load_progress);
         Self {
             client: Arc::new(Mutex::new(Client::new())),
             email: cx.new(|cx| InputState::new(window, cx).placeholder("Adresse e-mail Filae")),
@@ -75,7 +80,9 @@ impl FilaeUi {
             links: database.map(links).unwrap_or_default(),
             sheet: None,
             last_sync: None,
-            progress: database.and_then(filae::sync::load_progress),
+            progress_owner: progress.is_some().then_some("sync"),
+            progress,
+            match_report: None,
             pending: None,
             message: None,
         }
@@ -85,7 +92,9 @@ impl FilaeUi {
     pub fn database_loaded(&mut self, database: &Path) {
         self.links = links(database);
         self.pending = None;
+        self.match_report = None;
         self.progress = filae::sync::load_progress(database);
+        self.progress_owner = self.progress.is_some().then_some("sync");
     }
 }
 
@@ -102,6 +111,15 @@ fn filae_documents_folder(database: &Path) -> PathBuf {
         .join("travail")
         .join("sources")
         .join("filae")
+}
+
+/// « 1834–1905 », « 1834–? » : les années d'une proposition, pour l'aperçu.
+fn years_text(birth: Option<i64>, death: Option<i64>) -> String {
+    format!(
+        "{}–{}",
+        birth.map_or("?".to_string(), |year| year.to_string()),
+        death.map_or("?".to_string(), |year| year.to_string())
+    )
 }
 
 impl GenealogyApp {
@@ -148,9 +166,10 @@ impl GenealogyApp {
 
     /// Comme `filae_run`, mais le job rapporte sa progression : un sondeur
     /// recopie toutes les 500 ms le dernier texte partagé dans
-    /// `filae.progress`, que la carte Synchronisation affiche en direct.
+    /// `filae.progress`, que la carte désignée par `owner` affiche en direct.
     fn filae_run_tracked<T: Send + 'static>(
         &mut self,
+        owner: &'static str,
         label: &'static str,
         cx: &mut Context<Self>,
         job: impl FnOnce(
@@ -166,6 +185,7 @@ impl GenealogyApp {
         }
         self.filae.busy = Some(label);
         self.filae.message = None;
+        self.filae.progress_owner = Some(owner);
         let client = Arc::clone(&self.filae.client);
         let live = Arc::new(Mutex::new(String::new()));
         let finished = Arc::new(AtomicBool::new(false));
@@ -453,6 +473,7 @@ impl GenealogyApp {
             return;
         };
         self.filae_run_tracked(
+            "sync",
             "Comparaison des fiches reliées…",
             cx,
             move |client, progress| {
@@ -475,6 +496,7 @@ impl GenealogyApp {
                 );
                 app.filae.last_sync = Some(summary.clone());
                 app.filae.progress = None;
+                app.filae.progress_owner = None;
                 if let Some(database) = &app.database_path {
                     let _ = filae::sync::clear_progress(database);
                     app.disk_state = crate::services::disk_state(database);
@@ -491,6 +513,7 @@ impl GenealogyApp {
         };
         let folder = filae_documents_folder(&database);
         self.filae_run_tracked(
+            "sync",
             "Téléchargement des documents (1 toutes les 10 s)…",
             cx,
             move |client, progress| {
@@ -514,6 +537,7 @@ impl GenealogyApp {
                 );
                 app.filae.last_sync = Some(summary.clone());
                 app.filae.progress = None;
+                app.filae.progress_owner = None;
                 if let Some(database) = &app.database_path {
                     let _ = filae::sync::clear_progress(database);
                     app.disk_state = crate::services::disk_state(database);
@@ -524,6 +548,113 @@ impl GenealogyApp {
     }
 
     /// Choisit un document local puis l'envoie à Filae.
+    /// Énumère les personnes de l'arbre en ligne et propose des liens avec
+    /// la base (appariement en masse, scripts/filae-api.md §3.2). Rien
+    /// n'est écrit : les propositions attendent la validation de l'utilisateur.
+    fn filae_match(&mut self, cx: &mut Context<Self>) {
+        let Some(database) = self.database_path.clone() else {
+            return;
+        };
+        self.filae_run_tracked(
+            "match",
+            "Recherche de liens possibles…",
+            cx,
+            move |client, progress| {
+                let remote =
+                    filae::matching::enumerate(client, filae::matching::PAGE_SIZE, progress)?;
+                let tree = Tree::load(&database)
+                    .map_err(|error| Failure::Other(format!("{error:#}")))?;
+                let links = filae::load_links(&database)
+                    .map_err(|error| Failure::Other(format!("{error:#}")))?;
+                Ok(filae::matching::propose(&tree, &links, &remote))
+            },
+            move |app, report: filae::matching::MatchReport, _| {
+                let summary = format!(
+                    "{} propositions (dont {} sûres), {} ambiguës, {} conflits, {} écartées (vie privée), {} déjà reliées.",
+                    report.proposals.len(),
+                    report.sure(),
+                    report.ambiguous,
+                    report.conflicts,
+                    report.skipped_private,
+                    report.already_linked
+                );
+                app.filae.match_report = Some(report);
+                app.filae.progress = None;
+                app.filae.progress_owner = None;
+                app.filae_tell(summary, false);
+            },
+        );
+    }
+
+    /// Écrit les propositions validées (toutes, ou seulement les « sûres ») :
+    /// sauvegarde horodatée de la base d'abord, puis un seul lot transactionnel.
+    /// Le clic est l'accord explicite de l'utilisateur pour cette écriture.
+    fn filae_link_proposals(&mut self, sure_only: bool, cx: &mut Context<Self>) {
+        if self.filae.busy.is_some() {
+            return;
+        }
+        let Some(database) = self.database_path.clone() else {
+            return;
+        };
+        let Some(report) = self.filae.match_report.clone() else {
+            return;
+        };
+        let selected: Vec<(PersonId, String)> = report
+            .proposals
+            .iter()
+            .filter(|proposal| !sure_only || proposal.sure)
+            .map(|proposal| (proposal.person, proposal.remote_id.clone()))
+            .collect();
+        if selected.is_empty() {
+            return;
+        }
+        let stamp = crate::services::now_iso().replace([':', '-'], "");
+        let stem = database
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("arbre");
+        let destination =
+            crate::database_folder(&database).join(format!("{stem}_avant_appariement_{stamp}.db"));
+        if let Err(error) = crate::services::backup_database(&database, &destination) {
+            self.filae_tell(format!("Sauvegarde impossible, rien n’a été écrit : {error:#}"), true);
+            return;
+        }
+        match filae::save_links(&database, &selected) {
+            Ok(written) => {
+                let skipped = selected.len() - written;
+                let done: std::collections::HashSet<PersonId> =
+                    selected.iter().map(|(person, _)| *person).collect();
+                if let Some(report) = &mut self.filae.match_report {
+                    report.proposals.retain(|proposal| !done.contains(&proposal.person));
+                }
+                self.filae.links = filae::load_links(&database).unwrap_or_default();
+                self.disk_state = crate::services::disk_state(&database);
+                self.filae_tell(
+                    format!("{written} fiches reliées, {skipped} ignorées (déjà en place ou fiche distante déjà prise)."),
+                    skipped > 0,
+                );
+            }
+            Err(error) => self.filae_tell(format!("{error:#}"), true),
+        }
+        cx.notify();
+    }
+
+    /// Retire le lien Filae d'une personne (correction d'un appariement erroné).
+    fn filae_unlink(&mut self, person: PersonId, cx: &mut Context<Self>) {
+        let Some(database) = self.database_path.clone() else {
+            return;
+        };
+        match filae::delete_link(&database, person) {
+            Ok(()) => {
+                self.filae.links.remove(&person);
+                self.disk_state = crate::services::disk_state(&database);
+                self.filae_tell(format!("Lien Filae retiré du n° {person}."), false);
+            }
+            Err(error) => self.filae_tell(format!("{error:#}"), true),
+        }
+        cx.notify();
+    }
+
     fn filae_pick_document(
         &mut self,
         window: &mut Window,
@@ -666,8 +797,9 @@ impl GenealogyApp {
             .when(!state.signed_in && state.busy.is_none(), |view| {
                 view.child(self.filae_sign_in_card(cx))
             })
-            .child(self.filae_link_card(link, cx))
+            .child(self.filae_link_card(person, link, cx))
             .when(state.signed_in, |view| view.child(self.filae_sync_card(cx)))
+            .when(state.signed_in, |view| view.child(self.filae_match_card(cx)))
             .children(
                 state
                     .pending
@@ -703,7 +835,7 @@ impl GenealogyApp {
             ))
     }
 
-    fn filae_link_card(&self, link: Option<String>, cx: &mut Context<Self>) -> Div {
+    fn filae_link_card(&self, person: PersonId, link: Option<String>, cx: &mut Context<Self>) -> Div {
         let ready = self.filae.signed_in && self.filae.busy.is_none();
         let linked = link.is_some();
         theme::card()
@@ -727,6 +859,12 @@ impl GenealogyApp {
                     theme::button("filae-open", "Ouvrir dans le navigateur", false).on_click(
                         cx.listener(move |_, _, _, cx| cx.open_url(&filae::sheet_url(&id))),
                     ),
+                )
+            })
+            .when(linked && ready, |card| {
+                card.child(
+                    theme::button("filae-unlink", "Délier", false)
+                        .on_click(cx.listener(move |this, _, _, cx| this.filae_unlink(person, cx))),
                 )
             })
             .child(
@@ -766,7 +904,12 @@ impl GenealogyApp {
                         )
                     }),
             )
-            .children(self.filae.progress.as_ref().map(|text| {
+            .children(
+                self.filae
+                    .progress
+                    .as_ref()
+                    .filter(|_| self.filae.progress_owner == Some("sync"))
+                    .map(|text| {
                 if self.filae.busy.is_some() {
                     // Lot en cours : la progression vive, rafraîchie par le sondeur.
                     div().text_sm().text_color(rgb(theme::ACCENT)).child(text.clone())
@@ -790,6 +933,123 @@ impl GenealogyApp {
             )
             .child(theme::hint(
                 "Les documents sont téléchargés dans travail/sources/filae, à raison d’un toutes les 10 secondes. Une image déjà en base n’est pas retéléchargée ; les personnes nées depuis 1900 ou peut-être vivantes sont écartées.",
+            ))
+    }
+
+    /// Appariement en masse : énumération de l'arbre en ligne, propositions
+    /// de liens validées par l'utilisateur (rien n'est écrit avant son clic).
+    fn filae_match_card(&self, cx: &mut Context<Self>) -> Div {
+        let ready = self.filae.busy.is_none() && self.database_path.is_some();
+        let report = self.filae.match_report.as_ref();
+        theme::card()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(theme::section_title("Appariement avec l’arbre Filae"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(ready, |row| {
+                        row.child(
+                            theme::button("filae-match", "Rechercher des liens possibles", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.filae_match(cx))),
+                        )
+                    }),
+            )
+            .children(
+                self.filae
+                    .progress
+                    .as_ref()
+                    .filter(|_| self.filae.progress_owner == Some("match"))
+                    .map(|text| {
+                        div()
+                            .text_sm()
+                            .text_color(rgb(theme::ACCENT))
+                            .child(text.clone())
+                    }),
+            )
+            .children(report.map(|report| {
+                let sure = report.sure();
+                let total = report.proposals.len();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_sm().child(format!(
+                        "{total} propositions (dont {sure} sûres), {} ambiguës, {} conflits (doublons de la base), {} écartées (vie privée), {} déjà reliées.",
+                        report.ambiguous,
+                        report.conflicts,
+                        report.skipped_private,
+                        report.already_linked
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .when(ready && sure > 0, |row| {
+                                row.child(
+                                    theme::button(
+                                        "filae-link-sure",
+                                        format!("Relier les {sure} sûres"),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filae_link_proposals(true, cx);
+                                    })),
+                                )
+                            })
+                            .when(ready && total > sure, |row| {
+                                row.child(
+                                    theme::button(
+                                        "filae-link-all",
+                                        format!("Relier les {total} propositions"),
+                                        false,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.filae_link_proposals(false, cx);
+                                    })),
+                                )
+                            })
+                            .when(ready, |row| {
+                                row.child(
+                                    theme::button("filae-match-clear", "Ignorer", false).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.filae.match_report = None;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                            }),
+                    )
+                    .children((total > 0).then(|| {
+                        div().text_sm().child(format!(
+                            "Aperçu des {} premières propositions (années base / Filae) :",
+                            total.min(20)
+                        ))
+                    }))
+                    .children(report.proposals.iter().take(20).map(|proposal| {
+                        let local = years_text(
+                            proposal.local_years.0.map(i64::from),
+                            proposal.local_years.1.map(i64::from),
+                        );
+                        let remote = years_text(proposal.remote_years.0, proposal.remote_years.1);
+                        let hint = proposal.spouse_hint.as_deref().map_or(String::new(), |spouse| {
+                            format!(" · conjoint Filae : {spouse}")
+                        });
+                        div().text_sm().child(format!(
+                            "#{} {} ({local}) ↔ {} ({remote}){}{hint}",
+                            proposal.person,
+                            proposal.local_name,
+                            proposal.remote_name,
+                            if proposal.sure { " · sûr" } else { "" },
+                        ))
+                    }))
+            }))
+            .child(theme::hint(
+                "L’énumération lit la liste des personnes de l’arbre en ligne (une requête par seconde) ; les personnes vivantes, privées ou nées depuis 1900 sont écartées aussitôt, jamais stockées. Seuls les appariements uniques sont proposés. Rien n’est écrit dans la base avant votre clic sur « Relier », avec sauvegarde préalable.",
             ))
     }
 

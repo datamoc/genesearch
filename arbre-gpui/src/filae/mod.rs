@@ -2,6 +2,7 @@
 //! copies one event at a time, in either direction, when the person asks.
 
 mod client;
+pub mod matching;
 pub mod sync;
 
 use std::{collections::HashMap, path::Path, time::Duration};
@@ -375,6 +376,10 @@ pub struct SyncProgress {
 impl SyncProgress {
     /// Le texte affiché pendant le lot.
     pub fn display(&self) -> String {
+        if self.persons_total == 0 {
+            // Énumération de l'arbre : seul le libellé compte (page lue).
+            return self.current.clone();
+        }
         if self.documents_done > 0 {
             format!(
                 "{} · {} document(s) · personne {}/{}",
@@ -628,6 +633,81 @@ pub fn save_link(path: &Path, person: PersonId, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Reliée en lot des propositions d'appariement validées : une seule
+/// transaction. Chaque lien passe le contrôle d'unicité de `save_link`
+/// (une fiche distante ne sert qu'une fois) ; un lien déjà en place sur
+/// une autre fiche distante, ou une fiche distante déjà prise, est ignoré
+/// et compté — jamais écrasé. Une ligne research_log résume le lot.
+/// Retourne le nombre de liens écrits.
+pub fn save_links(path: &Path, links: &[(PersonId, String)]) -> Result<usize> {
+    let mut connection = open_for_writing(path)?;
+    let tx = connection.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)",
+    )?;
+    let mut written = 0;
+    let mut skipped = 0;
+    for (person, id) in links {
+        if !is_uuid(id) {
+            skipped += 1;
+            continue;
+        }
+        let key = format!("{LINK_PREFIX}{person}");
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT valeur FROM parametres WHERE cle = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            // Déjà reliée (à cette fiche ou à une autre) : on n'écrase
+            // jamais le choix de l'utilisateur, on ignore.
+            skipped += 1;
+            continue;
+        }
+        let taken: Option<String> = tx
+            .query_row(
+                "SELECT cle FROM parametres
+                 WHERE valeur = ?1 AND cle LIKE 'filae.personne.%' AND cle <> ?2",
+                params![id, key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if taken.is_some() {
+            skipped += 1;
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO parametres (cle, valeur) VALUES (?1, ?2)
+             ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+            params![key, id],
+        )?;
+        written += 1;
+    }
+    log(
+        &tx,
+        "appariement en masse",
+        &format!("{written} fiches reliées, {skipped} ignorées (déjà en place ou fiche distante déjà prise)"),
+    )?;
+    tx.commit()?;
+    Ok(written)
+}
+
+/// Retire le lien Filae d'une personne (correction d'un appariement
+/// erroné) et le journalise.
+pub fn delete_link(path: &Path, person: PersonId) -> Result<()> {
+    let mut connection = open_for_writing(path)?;
+    let tx = connection.transaction()?;
+    tx.execute(
+        "DELETE FROM parametres WHERE cle = ?1",
+        params![format!("{LINK_PREFIX}{person}")],
+    )?;
+    log(&tx, &format!("n° {person}"), "lien Filae retiré")?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn log(tx: &Transaction, query: &str, result: &str) -> Result<()> {
     tx.execute(
         "INSERT INTO research_log (searched_on, base, query, period, result, next_step)
@@ -862,6 +942,49 @@ mod tests {
             load_links(&database).unwrap(),
             HashMap::from([(1, ID.to_string())])
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_batch_of_links_skips_conflicts_without_overwriting() {
+        let (folder, database) = sample("batch-links");
+        // n° 1 déjà relié à ID : un lot qui le relirait à OTHER l'ignore.
+        save_link(&database, 1, ID).unwrap();
+        let written = save_links(
+            &database,
+            &[
+                (1, OTHER.to_string()), // déjà relié ailleurs : ignoré
+                (2, OTHER.to_string()), // écrit
+                (3, OTHER.to_string()), // fiche distante déjà prise : ignoré
+                (9, "abc".to_string()), // pas un guid : ignoré
+            ],
+        )
+        .unwrap();
+        assert_eq!(written, 1);
+        assert_eq!(
+            load_links(&database).unwrap(),
+            HashMap::from([(1, ID.to_string()), (2, OTHER.to_string())])
+        );
+        // Un second passage du même lot n'écrit plus rien.
+        assert_eq!(
+            save_links(&database, &[(2, OTHER.to_string())]).unwrap(),
+            0
+        );
+        // Retirer un lien se fait proprement et se journalise.
+        delete_link(&database, 2).unwrap();
+        assert_eq!(
+            load_links(&database).unwrap(),
+            HashMap::from([(1, ID.to_string())])
+        );
+        let logged: i64 = Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM research_log WHERE base = 'Filae'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, 3); // le lot, son second passage, le retrait
         fs::remove_dir_all(folder).unwrap();
     }
 

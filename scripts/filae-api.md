@@ -28,6 +28,11 @@ Client prêt à l'emploi : **`scripts/filae_api.py`** (lecture seule).
 - **Vie privée** : coupure 1900 / exclusion des « vivants probables » avant tout traitement
   ou export (skill recherche-genealogique). La source INSEE contient des vivants probables :
   les lister à part, ne pas les traiter.
+- **Vie privée, énumération de l'arbre (décision de Michel, 31/12/2026)** : l'appariement
+  en masse énumère la liste complète `tree/person/list`, qui inclut les vivants (nom +
+  année). Accord donné pour cette lecture transitoire en mémoire : les personnes vivantes,
+  privées ou nées depuis 1900 sont **écartées dès la réception** — jamais stockées, jamais
+  affichées, jamais envoyées. Côté base, la porte `may_be_sent` s'applique comme partout.
 - **Téléchargements d'images d'actes** : journal partagé
   `travail/filae_journal.md` (format `| Heure | Agent | Recherche | Résultat |`),
   **1 document (téléchargement ou envoi) toutes les 10 secondes** — règle confirmée
@@ -96,6 +101,28 @@ Ces constantes sont dans `scripts/filae_api.py` (`GEDCOM_ID`, `SOURCES`).
 | `/api2/tree/consistencies/Inconsistencies?filaeDocId={personne}` | Incohérences détectées par Filae. |
 | `/api2/tree/mainDetails?treeGuid={arbre}`, `/api2/tree/List` | Métadonnées de l'arbre / liste des arbres. |
 | `/api2/act/document?documentGuid={source}` | Métadonnées d'une collection de documents (titre, etc.). |
+| `/api2/tree/person/list?treeGuid={arbre}&LastNameOrSosa=&FirstName=&EventTags=&PersonTags=&Index=AZ&PersonType=All&PageSize={n}&PageNumber={p}&SortDirection=ASC&SortBy=LastName` | **Liste paginée des personnes de l'arbre** (validée en live le 31/12/2026, sonde `tmp/probe_person_list.py` ; dump complet : `tmp/filae_tree_persons.json`, 3940 personnes en 20 pages). Sert à l'appariement en masse (`arbre-gpui/src/filae/matching.rs`). |
+
+Constats `tree/person/list` (31/12/2026) :
+- **Paramètre `treeGuid`** (pas `gedcomId` → HTTP 400). **Les filtres par défaut sont
+  nécessaires** : sans `Index=AZ&PersonType=All&SortDirection=ASC` la réponse est `[]`
+  (filtres relevés dans le bundle, chunk `AntiTheftDialogProvider` : `{LastNameOrSosa:'',
+  FirstName:'', EventTags:'', PersonTags:'', Index:'AZ', PersonType:'All', PageSize:20,
+  PageNumber:1, SortDirection:'ASC', SortBy:void 0}`).
+- **PageSize plafonné à 200** par le site (500 demandé → 200 rendu). Fin de liste : une
+  page plus courte que PageSize.
+- **Filtre par nom fonctionnel** : `LastNameOrSosa=PERQUIN&FirstName=Simon` → 1 item,
+  le `filaeDocId` exact de la fiche.
+- Item : `{id, filaeDocId, mediaId, gender, firstName?, lastName?, fullName, nickName,
+  birthYear?, deathYear?, isPrivate, isAlive, sosaNumber, generation, personTags[],
+  eventTags[], numberOfUnions, hasPicture, isModifiedRecently, spouses:[{filaeDocId,
+  firstName, lastName, fullName, gender, birthYear, deathYear, confidentiality}]}`.
+  Années à 0 ou absentes = inconnues. `firstName`/`lastName` absents quand le nom est
+  masqué (~37 % des items, confidentialité Filae) — inappariables par nom.
+- **La liste inclut les vivants avec nom et année de naissance** (`isAlive: true`).
+  Décision de Michel du 31/12/2026 : énumération en bloc acceptée pour l'appariement,
+  les vivants/privés/nés depuis 1900 sont écartés dès la réception (jamais stockés,
+  jamais affichés, jamais envoyés) — voir §1.
 
 ### 3.3 Viewer d'acte et image pleine résolution (identifiés le 31/12/2026)
 
@@ -318,15 +345,16 @@ Conséquences pour tout utilisateur de cette API :
    documents ?).
 5. Liste « Registres paroissiaux - Moselle » à re-extraire via API (la capture UI a pu en
    rater, comme pour l'état civil où l'API donne 39 personnes contre 37 à l'écran).
-6. Formes de réponses encore à capturer en session live : réponse de
-   `tree/list/persons?gedcomId=…` (liste des personnes de l'arbre, endpoint connu sans
-   échantillon). ~~Items de `tree/media/by-person`~~ : capturés le 31/12/2026
+6. Formes de réponses encore à capturer en session live : ~~réponse de
+   `tree/list/persons?gedcomId=…`~~ : **résolu le 31/12/2026** — la route validée est
+   `/api2/tree/person/list?treeGuid=…` (§3.2 ; la constante bundle `TREE_PERSONS_LIST_URL`
+   `/tree/list/persons` semble être un reste inutilisé) ; ~~Items de `tree/media/by-person`~~ : capturés le 31/12/2026
    (§4.6, `tmp/media_ambroise.json`) ; ~~image pleine résolution~~ : résolue (§3.3).
 7. Côté Rust (`arbre-gpui`) : le connecteur Filae (session, fiches, échanges d'événements)
-   existe dans `src/filae/` ; la synchro par lot (arbre + documents, phase 2b) est dans
-   `src/filae/sync.rs` — câblage dans la vue Filae prévu en phase 4. User-agent Firefox
-   (`BROWSER_USER_AGENT`) et vault de session existant ; le digest HAR reste utile pour
-   les endpoints non documentés ici.
+   existe dans `src/filae/` ; la synchro par lot (arbre + documents) est dans
+   `src/filae/sync.rs`, l'appariement en masse dans `src/filae/matching.rs` — les deux
+   câblés dans la vue Filae (`src/ui/filae_ui.rs`, cartes « Synchronisation » et
+   « Appariement »).
 
 ## 9. Historique
 

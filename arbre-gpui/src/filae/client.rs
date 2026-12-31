@@ -417,6 +417,20 @@ impl Client {
         self.json(response)
     }
 
+    /// Une page de la liste des personnes de l'arbre :
+    /// GET /api2/tree/person/list (scripts/filae-api.md §3.2), avec les
+    /// filtres par défaut relevés dans le bundle (Index=AZ, PersonType=All,
+    /// SortDirection=ASC, SortBy=LastName) — sans eux la réponse est vide.
+    /// `treeGuid` est le paramètre accepté (`gedcomId` est refusé en 400) ;
+    /// la taille de page est plafonnée à 200 par le site. Lecture simple :
+    /// cadencée par `wait` (une requête par seconde), pas un transfert de
+    /// document. Réponse : tableau brut, parsé par `matching`.
+    pub fn list_tree_persons(&mut self, tree_guid: &str, page: usize, page_size: usize) -> Outcome<Value> {
+        self.get(&format!(
+            "tree/person/list?treeGuid={tree_guid}&LastNameOrSosa=&FirstName=&EventTags=&PersonTags=&Index=AZ&PersonType=All&PageSize={page_size}&PageNumber={page}&SortDirection=ASC&SortBy=LastName"
+        ))
+    }
+
     /// Downloads a binary document (an act image). The address must stay on
     /// the site — the bearer is never sent to another host — and one document
     /// is transferred every `document_pace`, the pace the user confirmed.

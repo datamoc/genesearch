@@ -18,3 +18,6 @@ serde_json = "1.0"
 sha2 = "0.11"
 unicode-normalization = "0.1"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "cookies", "json"] }
+
+[build-dependencies]
+embed-resource = "3.0.12"

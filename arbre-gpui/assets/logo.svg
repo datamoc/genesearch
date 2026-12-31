@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Arbre stylisé à racines — logo de l'application (charte : theme.rs) -->
+  <circle cx="32" cy="32" r="30" fill="#2a1a24" stroke="#e48fb4" stroke-width="1.6"/>
+    <path d="M 32.0 45.0 Q 26.0 50.0 20.0 55.0" stroke="#c89b6e" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+    <path d="M 32.0 45.0 Q 32.0 51.0 32.0 57.0" stroke="#c89b6e" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+    <path d="M 32.0 45.0 Q 38.0 50.0 44.0 55.0" stroke="#c89b6e" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+    <polygon points="29.0,31.0 35.0,31.0 37.0,45.0 27.0,45.0" fill="#c89b6e"/>
+    <circle cx="20.5" cy="27.0" r="9.5" fill="#22b05e"/>
+    <circle cx="43.5" cy="27.0" r="9.5" fill="#22b05e"/>
+    <circle cx="32.0" cy="21.0" r="13.5" fill="#22b05e"/>
+    <circle cx="20.5" cy="27.0" r="9.5" fill="#4ade80"/>
+    <circle cx="43.5" cy="27.0" r="9.5" fill="#4ade80"/>
+    <circle cx="32.0" cy="21.0" r="13.5" fill="#4ade80"/>
+</svg>

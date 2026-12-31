@@ -199,6 +199,10 @@ cargo run --release -- ../arbre.db --racine 1
 
 Dans la recherche, les huit premiers résultats sont proposés. **Entrée** sélectionne le premier ; un clic sur un résultat ou une carte ouvre cette personne.
 
+## Icône de l’application
+
+L’exécutable embarque un petit **arbre stylisé à racines** (métaphore de l’arbre généalogique) dessiné aux couleurs de la charte : `assets/logo.ico`, source vectorielle `assets/logo.svg`. Le `build.rs` l’insère dans les ressources Windows via `embed-resource` (compilateur `llvm-rc`) : barre de titre, barre des tâches et explorateur l’affichent au lieu de l’icône Rust par défaut. Pour le redessiner : modifier la géométrie dans `scripts/generer_logo_arbre.py` puis relancer `python scripts/generer_logo_arbre.py` (Pillow), qui régénère le SVG, les PNG et l’ICO multi-tailles.
+
 ## Carte entièrement hors ligne
 
 L’application n’envoie aucune donnée familiale à un service de géocodage ; la carte n’effectue aucun accès réseau. Elle utilise une **projection Mercator avec échelle uniforme sur les deux axes** et centre le contenu au lieu de l’étirer ; le zoom agrandit ensuite l’ensemble sans déformer les formes. Les longitudes sont normalisées et les routes qui franchissent l’antiméridien sont scindées au lieu de tracer un trait à travers toute la carte. La carte lit uniquement :

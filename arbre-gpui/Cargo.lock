@@ -154,6 +154,7 @@ version = "0.14.1"
 dependencies = [
  "anyhow",
  "base64",
+ "embed-resource",
  "getrandom 0.4.4",
  "gpui",
  "gpui-component",

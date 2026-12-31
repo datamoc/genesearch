@@ -25,6 +25,9 @@ Les adresses changent ; si une adresse ne répond plus, cherche le nom du site. 
 | **FranceArchives** (francearchives.gouv.fr) | Portail national : retrouve où se trouve un fonds |
 | **Archives départementales** (chercher « archives départementales » + le département) — Cantal testé (archives.cantal.fr) | État civil (naissances, mariages, décès, tables), recensements, registres matricules militaires, hypothèques, cadastre. Beaucoup de moteurs sont rendus en JavaScript : utiliser le navigateur. Certains demandent d'accepter une licence de réutilisation (voir `sources-france.md`) |
 | **Archives de Paris** (archives.paris.fr) | État civil parisien, tables annuelles, recensements 1926-1936 indexés |
+| **Archives municipales de Metz** (https://archives.metz.fr/) | Registres paroissiaux et état civil de Metz (en complément des AD de la Moselle) |
+| **Archives départementales de la Lozère** (https://archives.lozere.fr/n/dans-les-inventaires-et-archives-en-ligne/n:265) | Inventaires et archives en ligne de la Lozère (utile pour les branches limitrophes de l'Aveyron / Cantal) |
+| **Archives départementales du Val-de-Marne** (https://archives.valdemarne.fr/recherches/archives-en-ligne) | État civil et archives numérisées du Val-de-Marne (94) |
 | **Léonore** (leonore.archives-nationales.culture.gouv.fr) — testé | Dossiers de la Légion d'honneur, état civil des décorés |
 | **Salle des inventaires virtuelle** (Archives nationales) | Inventaires des fonds nationaux |
 | **ANOM** (Archives nationales d'outre-mer) | Colonies, Algérie : état civil et recensements |
@@ -60,7 +63,7 @@ Les adresses changent ; si une adresse ne répond plus, cherche le nom du site. 
 ## 6. Allemagne, Alsace-Moselle, Sarre, Benelux
 
 - Avant 1792, les actes sont des **registres paroissiaux** (catholiques ou protestants, souvent en latin ou en allemand). Entre 1871 et 1918, l'état civil d'Alsace-Moselle est **en allemand**, parfois en écriture gothique (Kurrent) : prévoir une aide humaine pour la lecture. Penser aussi aux **listes d'optants (1871–1872)** pour les familles qui ont choisi de conserver la nationalité française.
-- **Archives départementales de la Moselle et du Bas-Rhin** : chercher le site du département.
+- **Archives départementales de la Moselle et du Bas-Rhin** : chercher le site du département. Pour la ville de Metz, consulter aussi les **Archives municipales de Metz** (`https://archives.metz.fr/`).
 - **FamilySearch** couvre de nombreux registres allemands. **Archion** (archion.de, payant) pour les registres protestants allemands, **Matricula Online** (data.matricula-online.eu, gratuit) pour les registres catholiques (Allemagne, Autriche, Pologne).
 - **Ortsfamilienbücher** (online-ofb.de, gratuit, HTML lisible directement) : livres des familles de village compilés par des bénévoles (Sarre, Rhénanie, Allemagne).
 - **Sarre** : **Landesarchiv Saarland** (bestaende-landesarchiv.saarland.de), **ASF** (saargenealogie.de, société généalogique régionale), **Bistumsarchiv Trier / Speyer** (paroissiaux catholiques) et **Archiv der Evangelischen Kirche im Rheinland** (via Archion).

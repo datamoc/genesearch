@@ -224,6 +224,14 @@ mod tests {
             brut.contains("search_persons"),
             "outil search_persons attendu : {brut}"
         );
+        for outil in [
+            "get_family", "get_ancestors", "get_descendants", "find_relationship_path",
+            "audit_lignee", "detacher_branche", "rattacher_branche", "ajouter_relation",
+            "creer_personne", "modifier_personne", "ajouter_evenement", "modifier_evenement",
+            "supprimer_evenement", "supprimer_personne", "fusionner_personnes",
+        ] {
+            assert!(brut.contains(outil), "outil {outil} attendu : {brut}");
+        }
 
         // Appel d'outil : base_stats doit compter la personne de la base jetable.
         let (statut, brut) = post(
@@ -234,6 +242,16 @@ mod tests {
         );
         assert_eq!(statut, 200, "tools/call doit réussir : {brut}");
         assert!(brut.contains("personnes"), "statistiques attendues : {brut}");
+
+        // Parcours du graphe de bout en bout : la base jetable n'a pas de table relations, l'appel doit être refusé proprement.
+        let (statut, brut) = post(
+            port,
+            Some(&jeton),
+            session.as_deref(),
+            "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"get_family\",\"arguments\":{\"id\":99}}}",
+        );
+        assert_eq!(statut, 200, "tools/call get_family : {brut}");
+        assert!(brut.contains("\"isError\":true"), "appel refusé attendu : {brut}");
 
         // Mauvais jeton sur un appel d'outil : 401.
         let (statut, _) = post(

@@ -182,10 +182,37 @@ de la base (aussi dans le coffre Windows), comparaison à temps constant, 401
 sans jeton ; filtrage anti-DNS-rebinding côté transport. Les lectures ouvrent
 la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées bornées.
 
-**Outils (16 au 31/12/2026).**
+**Outils (31 au 31/12/2026).**
 - Lecture base : `base_stats`, `search_persons`, `get_person`,
   `search_full_text`, `list_events_at_place`, `get_source`,
   `search_research_log`.
+- Parcours du graphe (lecture, niveau de preuve de chaque lien : A, B, C ou
+  `null` = aucune preuve ; une chaîne vaut son maillon le plus faible) :
+  `get_family` (parents, conjoints, enfants, fratrie), `get_ancestors` /
+  `get_descendants` (N générations, `certitude_chaine`, `chaine_prouvee`),
+  `find_relationship_path` (plus court chemin de parenté entre deux
+  personnes), `audit_lignee` (liens sans preuve A menant à des personnes dont
+  les notes ou événements contiennent des mots-clés — noblesse par défaut ;
+  `racines_prouvees` pour admettre la filiation d'un probant vivant).
+- Édition du graphe (droit d'agent requis ; mêmes garde-fous que ci-dessous) :
+  `detacher_branche` (retire UN lien de filiation, `relation_id` ou
+  `parent_id` + `enfant_id`, avec `motif` ; les personnes restent en base, la
+  relation est archivée dans une affirmation « DÉTACHÉ : … » et le résultat
+  donne le nombre de personnes coupées de la lignée), `rattacher_branche`
+  (rétablit la relation à l'identique, preuves liées comprises),
+  `ajouter_relation` (parent ou époux ; refuse doublon, auto-lien, cycle),
+  `creer_personne`, `modifier_personne`, `ajouter_evenement`,
+  `modifier_evenement`. Destructifs et **non réversibles par un outil** (la
+  sauvegarde horodatée de `tmp/` est le filet) : `fusionner_personnes`
+  (`garde_id`, `absorbe_id`, `motif` ; reporte événements, relations,
+  affirmations, liaisons et médias, fusionne les relations devenues doublons
+  avec leurs preuves ; refuse deux personnes reliées entre elles ou dont l'une
+  descend de l'autre), `supprimer_personne` (refuse si elle a des relations),
+  `supprimer_evenement`. Vérifié en direct le 31/12/2026 sur une copie de la
+  base (instance de test sur un autre port).
+  Flux conseillé pour une ascendance douteuse : `audit_lignee` → lire l'acte
+  (`enregistrer_lecture`) → `ajouter_affirmation` A sur la relation ; sans acte,
+  `detacher_branche`.
 - Écriture base (droit d'agent requis) : `enregistrer_lecture`,
   `ajouter_affirmation` (certitude A refusée sans lecture liée),
   `journaliser_recherche`.
@@ -196,7 +223,7 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   jamais l'appel) : `filae_job_start` (écriture ; opérations
   `comparer_fiches`, `telecharger_documents` avec `force`,
   `envoyer_evenement_document` avec `personne_id` + `evenement_id` local +
-  `fichier`, `marquer_source` avec `personne_id` + `media_guid` + `titre` +
+  `fichier` (jpg, png ou pdf rangé dans `travail/`), `marquer_source` avec `personne_id` + `media_guid` + `titre` +
   `evenement_id` local optionnel — marque un média déjà présent chez Filae
   comme source inSource, liaisons conservées), `filae_job_cancel` (écriture).
   Le worker tourne en arrière-plan,

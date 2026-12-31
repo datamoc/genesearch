@@ -12,7 +12,7 @@ const MAX_LISTE: usize = 50;
 // Validation des paramètres (pure, sans effet de bord)
 // ---------------------------------------------------------------------------
 
-fn texte(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<String> {
+pub(crate) fn texte(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<String> {
     let brut = args
         .as_ref()
         .and_then(|a| a.get(cle))
@@ -28,7 +28,7 @@ fn texte(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<String> {
     Ok(texte.to_string())
 }
 
-fn texte_optionnel(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<Option<String>> {
+pub(crate) fn texte_optionnel(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<Option<String>> {
     match args.as_ref().and_then(|a| a.get(cle)) {
         None => Ok(None),
         Some(Value::Null) => Ok(None),
@@ -36,7 +36,7 @@ fn texte_optionnel(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<O
     }
 }
 
-fn entier(args: &Option<JsonObject>, cle: &str) -> Result<i64> {
+pub(crate) fn entier(args: &Option<JsonObject>, cle: &str) -> Result<i64> {
     let valeur = args
         .as_ref()
         .and_then(|a| a.get(cle))
@@ -48,7 +48,7 @@ fn entier(args: &Option<JsonObject>, cle: &str) -> Result<i64> {
     Ok(valeur)
 }
 
-fn entier_optionnel(args: &Option<JsonObject>, cle: &str) -> Result<Option<i64>> {
+pub(crate) fn entier_optionnel(args: &Option<JsonObject>, cle: &str) -> Result<Option<i64>> {
     match args.as_ref().and_then(|a| a.get(cle)) {
         None | Some(Value::Null) => Ok(None),
         Some(_) => Ok(Some(entier(args, cle)?)),
@@ -80,7 +80,7 @@ fn liste_entiers(args: &Option<JsonObject>, cle: &str) -> Result<Vec<i64>> {
     Ok(ids)
 }
 
-fn tronque(texte: &str, max: usize) -> String {
+pub(crate) fn tronque(texte: &str, max: usize) -> String {
     if texte.chars().count() <= max {
         texte.to_string()
     } else {

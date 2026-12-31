@@ -29,14 +29,25 @@ use crate::services;
 pub const PORTEE_SCRIPTS: &str = "scripts";
 
 /// Portees MCP : une par outil d'écriture exposé par le serveur (les 3 outils
-/// d'écriture de la base + les 2 outils de jobs Filae asynchrones). Une
-/// autorisation unique dans l'UI couvre toutes ces portées.
-pub const PORTEES_MCP: [&str; 5] = [
+/// d'écriture de la base, les 2 outils de jobs Filae asynchrones et les 10
+/// outils d'édition du graphe). Une autorisation unique dans l'UI couvre
+/// toutes ces portées.
+pub const PORTEES_MCP: [&str; 15] = [
     "mcp:enregistrer_lecture",
     "mcp:ajouter_affirmation",
     "mcp:journaliser_recherche",
     "mcp:filae_job_start",
     "mcp:filae_job_cancel",
+    "mcp:detacher_branche",
+    "mcp:rattacher_branche",
+    "mcp:ajouter_relation",
+    "mcp:creer_personne",
+    "mcp:modifier_personne",
+    "mcp:ajouter_evenement",
+    "mcp:modifier_evenement",
+    "mcp:supprimer_evenement",
+    "mcp:supprimer_personne",
+    "mcp:fusionner_personnes",
 ];
 
 /// Portee MCP correspondant à un outil d'écriture.

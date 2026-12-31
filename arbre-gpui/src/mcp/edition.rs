@@ -1,0 +1,388 @@
+//! Outils MCP d'édition du graphe : détacher / rattacher une branche, créer
+//! des personnes, des relations et des événements. Mêmes garde-fous que les
+//! autres écritures (droit d'agent, verrou, sauvegarde, transaction,
+//! `research_log`) via `ecriture::executer_en_transaction`.
+//!
+//! Détacher une branche = retirer **un lien de filiation** : les personnes
+//! restent en base, seule la relation disparaît. Rien n'est perdu : la
+//! relation d'origine est archivée dans une affirmation `DÉTACHÉ : …`, et
+//! `rattacher_branche` la rétablit à l'identique (mêmes preuves liées).
+
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use rmcp::model::JsonObject;
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::{Value, json};
+
+use crate::mcp::ecriture::{LECTEUR_MCP, executer_en_transaction, verifier_existence};
+use crate::mcp::fusion;
+use crate::mcp::graphe::Graphe;
+use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, tronque};
+
+pub const OUTILS_EDITION: [&str; 10] = [
+    "detacher_branche",
+    "rattacher_branche",
+    "ajouter_relation",
+    "creer_personne",
+    "modifier_personne",
+    "ajouter_evenement",
+    "modifier_evenement",
+    "supprimer_evenement",
+    "supprimer_personne",
+    "fusionner_personnes",
+];
+
+const PREFIXE_DETACHE: &str = "DÉTACHÉ :";
+
+pub enum Edition {
+    Detacher { cible: Cible, motif: String },
+    Rattacher { affirmation_id: i64 },
+    Relation { genre: String, a: i64, b: i64 },
+    Personne { prenoms: String, nom: String, sexe: Option<String>, notes: Option<String> },
+    Modifier { id: i64, prenoms: Option<String>, nom: Option<String>, sexe: Option<String>, notes: Option<String> },
+    Evenement { personne_id: i64, genre: String, date: Option<String>, lieu: Option<String>, details: Option<String> },
+    ModifierEvenement { id: i64, genre: Option<String>, date: Option<String>, lieu: Option<String>, details: Option<String> },
+    SupprimerEvenement { id: i64, motif: String },
+    SupprimerPersonne { id: i64, motif: String },
+    Fusion { garde: i64, absorbe: i64, motif: String },
+}
+
+pub enum Cible {
+    Relation(i64),
+    Paire { parent: i64, enfant: i64 },
+}
+
+fn sexe(args: &Option<JsonObject>) -> Result<Option<String>> {
+    let valeur = texte_optionnel(args, "sexe", 1)?;
+    if let Some(s) = &valeur {
+        if !matches!(s.as_str(), "M" | "F" | "U") {
+            bail!("sexe doit valoir M, F ou U");
+        }
+    }
+    Ok(valeur)
+}
+
+/// Valide les paramètres (aucun effet de bord, avant l'approbation UI).
+pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
+    match nom {
+        "detacher_branche" => {
+            let cible = match entier_optionnel(args, "relation_id")? {
+                Some(id) => Cible::Relation(id),
+                None => Cible::Paire { parent: entier(args, "parent_id")?, enfant: entier(args, "enfant_id")? },
+            };
+            Ok(Edition::Detacher { cible, motif: texte(args, "motif", 500)? })
+        }
+        "rattacher_branche" => Ok(Edition::Rattacher { affirmation_id: entier(args, "affirmation_id")? }),
+        "ajouter_relation" => {
+            let genre = match texte(args, "type", 20)?.as_str() {
+                "parent" => "parent",
+                "époux" | "epoux" => "époux",
+                _ => bail!("type doit valoir parent ou époux"),
+            };
+            let (a, b) = (entier(args, "personne_a")?, entier(args, "personne_b")?);
+            if a == b {
+                bail!("une personne ne peut pas être reliée à elle-même");
+            }
+            Ok(Edition::Relation { genre: genre.into(), a, b })
+        }
+        "creer_personne" => Ok(Edition::Personne {
+            prenoms: texte(args, "prenoms", 200)?,
+            nom: texte(args, "nom", 200)?,
+            sexe: sexe(args)?,
+            notes: texte_optionnel(args, "notes", 2000)?,
+        }),
+        "modifier_personne" => {
+            let edition = Edition::Modifier {
+                id: entier(args, "id")?,
+                prenoms: texte_optionnel(args, "prenoms", 200)?,
+                nom: texte_optionnel(args, "nom", 200)?,
+                sexe: sexe(args)?,
+                notes: texte_optionnel(args, "notes", 2000)?,
+            };
+            if let Edition::Modifier { prenoms: None, nom: None, sexe: None, notes: None, .. } = edition {
+                bail!("modifier_personne : au moins un champ à changer (prenoms, nom, sexe, notes)");
+            }
+            Ok(edition)
+        }
+        "ajouter_evenement" => Ok(Edition::Evenement {
+            personne_id: entier(args, "personne_id")?,
+            genre: texte(args, "type", 40)?,
+            date: texte_optionnel(args, "date", 40)?,
+            lieu: texte_optionnel(args, "lieu", 300)?,
+            details: texte_optionnel(args, "details", 1000)?,
+        }),
+        "modifier_evenement" => {
+            let edition = Edition::ModifierEvenement {
+                id: entier(args, "id")?,
+                genre: texte_optionnel(args, "type", 40)?,
+                date: texte_optionnel(args, "date", 40)?,
+                lieu: texte_optionnel(args, "lieu", 300)?,
+                details: texte_optionnel(args, "details", 1000)?,
+            };
+            if let Edition::ModifierEvenement { genre: None, date: None, lieu: None, details: None, .. } = edition {
+                bail!("modifier_evenement : au moins un champ à changer (type, date, lieu, details)");
+            }
+            Ok(edition)
+        }
+        "supprimer_evenement" => Ok(Edition::SupprimerEvenement { id: entier(args, "id")?, motif: texte(args, "motif", 500)? }),
+        "supprimer_personne" => Ok(Edition::SupprimerPersonne { id: entier(args, "id")?, motif: texte(args, "motif", 500)? }),
+        "fusionner_personnes" => Ok(Edition::Fusion {
+            garde: entier(args, "garde_id")?,
+            absorbe: entier(args, "absorbe_id")?,
+            motif: texte(args, "motif", 500)?,
+        }),
+        autre => bail!("outil d'édition inconnu : {autre}"),
+    }
+}
+
+impl Edition {
+    pub fn outil(&self) -> &'static str {
+        match self {
+            Edition::Detacher { .. } => "detacher_branche",
+            Edition::Rattacher { .. } => "rattacher_branche",
+            Edition::Relation { .. } => "ajouter_relation",
+            Edition::Personne { .. } => "creer_personne",
+            Edition::Modifier { .. } => "modifier_personne",
+            Edition::Evenement { .. } => "ajouter_evenement",
+            Edition::ModifierEvenement { .. } => "modifier_evenement",
+            Edition::SupprimerEvenement { .. } => "supprimer_evenement",
+            Edition::SupprimerPersonne { .. } => "supprimer_personne",
+            Edition::Fusion { .. } => "fusionner_personnes",
+        }
+    }
+
+    /// Résumé lisible affiché dans la modale d'approbation.
+    pub fn resume(&self) -> String {
+        match self {
+            Edition::Detacher { cible: Cible::Relation(id), motif } => {
+                format!("Détacher la filiation (relation #{id}) — {}", tronque(motif, 200))
+            }
+            Edition::Detacher { cible: Cible::Paire { parent, enfant }, motif } => {
+                format!("Détacher la filiation parent #{parent} → enfant #{enfant} — {}", tronque(motif, 200))
+            }
+            Edition::Rattacher { affirmation_id } => format!("Rattacher la branche archivée (affirmation #{affirmation_id})"),
+            Edition::Relation { genre, a, b } => format!("Ajouter une relation « {genre} » : #{a} → #{b}"),
+            Edition::Personne { prenoms, nom, .. } => format!("Créer la personne « {prenoms} {nom} »"),
+            Edition::Modifier { id, .. } => format!("Modifier la personne #{id}"),
+            Edition::ModifierEvenement { id, .. } => format!("Modifier l'événement #{id}"),
+            Edition::SupprimerEvenement { id, motif } => format!("SUPPRIMER l'événement #{id} — {}", tronque(motif, 200)),
+            Edition::SupprimerPersonne { id, motif } => {
+                format!("SUPPRIMER la personne #{id} et ses événements — {}", tronque(motif, 200))
+            }
+            Edition::Fusion { garde, absorbe, motif } => {
+                format!("FUSIONNER #{absorbe} dans #{garde} (non réversible) — {}", tronque(motif, 200))
+            }
+            Edition::Evenement { personne_id, genre, date, .. } => {
+                format!("Ajouter l'événement « {genre} » ({}) à la personne #{personne_id}", date.as_deref().unwrap_or("sans date"))
+            }
+        }
+    }
+}
+
+/// Exécute l'édition approuvée (verrou, sauvegarde, transaction, journal).
+pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
+    executer_en_transaction(db, edition.outil(), |tx| match edition {
+        Edition::Detacher { cible, motif } => detacher(tx, cible, motif),
+        Edition::Rattacher { affirmation_id } => rattacher(tx, *affirmation_id),
+        Edition::Relation { genre, a, b } => relier(tx, genre, *a, *b),
+        Edition::Personne { prenoms, nom, sexe, notes } => creer(tx, prenoms, nom, sexe, notes),
+        Edition::Modifier { id, prenoms, nom, sexe, notes } => modifier(tx, *id, prenoms, nom, sexe, notes),
+        Edition::Evenement { personne_id, genre, date, lieu, details } => {
+            evenement(tx, *personne_id, genre, date, lieu, details)
+        }
+        Edition::ModifierEvenement { id, genre, date, lieu, details } => {
+            modifier_evenement(tx, *id, genre, date, lieu, details)
+        }
+        Edition::SupprimerEvenement { id, motif } => fusion::supprimer_evenement(tx, *id, motif),
+        Edition::SupprimerPersonne { id, motif } => fusion::supprimer_personne(tx, *id, motif),
+        Edition::Fusion { garde, absorbe, motif } => fusion::fusionner(tx, *garde, *absorbe, motif),
+    })
+}
+
+fn detacher(tx: &Transaction, cible: &Cible, motif: &str) -> Result<(Value, Option<String>)> {
+    let ligne = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
+    let trouvee: Option<(i64, i64, i64, String)> = match cible {
+        Cible::Relation(id) => tx
+            .query_row("SELECT id, person_a, person_b, kind FROM relations WHERE id = ?1", [id], ligne)
+            .optional()?,
+        Cible::Paire { parent, enfant } => tx
+            .query_row(
+                "SELECT id, person_a, person_b, kind FROM relations
+                 WHERE kind = 'parent' AND person_a = ?1 AND person_b = ?2",
+                [parent, enfant],
+                ligne,
+            )
+            .optional()?,
+    };
+    let (relation, a, b, genre) = trouvee.context("relation introuvable (déjà détachée ?)")?;
+    let graphe = Graphe::charger(tx)?;
+    let avant = graphe.ancetres(&[b], 0, None);
+    let apres = graphe.ancetres(&[b], 0, Some(relation));
+    let detachees = if genre == "parent" { avant.len() - apres.len() } else { 0 };
+    let (nom_a, nom_b): (String, String) = (
+        tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [a], |r| r.get(0))?,
+        tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [b], |r| r.get(0))?,
+    );
+    let archive = json!({ "id": relation, "person_a": a, "person_b": b, "kind": genre });
+    let proposition = format!("{PREFIXE_DETACHE} {genre} {nom_a} (#{a}) → {nom_b} (#{b}) retiré de l'arbre (relation #{relation}) — {motif}");
+    tx.execute(
+        "INSERT INTO claims (subject_type, subject_id, proposition, status, certainty, created_by, notes)
+         VALUES ('relation', ?1, ?2, 'proposed', NULL, ?3, ?4)",
+        params![relation, proposition, LECTEUR_MCP, archive.to_string()],
+    )
+    .context("archivage de la relation")?;
+    let affirmation = tx.last_insert_rowid();
+    tx.execute("DELETE FROM relations WHERE id = ?1", [relation])?;
+    Ok((
+        json!({
+            "relation_id": relation, "type": genre,
+            "personne_a": { "id": a, "nom": nom_a }, "personne_b": { "id": b, "nom": nom_b },
+            "affirmation_id": affirmation, "personnes_detachees_de_la_lignee": detachees,
+            "pour_annuler": { "outil": "rattacher_branche", "affirmation_id": affirmation },
+        }),
+        Some(format!("{proposition} — affirmation #{affirmation}, {detachees} personne(s) coupée(s) de la lignée")),
+    ))
+}
+
+fn rattacher(tx: &Transaction, affirmation: i64) -> Result<(Value, Option<String>)> {
+    let (proposition, statut, notes): (String, String, Option<String>) = tx
+        .query_row("SELECT proposition, status, notes FROM claims WHERE id = ?1", [affirmation], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?
+        .context("affirmation introuvable")?;
+    if !proposition.starts_with(PREFIXE_DETACHE) {
+        bail!("l'affirmation #{affirmation} n'archive pas un détachement");
+    }
+    if statut != "proposed" {
+        bail!("détachement #{affirmation} déjà annulé ou écarté (statut {statut})");
+    }
+    let archive: Value = serde_json::from_str(notes.as_deref().unwrap_or(""))
+        .context("archive de la relation illisible")?;
+    let champ = |cle: &str| archive[cle].as_i64().context("archive incomplète");
+    let (relation, a, b) = (champ("id")?, champ("person_a")?, champ("person_b")?);
+    let genre = archive["kind"].as_str().context("archive incomplète")?;
+    verifier_existence(tx, "persons", a)?;
+    verifier_existence(tx, "persons", b)?;
+    if tx.query_row("SELECT COUNT(*) FROM relations WHERE id = ?1", [relation], |r| r.get::<_, i64>(0))? > 0 {
+        bail!("la relation #{relation} existe déjà : rien à rattacher");
+    }
+    tx.execute(
+        "INSERT INTO relations (id, person_a, person_b, kind) VALUES (?1, ?2, ?3, ?4)",
+        params![relation, a, b, genre],
+    )?;
+    tx.execute("UPDATE claims SET status = 'rejected' WHERE id = ?1", [affirmation])?;
+    Ok((
+        json!({ "relation_id": relation, "type": genre, "personne_a": a, "personne_b": b }),
+        Some(format!("Rattachement : relation #{relation} ({genre} #{a} → #{b}) rétablie, affirmation #{affirmation} écartée")),
+    ))
+}
+
+fn relier(tx: &Transaction, genre: &str, a: i64, b: i64) -> Result<(Value, Option<String>)> {
+    verifier_existence(tx, "persons", a)?;
+    verifier_existence(tx, "persons", b)?;
+    let doublon: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM relations WHERE kind = ?1 AND ((person_a = ?2 AND person_b = ?3) OR (?1 = 'époux' AND person_a = ?3 AND person_b = ?2))",
+        params![genre, a, b],
+        |r| r.get(0),
+    )?;
+    if doublon > 0 {
+        bail!("cette relation existe déjà");
+    }
+    if genre == "parent" && Graphe::charger(tx)?.ancetres(&[a], 0, None).contains(&b) {
+        bail!("cycle refusé : #{b} est déjà un ascendant de #{a}");
+    }
+    tx.execute("INSERT INTO relations (person_a, person_b, kind) VALUES (?1, ?2, ?3)", params![a, b, genre])?;
+    let relation = tx.last_insert_rowid();
+    Ok((
+        json!({ "relation_id": relation, "type": genre, "personne_a": a, "personne_b": b,
+                "certitude_lien": null, "note": "lien sans preuve : ajouter une lecture puis une affirmation sur cette relation" }),
+        Some(format!("Relation #{relation} : {genre} #{a} → #{b}")),
+    ))
+}
+
+fn creer(tx: &Transaction, prenoms: &str, nom: &str, sexe: &Option<String>, notes: &Option<String>) -> Result<(Value, Option<String>)> {
+    let complet = format!("{prenoms} {}", nom.to_uppercase());
+    tx.execute(
+        "INSERT INTO persons (full_name, given_names, surname, sex, notes) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![complet, prenoms, nom, sexe, notes],
+    )?;
+    let id = tx.last_insert_rowid();
+    Ok((json!({ "personne_id": id, "nom_complet": complet }), Some(format!("Personne #{id} créée : {complet}"))))
+}
+
+fn modifier(
+    tx: &Transaction,
+    id: i64,
+    prenoms: &Option<String>,
+    nom: &Option<String>,
+    sexe: &Option<String>,
+    notes: &Option<String>,
+) -> Result<(Value, Option<String>)> {
+    let (ancien, anciens_prenoms, ancien_nom): (String, Option<String>, Option<String>) = tx
+        .query_row("SELECT full_name, given_names, surname FROM persons WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .optional()?
+        .with_context(|| format!("personne introuvable : #{id}"))?;
+    let nouveaux_prenoms = prenoms.clone().or(anciens_prenoms);
+    let nouveau_nom = nom.clone().or(ancien_nom);
+    let complet = if prenoms.is_some() || nom.is_some() {
+        format!("{} {}", nouveaux_prenoms.as_deref().unwrap_or(""), nouveau_nom.as_deref().unwrap_or("").to_uppercase())
+            .trim()
+            .to_string()
+    } else {
+        ancien.clone()
+    };
+    tx.execute(
+        "UPDATE persons SET full_name = ?2, given_names = ?3, surname = ?4,
+             sex = COALESCE(?5, sex), notes = COALESCE(?6, notes) WHERE id = ?1",
+        params![id, complet, nouveaux_prenoms, nouveau_nom, sexe, notes],
+    )?;
+    Ok((
+        json!({ "personne_id": id, "ancien_nom": ancien, "nom_complet": complet }),
+        Some(format!("Personne #{id} modifiée : « {ancien} » → « {complet} »")),
+    ))
+}
+
+fn evenement(
+    tx: &Transaction,
+    personne: i64,
+    genre: &str,
+    date: &Option<String>,
+    lieu: &Option<String>,
+    details: &Option<String>,
+) -> Result<(Value, Option<String>)> {
+    verifier_existence(tx, "persons", personne)?;
+    tx.execute(
+        "INSERT INTO events (person_id, kind, date, place, details) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![personne, genre, date, lieu, details],
+    )?;
+    let id = tx.last_insert_rowid();
+    Ok((
+        json!({ "evenement_id": id, "personne_id": personne }),
+        Some(format!("Événement #{id} « {genre} » ajouté à la personne #{personne}")),
+    ))
+}
+
+fn modifier_evenement(
+    tx: &Transaction,
+    id: i64,
+    genre: &Option<String>,
+    date: &Option<String>,
+    lieu: &Option<String>,
+    details: &Option<String>,
+) -> Result<(Value, Option<String>)> {
+    verifier_existence(tx, "events", id)?;
+    tx.execute(
+        "UPDATE events SET kind = COALESCE(?2, kind), date = COALESCE(?3, date),
+             place = COALESCE(?4, place), details = COALESCE(?5, details) WHERE id = ?1",
+        params![id, genre, date, lieu, details],
+    )?;
+    Ok((json!({ "evenement_id": id }), Some(format!("Événement #{id} modifié"))))
+}
+
+#[cfg(test)]
+#[path = "edition_tests.rs"]
+mod tests;

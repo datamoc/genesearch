@@ -19,7 +19,9 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::mcp::{approbation, droits, ecriture, filae as filae_tools, filae_jobs, tools};
+use crate::mcp::{
+    approbation, droits, ecriture, edition, filae as filae_tools, filae_jobs, graphe, tools,
+};
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
 /// à chaque appel d'outil).
@@ -108,6 +110,175 @@ fn definitions() -> Vec<Tool> {
                     "limite": schema_limite(),
                 }),
                 &["texte"],
+            ),
+        ),
+        // ---- Parcours du graphe (lecture seule) ----
+        Tool::new(
+            "get_family",
+            "Parents, conjoints, enfants et fratrie d'une personne ; chaque lien porte son niveau de preuve (certitude_lien : A, B, C ou null = aucune preuve) et son relation_id.",
+            schema(json!({ "id": { "type": "integer" } }), &["id"]),
+        ),
+        Tool::new(
+            "get_ancestors",
+            "Ascendants jusqu'à N générations (défaut 5, max 40). Pour chacun : génération, lien direct et certitude_chaine (maillon le plus faible du meilleur chemin ; chaine_prouvee = tous les liens en A).",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "generations": { "type": "integer", "minimum": 1, "maximum": 40 },
+                    "limite": { "type": "integer", "minimum": 1, "maximum": 500 },
+                }),
+                &["id"],
+            ),
+        ),
+        Tool::new(
+            "get_descendants",
+            "Descendants jusqu'à N générations (défaut 5, max 40), avec la chaîne de preuve depuis la personne de départ.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "generations": { "type": "integer", "minimum": 1, "maximum": 40 },
+                    "limite": { "type": "integer", "minimum": 1, "maximum": 500 },
+                }),
+                &["id"],
+            ),
+        ),
+        Tool::new(
+            "find_relationship_path",
+            "Plus court chemin de parenté (parent, enfant, conjoint) entre deux personnes, avec le niveau de preuve de chaque lien et de la chaîne.",
+            schema(
+                json!({
+                    "de": { "type": "integer" },
+                    "vers": { "type": "integer" },
+                    "profondeur_max": { "type": "integer", "minimum": 1, "maximum": 100 },
+                }),
+                &["de", "vers"],
+            ),
+        ),
+        Tool::new(
+            "audit_lignee",
+            "Audit de preuve d'une ascendance : liste les liens de filiation SANS preuve A qui mènent à des personnes dont les notes ou événements contiennent des mots-clés (noblesse par défaut : seigneur, écuyer, baron, chevalier, comte…), avec la taille de la branche. `racines_prouvees` : personnes dont la filiation est admise (ex. parents d'un probant vivant). `tout: true` liste aussi les liens sans correspondance. Sert à décider : prouver par un acte, ou detacher_branche.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "racines_prouvees": { "type": "array", "items": { "type": "integer" }, "maxItems": 20 },
+                    "mots_cles": { "type": "array", "items": { "type": "string", "maxLength": 80 }, "maxItems": 20 },
+                    "tout": { "type": "boolean" },
+                }),
+                &["id"],
+            ),
+        ),
+        // ---- Édition du graphe (écriture, droit d'agent requis) ----
+        Tool::new(
+            "detacher_branche",
+            "ÉCRITURE — détache une branche en retirant UN lien de filiation (relation_id, ou parent_id + enfant_id) avec un motif. Les personnes restent en base ; la relation est archivée dans une affirmation « DÉTACHÉ : … » et se rétablit à l'identique par rattacher_branche. Rend le nombre de personnes coupées de la lignée. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "relation_id": { "type": "integer" },
+                    "parent_id": { "type": "integer" },
+                    "enfant_id": { "type": "integer" },
+                    "motif": { "type": "string", "maxLength": 500 },
+                }),
+                &["motif"],
+            ),
+        ),
+        Tool::new(
+            "rattacher_branche",
+            "ÉCRITURE — annule un détachement : rétablit la relation archivée par detacher_branche (affirmation_id), avec son identifiant d'origine donc ses preuves. Nécessite un droit d'écriture de l'agent.",
+            schema(json!({ "affirmation_id": { "type": "integer" } }), &["affirmation_id"]),
+        ),
+        Tool::new(
+            "ajouter_relation",
+            "ÉCRITURE — ajoute un lien : type « parent » (personne_a est le parent de personne_b) ou « époux ». Refuse doublons, auto-lien et cycles. Le lien créé n'a aucune preuve tant qu'une lecture et une affirmation ne sont pas ajoutées.",
+            schema(
+                json!({
+                    "type": { "type": "string", "enum": ["parent", "époux"] },
+                    "personne_a": { "type": "integer" },
+                    "personne_b": { "type": "integer" },
+                }),
+                &["type", "personne_a", "personne_b"],
+            ),
+        ),
+        Tool::new(
+            "creer_personne",
+            "ÉCRITURE — crée une personne (prénoms, nom ; sexe M/F/U et notes facultatifs). Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "prenoms": { "type": "string", "maxLength": 200 },
+                    "nom": { "type": "string", "maxLength": 200 },
+                    "sexe": { "type": "string", "enum": ["M", "F", "U"] },
+                    "notes": { "type": "string", "maxLength": 2000 },
+                }),
+                &["prenoms", "nom"],
+            ),
+        ),
+        Tool::new(
+            "modifier_personne",
+            "ÉCRITURE — modifie prénoms, nom, sexe ou notes d'une personne (champs absents inchangés ; le nom complet est recalculé si prénoms ou nom changent). Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "prenoms": { "type": "string", "maxLength": 200 },
+                    "nom": { "type": "string", "maxLength": 200 },
+                    "sexe": { "type": "string", "enum": ["M", "F", "U"] },
+                    "notes": { "type": "string", "maxLength": 2000 },
+                }),
+                &["id"],
+            ),
+        ),
+        Tool::new(
+            "ajouter_evenement",
+            "ÉCRITURE — ajoute un événement à une personne (type : naissance, mariage, décès, profession… ; date, lieu et détails facultatifs, recopiés de la source). Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "personne_id": { "type": "integer" },
+                    "type": { "type": "string", "maxLength": 40 },
+                    "date": { "type": "string", "maxLength": 40 },
+                    "lieu": { "type": "string", "maxLength": 300 },
+                    "details": { "type": "string", "maxLength": 1000 },
+                }),
+                &["personne_id", "type"],
+            ),
+        ),
+        Tool::new(
+            "modifier_evenement",
+            "ÉCRITURE — modifie type, date, lieu ou détails d'un événement (champs absents inchangés). Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "type": { "type": "string", "maxLength": 40 },
+                    "date": { "type": "string", "maxLength": 40 },
+                    "lieu": { "type": "string", "maxLength": 300 },
+                    "details": { "type": "string", "maxLength": 1000 },
+                }),
+                &["id"],
+            ),
+        ),
+        Tool::new(
+            "supprimer_evenement",
+            "ÉCRITURE DESTRUCTIVE — supprime un événement et ses dépendances (preuves, médias liés), avec un motif. Non réversible par un outil : une sauvegarde horodatée est créée avant. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({ "id": { "type": "integer" }, "motif": { "type": "string", "maxLength": 500 } }),
+                &["id", "motif"],
+            ),
+        ),
+        Tool::new(
+            "supprimer_personne",
+            "ÉCRITURE DESTRUCTIVE — supprime une personne SANS relation (détacher ses liens d'abord) et ses événements, avec un motif. Non réversible par un outil : sauvegarde horodatée avant. Pour un doublon, préférer fusionner_personnes.",
+            schema(
+                json!({ "id": { "type": "integer" }, "motif": { "type": "string", "maxLength": 500 } }),
+                &["id", "motif"],
+            ),
+        ),
+        Tool::new(
+            "fusionner_personnes",
+            "ÉCRITURE DESTRUCTIVE — fusionne un doublon (absorbe_id) dans une personne (garde_id) : événements, relations, affirmations, liaisons et médias sont reportés, les relations devenues identiques fusionnées avec leurs preuves, puis absorbe_id disparaît. Refuse deux personnes reliées entre elles ou dont l'une descend de l'autre. Non réversible par un outil : sauvegarde horodatée avant.",
+            schema(
+                json!({
+                    "garde_id": { "type": "integer" },
+                    "absorbe_id": { "type": "integer" },
+                    "motif": { "type": "string", "maxLength": 500 },
+                }),
+                &["garde_id", "absorbe_id", "motif"],
             ),
         ),
         // ---- Connecteur Filae, lecture locale (phase 3a) ----
@@ -219,6 +390,11 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "list_events_at_place" => tools::list_events_at_place(db_path, args),
         "get_source" => tools::get_source(db_path, args),
         "search_research_log" => tools::search_research_log(db_path, args),
+        "get_family" => graphe::get_family(db_path, args),
+        "get_ancestors" => graphe::get_ancestors(db_path, args),
+        "get_descendants" => graphe::get_descendants(db_path, args),
+        "find_relationship_path" => graphe::find_relationship_path(db_path, args),
+        "audit_lignee" => graphe::audit_lignee(db_path, args),
         "filae_sync_state" => filae_tools::sync_state(db_path, args),
         "filae_linked_persons" => filae_tools::linked_persons(db_path, args),
         "filae_compare_person" => filae_tools::compare_person(db_path, args),
@@ -294,6 +470,33 @@ async fn reponse_ecriture(
     }
 }
 
+/// Chemin des outils d'édition du graphe : validation, droit de l'agent,
+/// puis exécution sécurisée (verrou, sauvegarde, transaction, research_log).
+async fn reponse_edition(
+    db_path: &Path,
+    nom: &str,
+    args: &Option<JsonObject>,
+    agent: &str,
+) -> CallToolResult {
+    let edition = match edition::preparer(nom, args) {
+        Ok(edition) => edition,
+        Err(erreur) => {
+            return CallToolResult::error(
+                format!("paramètres invalides : {erreur:#}").into_contents(),
+            );
+        }
+    };
+    if let Err(reponse) = droit_action(db_path, nom, agent, edition.resume()).await {
+        return reponse;
+    }
+    match edition::executer(db_path, &edition) {
+        Ok(valeur) => resultat_succes(&valeur),
+        Err(erreur) => {
+            CallToolResult::error(format!("édition échouée : {erreur:#}").into_contents())
+        }
+    }
+}
+
 /// Chemin des outils de jobs Filae asynchrones (phase 3d) : validation,
 /// droit de l'agent, puis enfilement sur le tableau partagé — l'appel rend
 /// la main immédiatement avec un job_id, le travail continue en arrière-plan.
@@ -329,7 +532,9 @@ impl ServerHandler for ArbreMcp {
         config.server_info = Implementation::new("arbre-gpui", env!("CARGO_PKG_VERSION"));
         config.instructions = Some(
             "Outils sur la base généalogique SQLite d'arbre-gpui. \
-             Lecture : base ouverte en READ_ONLY à chaque appel. \
+             Lecture : base ouverte en READ_ONLY à chaque appel ; parcours du \
+             graphe (get_family, get_ancestors, get_descendants, \
+             find_relationship_path, audit_lignee) avec niveau de preuve par lien. \
              Écriture : exige un droit permanent de l'agent, accordé une fois \
              dans l'application (onglet Agents pour gérer et révoquer) ; \
              chaque écriture reste journalisée (research_log) et sauvegardée."
@@ -366,6 +571,8 @@ impl ServerHandler for ArbreMcp {
         async move {
             let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
                 reponse_ecriture(&db_path, &nom, &args, &agent).await
+            } else if edition::OUTILS_EDITION.contains(&nom.as_str()) {
+                reponse_edition(&db_path, &nom, &args, &agent).await
             } else if filae_jobs::OUTILS_JOBS.contains(&nom.as_str()) {
                 reponse_job(&db_path, &nom, &args, &agent).await
             } else {

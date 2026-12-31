@@ -23,7 +23,7 @@ pub const OUTILS_ECRITURE: [&str; 3] = [
     "journaliser_recherche",
 ];
 
-const LECTEUR_MCP: &str = "MCP (approuvé dans arbre-gpui)";
+pub(crate) const LECTEUR_MCP: &str = "MCP (approuvé dans arbre-gpui)";
 
 /// Horodatage compact `AAAAMMJJ_HHMMSS` (même nommage que le socle Python).
 fn horodatage() -> String {
@@ -51,7 +51,7 @@ fn sauvegarde(db: &Path, outil: &str) -> Result<PathBuf> {
 
 /// Vérifie qu'une ligne existe (le schéma réel n'a pas de contraintes
 /// FOREIGN KEY : la validation des références est donc explicite).
-fn verifier_existence(tx: &rusqlite::Transaction, table: &str, id: i64) -> Result<()> {
+pub(crate) fn verifier_existence(tx: &rusqlite::Transaction, table: &str, id: i64) -> Result<()> {
     let requete = match table {
         "persons" => "SELECT COUNT(*) FROM persons WHERE id = ?1",
         "events" => "SELECT COUNT(*) FROM events WHERE id = ?1",
@@ -70,23 +70,34 @@ fn verifier_existence(tx: &rusqlite::Transaction, table: &str, id: i64) -> Resul
 /// Exécute une opération préparée et approuvée : verrou, sauvegarde, puis
 /// transaction unique avec entrée `research_log`. Retourne un JSON de résultat.
 pub fn executer(db: &Path, operation: &Operation) -> Result<Value> {
+    executer_en_transaction(db, operation.outil(), |tx| match operation {
+        Operation::Lecture(lecture) => executer_lecture(tx, lecture),
+        Operation::Affirmation(affirmation) => executer_affirmation(tx, affirmation),
+        Operation::Journal(entree) => executer_journal(tx, entree),
+    })
+}
+
+/// Socle commun de toutes les écritures MCP : verrou « un seul writer »,
+/// sauvegarde horodatée, transaction unique, entrée `research_log` (si le
+/// travail rend un résumé) puis ajout du chemin de la sauvegarde au résultat.
+pub(crate) fn executer_en_transaction(
+    db: &Path,
+    outil: &str,
+    travail: impl FnOnce(&rusqlite::Transaction) -> Result<(Value, Option<String>)>,
+) -> Result<Value> {
     let _verrou = Verrou::prendre(db)?;
-    let sauvegarde = sauvegarde(db, operation.outil())?;
+    let sauvegarde = sauvegarde(db, outil)?;
     let mut conn = Connection::open(db)
         .with_context(|| format!("ouverture en écriture de {}", db.display()))?;
     let tx = conn.transaction()?;
-    let (mut resultat, journal) = match operation {
-        Operation::Lecture(lecture) => executer_lecture(&tx, lecture)?,
-        Operation::Affirmation(affirmation) => executer_affirmation(&tx, affirmation)?,
-        Operation::Journal(entree) => executer_journal(&tx, entree)?,
-    };
+    let (mut resultat, journal) = travail(&tx)?;
     if let Some(resume) = journal {
         tx.execute(
             "INSERT INTO research_log (searched_on, base, query, period, result, next_step)
              VALUES (?1, 'arbre-gpui', ?2, '', ?3, '')",
             params![
                 services::today_iso(),
-                format!("Écriture MCP {} (approuvée dans l'UI)", operation.outil()),
+                format!("Écriture MCP {outil} (approuvée dans l'UI)"),
                 resume,
             ],
         )

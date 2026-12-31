@@ -1534,6 +1534,12 @@ pub struct CoherenceAlert {
 /// `YYYY-MM-DD` dates or valid GEDCOM `DD MON YYYY` dates. Approximate,
 /// partial, ranged, textual and impossible dates are ignored rather than being
 /// turned into uncertain contradictions. Comparisons deliberately use years.
+///
+/// Birth-after-death follows the biological rule (Michel, 31/12/2026): a
+/// child can be born the very day of the mother's death, and up to about
+/// nine months after the father's. At year granularity: a birth the year
+/// after the mother's death is a contradiction; for a father (or unknown
+/// sex) only a birth more than one year after the death is.
 pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
     let mut alerts = BTreeMap::new();
     for child in tree.people() {
@@ -1549,6 +1555,20 @@ pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
         }
 
         for parent in tree.parents(child.id) {
+            // Règle biologique (Michel, 31/12/2026) : un enfant peut naître
+            // le jour du décès de sa mère, et jusqu'à ~9 mois après celui de
+            // son père. À granularité annuelle : alerte dès l'année suivant
+            // le décès de la mère ; pour le père (ou sexe inconnu), seulement
+            // au-delà d'un an (fenêtre posthume).
+            let sexe = tree
+                .person(parent.person_id)
+                .and_then(|person| person.sex.as_deref())
+                .map(str::trim);
+            let est_mere = sexe
+                .map(|s| s.eq_ignore_ascii_case("f"))
+                .unwrap_or(false);
+            let sexe_connu = sexe.map(|s| !s.is_empty()).unwrap_or(false);
+            let delai_posthume = if est_mere { 0 } else { 1 };
             let parent_events = tree.events(parent.person_id);
             for child_event in &child_births {
                 let child_date = child_event.date.as_deref().unwrap_or("");
@@ -1561,7 +1581,19 @@ pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
                         continue;
                     };
                     match normalize(&parent_event.kind).as_str() {
-                        "deces" | "death" | "deat" if child_year > parent_year => {
+                        "deces" | "death" | "deat"
+                            if child_year > parent_year + delai_posthume =>
+                        {
+                            let qualite = match (est_mere, sexe_connu) {
+                                (true, _) => "sa mère",
+                                (false, true) => "son père",
+                                (false, false) => "son parent (sexe inconnu)",
+                            };
+                            let regle = if est_mere {
+                                "biologiquement impossible au-delà du jour du décès"
+                            } else {
+                                "au-delà de la fenêtre posthume (~9 mois)"
+                            };
                             insert_alert(
                                 &mut alerts,
                                 CoherenceAlert {
@@ -1576,7 +1608,7 @@ pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
                                     child_date: child_date.to_string(),
                                     parent_date: parent_date.to_string(),
                                     message: format!(
-                                        "Naissance de l’enfant en {child_year}, après le décès du parent en {parent_year}."
+                                        "Naissance de l’enfant en {child_year}, après le décès de {qualite} en {parent_year} : {regle}."
                                     ),
                                 },
                             );
@@ -2220,15 +2252,15 @@ mod tests {
     fn coherence_alerts_are_conservative_and_keep_source_ids() {
         let fixture = fixture_with_extra_sql(
             "
-            INSERT INTO persons (id, gedcom_id, full_name, given_names, surname) VALUES
-                (12, '@I12@', 'Enfant Docteur', 'Enfant', 'Docteur'),
-                (13, '@I13@', 'Parent Docteur', 'Parent', 'Docteur'),
-                (14, '@I14@', 'Enfant Jeune', 'Enfant', 'Jeune'),
-                (15, '@I15@', 'Parent Jeune', 'Parent', 'Jeune'),
-                (16, '@I16@', 'Enfant Age', 'Enfant', 'Age'),
-                (17, '@I17@', 'Parent Age', 'Parent', 'Age'),
-                (18, '@I18@', 'Enfant Approximatif', 'Enfant', 'Approximatif'),
-                (19, '@I19@', 'Parent Approximatif', 'Parent', 'Approximatif');
+            INSERT INTO persons (id, gedcom_id, full_name, given_names, surname, sex) VALUES
+                (12, '@I12@', 'Enfant Docteur', 'Enfant', 'Docteur', NULL),
+                (13, '@I13@', 'Parent Docteur', 'Parent', 'Docteur', 'F'),
+                (14, '@I14@', 'Enfant Jeune', 'Enfant', 'Jeune', NULL),
+                (15, '@I15@', 'Parent Jeune', 'Parent', 'Jeune', NULL),
+                (16, '@I16@', 'Enfant Age', 'Enfant', 'Age', NULL),
+                (17, '@I17@', 'Parent Age', 'Parent', 'Age', NULL),
+                (18, '@I18@', 'Enfant Approximatif', 'Enfant', 'Approximatif', NULL),
+                (19, '@I19@', 'Parent Approximatif', 'Parent', 'Approximatif', NULL);
             INSERT INTO events VALUES
                 (30, 12, 'naissance', '1800-01-01', NULL, NULL),
                 (31, 13, 'naissance', '1780', NULL, NULL),
@@ -2289,9 +2321,9 @@ mod tests {
     fn coherence_alerts_keep_distinct_event_pairs() {
         let fixture = fixture_with_extra_sql(
             "
-            INSERT INTO persons (id, gedcom_id, full_name) VALUES
-                (12, '@I12@', 'Enfant Doublon'),
-                (13, '@I13@', 'Parent Doublon');
+            INSERT INTO persons (id, gedcom_id, full_name, sex) VALUES
+                (12, '@I12@', 'Enfant Doublon', NULL),
+                (13, '@I13@', 'Parent Doublon', 'F');
             INSERT INTO events VALUES
                 (30, 12, 'naissance', '1800-01-01', NULL, NULL),
                 (31, 13, 'décès', '1799-12-31', NULL, NULL),
@@ -2319,9 +2351,9 @@ mod tests {
     fn coherence_alerts_recognize_english_and_gedcom_event_kinds() {
         let fixture = fixture_with_extra_sql(
             "
-            INSERT INTO persons (id, gedcom_id, full_name) VALUES
-                (12, '@I12@', 'Enfant Alias'),
-                (13, '@I13@', 'Parent Alias');
+            INSERT INTO persons (id, gedcom_id, full_name, sex) VALUES
+                (12, '@I12@', 'Enfant Alias', NULL),
+                (13, '@I13@', 'Parent Alias', 'F');
             INSERT INTO events VALUES
                 (30, 12, 'BIRT', '1800-01-01', NULL, NULL),
                 (31, 13, 'DEAT', '1799-12-31', NULL, NULL),
@@ -2340,11 +2372,11 @@ mod tests {
     fn coherence_alerts_include_recent_children_and_parents() {
         let fixture = fixture_with_extra_sql(
             "
-            INSERT INTO persons (id, gedcom_id, full_name) VALUES
-                (20, '@I20@', 'Enfant récent'),
-                (21, '@I21@', 'Parent public'),
-                (22, '@I22@', 'Enfant public'),
-                (23, '@I23@', 'Parent récent');
+            INSERT INTO persons (id, gedcom_id, full_name, sex) VALUES
+                (20, '@I20@', 'Enfant récent', NULL),
+                (21, '@I21@', 'Parent public', 'F'),
+                (22, '@I22@', 'Enfant public', NULL),
+                (23, '@I23@', 'Parent récent', NULL);
             INSERT INTO events VALUES
                 (40, 20, 'naissance', '1900', NULL, NULL),
                 (41, 21, 'décès', '1899', NULL, NULL),
@@ -2360,6 +2392,82 @@ mod tests {
         // The pairs involving recently born persons are analyzed like the others.
         assert!(alerts.iter().any(|alert| alert.child_id == 20));
         assert!(alerts.iter().any(|alert| alert.child_id == 22));
+    }
+
+    #[test]
+    fn coherence_alerts_applique_la_regle_mere_pere() {
+        // Règle biologique (Michel, 31/12/2026) : naissance possible le jour
+        // du décès de la mère, jusqu'à ~9 mois après celui du père.
+        let fixture = fixture_with_extra_sql(
+            "
+            INSERT INTO persons (id, gedcom_id, full_name, sex) VALUES
+                (30, '@I30@', 'Enfant Posthume', NULL),
+                (31, '@I31@', 'Père Posthume', 'M'),
+                (32, '@I32@', 'Enfant Trop Tard', NULL),
+                (33, '@I33@', 'Père Trop Tard', 'M'),
+                (34, '@I34@', 'Enfant Mere Meme Annee', NULL),
+                (35, '@I35@', 'Mère Même Année', 'F'),
+                (36, '@I36@', 'Enfant Mere Annee Suivante', NULL),
+                (37, '@I37@', 'Mère Année Suivante', 'F'),
+                (38, '@I38@', 'Enfant Sexe Inconnu', NULL),
+                (39, '@I39@', 'Parent Sexe Inconnu', NULL);
+            INSERT INTO events VALUES
+                (50, 30, 'naissance', '1701', NULL, NULL),
+                (51, 31, 'décès', '1700', NULL, NULL),
+                (52, 32, 'naissance', '1702', NULL, NULL),
+                (53, 33, 'décès', '1700', NULL, NULL),
+                (54, 34, 'naissance', '1700', NULL, NULL),
+                (55, 35, 'décès', '1700', NULL, NULL),
+                (56, 36, 'naissance', '1701', NULL, NULL),
+                (57, 37, 'décès', '1700', NULL, NULL),
+                (58, 38, 'naissance', '1701', NULL, NULL),
+                (59, 39, 'décès', '1700', NULL, NULL);
+            INSERT INTO relations VALUES
+                (50, 31, 30, 'parent'),
+                (51, 33, 32, 'parent'),
+                (52, 35, 34, 'parent'),
+                (53, 37, 36, 'parent'),
+                (54, 39, 38, 'parent');
+            ",
+        );
+        let alerts = coherence_alerts(&fixture.tree);
+        let naissances_apres_deces: Vec<_> = alerts
+            .iter()
+            .filter(|alert| alert.kind == AlertKind::BirthAfterDeath)
+            .collect();
+
+        // Père décédé en 1700, enfant né en 1701 : possible (fenêtre
+        // posthume ~9 mois) → pas d'alerte.
+        assert!(!alerts.iter().any(|alert| alert.child_id == 30));
+        // Père décédé en 1700, enfant né en 1702 : au-delà → alerte.
+        assert!(
+            alerts
+                .iter()
+                .any(|alert| alert.child_id == 32 && alert.kind == AlertKind::BirthAfterDeath)
+        );
+        // Mère décédée en 1700, enfant né la même année : possible (jour du
+        // décès) → pas d'alerte.
+        assert!(!alerts.iter().any(|alert| alert.child_id == 34));
+        // Mère décédée en 1700, enfant né en 1701 : impossible → alerte.
+        assert!(
+            alerts
+                .iter()
+                .any(|alert| alert.child_id == 36 && alert.kind == AlertKind::BirthAfterDeath)
+        );
+        // Sexe inconnu : règle du père (fenêtre d'un an) → 1701 sans alerte.
+        assert!(!alerts.iter().any(|alert| alert.child_id == 38));
+        assert_eq!(naissances_apres_deces.len(), 2);
+        // Le message nomme la mère ou le père.
+        assert!(
+            naissances_apres_deces
+                .iter()
+                .any(|alert| alert.message.contains("sa mère"))
+        );
+        assert!(
+            naissances_apres_deces
+                .iter()
+                .any(|alert| alert.message.contains("son père"))
+        );
     }
 
     #[test]

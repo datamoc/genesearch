@@ -49,8 +49,8 @@ fn sauvegarde(db: &Path, outil: &str) -> Result<PathBuf> {
     Ok(destination)
 }
 
-/// Vérifie qu'une ligne existe (le schéma réel n'a pas de contraintes
-/// FOREIGN KEY : la validation des références est donc explicite).
+/// Vérifie qu'une ligne existe, pour une erreur claire plutôt qu'un échec de
+/// clé étrangère (et pour `claims`, dont le sujet n'en a pas).
 pub(crate) fn verifier_existence(tx: &rusqlite::Transaction, table: &str, id: i64) -> Result<()> {
     let requete = match table {
         "persons" => "SELECT COUNT(*) FROM persons WHERE id = ?1",

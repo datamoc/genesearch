@@ -8,6 +8,7 @@
 //! laisser vivre le handle).
 
 pub mod approbation;
+mod archive_relation;
 pub mod auth;
 pub mod droits;
 pub mod ecriture;

@@ -5,9 +5,13 @@
 //!
 //! Détacher une branche = retirer **un lien de filiation** : les personnes
 //! restent en base, seule la relation disparaît. Rien n'est perdu : la
-//! relation d'origine est archivée dans une affirmation `DÉTACHÉ : …`, et
-//! `rattacher_branche` la rétablit à l'identique (mêmes preuves liées).
+//! relation et ce qui en dépend (`archive_relation`) sont archivés dans une
+//! affirmation `DÉTACHÉ : …`, et `rattacher_branche` les rétablit.
+//!
+//! Aucune édition par un agent ne peut lever la protection d'une personne
+//! récente ou privée : elle deviendrait envoyable à Filae.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -15,10 +19,13 @@ use rmcp::model::JsonObject;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
+use crate::filae::is_protected;
+use crate::mcp::archive_relation;
 use crate::mcp::ecriture::{LECTEUR_MCP, executer_en_transaction, verifier_existence};
 use crate::mcp::fusion;
 use crate::mcp::graphe::Graphe;
 use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, tronque};
+use crate::model::{PersonId, Tree};
 
 pub const OUTILS_EDITION: [&str; 10] = [
     "detacher_branche",
@@ -152,6 +159,18 @@ impl Edition {
         }
     }
 
+    /// Éditions qui changent les dates ou les notes lues par `is_protected`.
+    fn touche_la_vie_privee(&self) -> bool {
+        matches!(
+            self,
+            Edition::Modifier { .. }
+                | Edition::Evenement { .. }
+                | Edition::ModifierEvenement { .. }
+                | Edition::SupprimerEvenement { .. }
+                | Edition::Fusion { .. }
+        )
+    }
+
     /// Résumé lisible affiché dans la modale d'approbation.
     pub fn resume(&self) -> String {
         match self {
@@ -182,7 +201,42 @@ impl Edition {
 
 /// Exécute l'édition approuvée (verrou, sauvegarde, transaction, journal).
 pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
-    executer_en_transaction(db, edition.outil(), |tx| match edition {
+    executer_en_transaction(db, edition.outil(), |tx| {
+        if !edition.touche_la_vie_privee() {
+            return appliquer(tx, edition);
+        }
+        let avant = protegees(tx)?;
+        let resultat = appliquer(tx, edition)?;
+        verifier_protection(&avant, &protegees(tx)?, edition)?;
+        Ok(resultat)
+    })
+}
+
+fn protegees(tx: &Transaction) -> Result<BTreeSet<PersonId>> {
+    let tree = Tree::from_connection(tx).context("contrôle de la vie privée")?;
+    Ok(tree.people().map(|p| p.id).filter(|&id| is_protected(&tree, id)).collect())
+}
+
+/// Refuse l'édition (donc annule la transaction) si une personne protégée ne
+/// l'est plus. Lors d'une fusion, la protection doit passer à la fiche gardée.
+fn verifier_protection(avant: &BTreeSet<PersonId>, apres: &BTreeSet<PersonId>, edition: &Edition) -> Result<()> {
+    for &personne in avant {
+        let porteur = match edition {
+            Edition::Fusion { garde, absorbe, .. } if *absorbe == personne => *garde,
+            _ => personne,
+        };
+        if !apres.contains(&porteur) {
+            bail!(
+                "refusé : la personne #{personne} est protégée (récente ou privée) et ne le serait plus ; \
+                 cette modification se fait à la main dans l'application"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn appliquer(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<String>)> {
+    match edition {
         Edition::Detacher { cible, motif } => detacher(tx, cible, motif),
         Edition::Rattacher { affirmation_id } => rattacher(tx, *affirmation_id),
         Edition::Relation { genre, a, b } => relier(tx, genre, *a, *b),
@@ -197,7 +251,7 @@ pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
         Edition::SupprimerEvenement { id, motif } => fusion::supprimer_evenement(tx, *id, motif),
         Edition::SupprimerPersonne { id, motif } => fusion::supprimer_personne(tx, *id, motif),
         Edition::Fusion { garde, absorbe, motif } => fusion::fusionner(tx, *garde, *absorbe, motif),
-    })
+    }
 }
 
 fn detacher(tx: &Transaction, cible: &Cible, motif: &str) -> Result<(Value, Option<String>)> {
@@ -224,7 +278,8 @@ fn detacher(tx: &Transaction, cible: &Cible, motif: &str) -> Result<(Value, Opti
         tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [a], |r| r.get(0))?,
         tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [b], |r| r.get(0))?,
     );
-    let archive = json!({ "id": relation, "person_a": a, "person_b": b, "kind": genre });
+    let dependances = archive_relation::archiver(tx, relation)?;
+    let archive = json!({ "id": relation, "person_a": a, "person_b": b, "kind": genre, "dependances": dependances });
     let proposition = format!("{PREFIXE_DETACHE} {genre} {nom_a} (#{a}) → {nom_b} (#{b}) retiré de l'arbre (relation #{relation}) — {motif}");
     tx.execute(
         "INSERT INTO claims (subject_type, subject_id, proposition, status, certainty, created_by, notes)
@@ -272,6 +327,7 @@ fn rattacher(tx: &Transaction, affirmation: i64) -> Result<(Value, Option<String
         "INSERT INTO relations (id, person_a, person_b, kind) VALUES (?1, ?2, ?3, ?4)",
         params![relation, a, b, genre],
     )?;
+    archive_relation::restaurer(tx, &archive["dependances"], relation)?;
     tx.execute("UPDATE claims SET status = 'rejected' WHERE id = ?1", [affirmation])?;
     Ok((
         json!({ "relation_id": relation, "type": genre, "personne_a": a, "personne_b": b }),

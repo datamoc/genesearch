@@ -22,7 +22,9 @@ fn detacher_puis_rattacher_rend_la_base_identique() {
     assert_eq!(r["personnes_detachees_de_la_lignee"], 2); // 4 et 5
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM relations WHERE id = 3"), 0);
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM persons"), 5); // personne supprimée : aucune
-    assert_eq!(compte(&base, "SELECT COUNT(*) FROM evidence WHERE relation_id = 3"), 1);
+    // La preuve reste en base, déliée : aucune relation ne peut en hériter.
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM evidence"), 4);
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM evidence WHERE relation_id = 3"), 0);
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM research_log"), 1);
     // Déjà détachée : refus clair.
     assert!(jouer(&base, "detacher_branche", json!({"relation_id": 3, "motif": "x"})).is_err());
@@ -81,7 +83,13 @@ fn fusionner_reporte_tout_et_fusionne_les_relations_doublons() {
         conn.execute_batch(
             "INSERT INTO persons (id, full_name) VALUES (6, 'Père TEST bis');
              INSERT INTO relations (id, person_a, person_b, kind) VALUES (6, 6, 1, 'parent');
-             INSERT INTO evidence (relation_id, certainty) VALUES (6, 'B');
+             INSERT INTO evidence (claim, relation_id, certainty) VALUES ('x', 6, 'B');
+             INSERT INTO sources (id, label) VALUES (1, 'Acte');
+             INSERT INTO readings (id, source_id) VALUES (1, 1);
+             INSERT INTO reading_targets (reading_id, target_key, person_id) VALUES (1, 'person:6', 6);
+             INSERT INTO reading_targets (reading_id, target_key, relation_id) VALUES (1, 'relation:6', 6);
+             CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
+             INSERT INTO parametres VALUES ('filae.personne.6', 'guid-6'), ('filae.personne.2', 'guid-2');
              INSERT INTO events (person_id, kind, details) VALUES (6, 'profession', 'Laboureur');",
         )
         .unwrap();
@@ -98,6 +106,9 @@ fn fusionner_reporte_tout_et_fusionne_les_relations_doublons() {
     // La preuve de la relation doublon a été reportée sur la relation conservée (1).
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM evidence WHERE relation_id = 1"), 2);
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM persons WHERE id = 2 AND notes LIKE '%même homme%'"), 1);
+    // Les lectures suivent, et le lien Filae de la fiche disparue est oublié.
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM reading_targets WHERE target_key IN ('person:2', 'relation:1')"), 2);
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM parametres WHERE cle LIKE 'filae.personne.%'"), 1);
 }
 
 #[test]
@@ -117,4 +128,77 @@ fn supprimer_evenement_et_personne_avec_garde_fous() {
     assert!(jouer(&base, "supprimer_evenement", json!({"id": evenement, "motif": "x"})).is_err());
     jouer(&base, "supprimer_personne", json!({"id": id, "motif": "doublon de saisie"})).unwrap();
     assert_eq!(compte(&base, &format!("SELECT COUNT(*) FROM persons WHERE id = {id}")), 0);
+}
+
+#[test]
+fn detacher_garde_preuves_details_et_lectures_sans_les_ceder_a_une_autre_relation() {
+    let base = BaseGraphe::nouvelle();
+    // 6 est la dernière relation : son numéro sera repris par la suivante.
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO relations (id, person_a, person_b, kind) VALUES (6, 5, 3, 'parent');
+             INSERT INTO evidence (claim, relation_id, certainty) VALUES ('acte', 6, 'A');
+             INSERT INTO parentage_details (relation_id, lien_type) VALUES (6, 'adoptif');
+             INSERT INTO claims (subject_type, subject_id, proposition, status, certainty)
+                VALUES ('relation', 6, 'filiation', 'supported', 'A');
+             INSERT INTO sources (id, label) VALUES (1, 'Acte');
+             INSERT INTO readings (id, source_id) VALUES (1, 1);
+             INSERT INTO reading_targets (reading_id, target_key, relation_id) VALUES (1, 'relation:6', 6);",
+        )
+        .unwrap();
+    let dependances = |id: i64| {
+        [
+            format!("SELECT COUNT(*) FROM evidence WHERE relation_id = {id} AND certainty = 'A'"),
+            format!("SELECT COUNT(*) FROM parentage_details WHERE relation_id = {id} AND lien_type = 'adoptif'"),
+            format!("SELECT COUNT(*) FROM reading_targets WHERE relation_id = {id}"),
+            format!("SELECT COUNT(*) FROM claims WHERE subject_type = 'relation' AND subject_id = {id} AND certainty = 'A'"),
+        ]
+        .map(|sql| compte(&base, &sql))
+    };
+    assert_eq!(dependances(6), [1; 4]);
+    let r = jouer(&base, "detacher_branche", json!({"relation_id": 6, "motif": "test"})).unwrap();
+
+    let autre = jouer(&base, "ajouter_relation", json!({"type": "parent", "personne_a": 4, "personne_b": 3})).unwrap();
+    assert_eq!(autre["relation_id"], 6, "SQLite reprend le numéro libéré");
+    assert_eq!(dependances(6), [0; 4], "la nouvelle relation ne doit hériter d'aucune preuve");
+
+    // Le numéro est pris : le rattachement attend qu'il soit libre.
+    let affirmation = json!({"affirmation_id": r["affirmation_id"]});
+    assert!(jouer(&base, "rattacher_branche", affirmation.clone()).is_err());
+    jouer(&base, "detacher_branche", json!({"relation_id": 6, "motif": "test"})).unwrap();
+    jouer(&base, "rattacher_branche", affirmation).unwrap();
+    assert_eq!(dependances(6), [1; 4]);
+}
+
+#[test]
+fn un_agent_ne_leve_pas_la_protection_d_une_personne() {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO persons (id, full_name, notes) VALUES
+                (10, 'Récent TEST', NULL), (11, 'Privé TEST', '[privé] à taire'), (12, 'Ancien TEST', NULL);
+             INSERT INTO events (id, person_id, kind, date) VALUES
+                (20, 10, 'naissance', '1950'), (21, 11, 'naissance', '1890'), (22, 12, 'naissance', '1700');",
+        )
+        .unwrap();
+    for (outil, valeur) in [
+        ("modifier_evenement", json!({"id": 20, "date": "1850"})),
+        ("modifier_evenement", json!({"id": 20, "type": "profession"})),
+        ("supprimer_evenement", json!({"id": 20, "motif": "x"})),
+        ("ajouter_evenement", json!({"personne_id": 11, "type": "décès", "date": "1950"})),
+        ("modifier_personne", json!({"id": 11, "notes": "rien"})),
+        ("fusionner_personnes", json!({"garde_id": 12, "absorbe_id": 11, "motif": "x"})),
+    ] {
+        let erreur = jouer(&base, outil, valeur.clone()).unwrap_err().to_string();
+        assert!(erreur.contains("protégée"), "{outil} {valeur} : {erreur}");
+    }
+    // Refus complet : rien n'a été écrit.
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM events WHERE id = 20 AND date = '1950' AND kind = 'naissance'"), 1);
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM persons WHERE id = 11 AND notes LIKE '[privé]%'"), 1);
+    // Le travail courant reste possible.
+    jouer(&base, "ajouter_evenement", json!({"personne_id": 10, "type": "profession"})).unwrap();
+    jouer(&base, "modifier_evenement", json!({"id": 20, "date": "12 MAR 1950"})).unwrap();
+    jouer(&base, "modifier_evenement", json!({"id": 22, "date": "1701"})).unwrap();
 }

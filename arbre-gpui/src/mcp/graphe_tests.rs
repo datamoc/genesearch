@@ -22,32 +22,16 @@ impl BaseGraphe {
         let chemin = std::env::temp_dir()
             .join(format!("arbre-graphe-test-{}-{unique}.db", std::process::id()));
         let conn = Connection::open(&chemin).unwrap();
+        // Le vrai schéma : ses clés étrangères et contraintes font partie du test.
+        conn.execute_batch(crate::services::SCHEMA_SQL).unwrap();
         conn.execute_batch(
-            "CREATE TABLE persons (id INTEGER PRIMARY KEY, full_name TEXT NOT NULL,
-                given_names TEXT, surname TEXT, birth_name TEXT, sex TEXT, notes TEXT);
-             CREATE TABLE events (id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL,
-                kind TEXT NOT NULL, date TEXT, place TEXT, details TEXT);
-             CREATE TABLE relations (id INTEGER PRIMARY KEY, person_a INTEGER NOT NULL,
-                person_b INTEGER NOT NULL, kind TEXT NOT NULL);
-             CREATE TABLE evidence (id INTEGER PRIMARY KEY, claim TEXT, event_id INTEGER,
-                relation_id INTEGER, source_id INTEGER, certainty TEXT, reader TEXT, notes TEXT);
-             CREATE TABLE claims (id INTEGER PRIMARY KEY, subject_type TEXT NOT NULL,
-                subject_id INTEGER NOT NULL, proposition TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'proposed', certainty TEXT,
-                created_by TEXT, created_at TEXT DEFAULT (datetime('now')),
-                supersedes INTEGER, notes TEXT);
-             CREATE TABLE research_log (id INTEGER PRIMARY KEY, searched_on TEXT,
-                base TEXT NOT NULL, query TEXT NOT NULL, period TEXT,
-                result TEXT NOT NULL, next_step TEXT);
-             CREATE TABLE sources (id INTEGER PRIMARY KEY, label TEXT NOT NULL, url TEXT,
-                reference TEXT, local_file TEXT, consulted TEXT, published INTEGER NOT NULL DEFAULT 0);
-             CREATE TABLE help_requests (id INTEGER PRIMARY KEY, question TEXT);
-             INSERT INTO persons (id, full_name) VALUES (1,'Enfant TEST'),(2,'Père TEST'),
+            "INSERT INTO persons (id, full_name) VALUES (1,'Enfant TEST'),(2,'Père TEST'),
                 (3,'Mère TEST'),(4,'Aïeul VAUX'),(5,'Ancêtre VAUX');
              INSERT INTO events (person_id, kind, details) VALUES (4,'profession','Seigneur de Vaux');
              INSERT INTO relations (id, person_a, person_b, kind) VALUES
                 (1,2,1,'parent'),(2,3,1,'parent'),(3,4,2,'parent'),(4,5,4,'parent'),(5,2,3,'époux');
-             INSERT INTO evidence (relation_id, certainty) VALUES (1,'A'),(2,'A'),(4,'A'),(3,'C');",
+             INSERT INTO evidence (claim, relation_id, certainty) VALUES
+                ('a',1,'A'),('b',2,'A'),('c',4,'A'),('d',3,'C');",
         )
         .unwrap();
         Self(chemin)

@@ -19,7 +19,7 @@ use crate::{
     services::{today_iso, validate_database},
 };
 
-const LINK_PREFIX: &str = "filae.personne.";
+pub const LINK_PREFIX: &str = "filae.personne.";
 const SITE_NAME: &str = "Filae";
 /// Née APRÈS cette année, une personne est écartée sauf mort prouvée de
 /// niveau A (règle de Michel, mise à jour le 31/12/2026).
@@ -483,15 +483,26 @@ pub fn may_be_sent(tree: &Tree, person: PersonId) -> bool {
         // Née après 1900 : il faut un décès prouvé de niveau A (acte lu).
         return has_proven_death(tree, person);
     }
-    let status = privacy::life_status(
+    !life_status(tree, person).maybe_living
+}
+
+fn life_status(tree: &Tree, person: PersonId) -> privacy::LifeStatus {
+    privacy::life_status(
         tree.person(person)
             .and_then(|person| person.notes.as_deref()),
         tree.events(person)
             .iter()
             .map(|event| (event.kind.as_str(), event.date.as_deref())),
         privacy::birth_cutoff(),
-    );
-    !status.maybe_living
+    )
+}
+
+/// Personne que la base dit récente ou privée. Contrairement à
+/// `!may_be_sent`, une fiche encore sans date n'en fait pas partie.
+pub fn is_protected(tree: &Tree, person: PersonId) -> bool {
+    let status = life_status(tree, person);
+    let dated = status.birth_year.is_some() || tree.life_dates(person).0.is_some();
+    (dated || status.marked_private) && !may_be_sent(tree, person)
 }
 
 /// Un décès enregistré avec une preuve de niveau A (acte lu).

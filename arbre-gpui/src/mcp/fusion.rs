@@ -1,7 +1,7 @@
 //! Fusion de deux personnes et suppressions (personne, événement) pour les
-//! outils MCP d'édition. Le schéma n'a pas de clés étrangères : toutes les
-//! tables qui référencent une personne, un événement ou une relation sont
-//! listées ici et mises à jour explicitement. Les tables absentes (bases
+//! outils MCP d'édition. Les clés étrangères sont actives, certaines en
+//! `ON DELETE CASCADE` : pour ne rien perdre ni bloquer, toutes les tables qui référencent une personne, un événement ou une relation sont
+//! listées ici et mises à jour avant la suppression. Les tables absentes (bases
 //! anciennes ou de test) sont ignorées. Ces opérations ne sont pas
 //! réversibles par un outil : la sauvegarde horodatée (`tmp/`) est le filet.
 
@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
+use crate::filae::{self, sync};
 use crate::mcp::ecriture::verifier_existence;
 use crate::mcp::graphe::Graphe;
 
@@ -47,7 +48,14 @@ fn reporter(tx: &Transaction, table: &str, colonne: &str, de: i64, vers: i64, ec
     if !table_presente(tx, table) {
         return Ok(());
     }
-    tx.execute(&format!("UPDATE OR IGNORE {table} SET {colonne} = ?2 WHERE {colonne} = ?1"), params![de, vers])?;
+    // Une contrainte de `reading_targets` lie la clé texte à la colonne.
+    let cle = match (table, colonne) {
+        ("reading_targets", "person_id") => ", target_key = 'person:' || ?2",
+        ("reading_targets", "relation_id") => ", target_key = 'relation:' || ?2",
+        ("reading_targets", "union_relation_id") => ", target_key = 'union:' || ?2",
+        _ => "",
+    };
+    tx.execute(&format!("UPDATE OR IGNORE {table} SET {colonne} = ?2{cle} WHERE {colonne} = ?1"), params![de, vers])?;
     if ecarter_doublons {
         tx.execute(&format!("DELETE FROM {table} WHERE {colonne} = ?1"), [de])?;
     }
@@ -63,6 +71,17 @@ fn supprimer_lignes(tx: &Transaction, table: &str, colonne: &str, id: i64) -> Re
 
 fn nom(tx: &Transaction, id: i64) -> Result<String> {
     Ok(tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [id], |r| r.get(0))?)
+}
+
+/// Oublie le lien Filae d'une personne supprimée : son numéro peut resservir,
+/// et la suivante serait envoyée sur la fiche de l'ancienne.
+fn oublier_lien_filae(tx: &Transaction, id: i64) -> Result<()> {
+    if table_presente(tx, "parametres") {
+        for prefixe in [filae::LINK_PREFIX, sync::VUE_PREFIX, sync::DOCS_PREFIX] {
+            tx.execute("DELETE FROM parametres WHERE cle = ?1", [format!("{prefixe}{id}")])?;
+        }
+    }
+    Ok(())
 }
 
 /// Retire un événement et ce qui en dépend.
@@ -111,6 +130,7 @@ pub fn supprimer_personne(tx: &Transaction, id: i64, motif: &str) -> Result<(Val
         supprimer_lignes(tx, table, colonne, id)?;
     }
     tx.execute("DELETE FROM claims WHERE subject_type = 'person' AND subject_id = ?1", [id])?;
+    oublier_lien_filae(tx, id)?;
     tx.execute("DELETE FROM persons WHERE id = ?1", [id])?;
     let resume = format!("Personne #{id} « {nom} » supprimée avec {} événement(s) — {motif}", evenements.len());
     Ok((json!({ "personne_supprimee": id, "nom": nom, "evenements_supprimes": evenements.len() }), Some(resume)))
@@ -145,12 +165,6 @@ pub fn fusionner(tx: &Transaction, garde: i64, absorbe: i64, motif: &str) -> Res
     for (table, colonne) in LIAISONS_PERSONNE {
         reporter(tx, table, colonne, absorbe, garde, true)?;
     }
-    if table_presente(tx, "reading_targets") {
-        tx.execute(
-            "UPDATE reading_targets SET target_key = 'person:' || ?2 WHERE target_key = 'person:' || ?1",
-            params![absorbe, garde],
-        )?;
-    }
     tx.execute(
         "UPDATE claims SET subject_id = ?2 WHERE subject_type = 'person' AND subject_id = ?1",
         params![absorbe, garde],
@@ -164,6 +178,7 @@ pub fn fusionner(tx: &Transaction, garde: i64, absorbe: i64, motif: &str) -> Res
         "UPDATE persons SET notes = CASE WHEN notes IS NULL OR notes = '' THEN ?2 ELSE notes || char(10) || ?2 END WHERE id = ?1",
         params![garde, ajout],
     )?;
+    oublier_lien_filae(tx, absorbe)?;
     tx.execute("DELETE FROM persons WHERE id = ?1", [absorbe])?;
     let resume = format!("Fusion : #{absorbe} {nom_absorbe} absorbée dans #{garde} {nom_garde} ({doublons} relation(s) doublon fusionnée(s)) — {motif}");
     Ok((

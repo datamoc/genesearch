@@ -36,7 +36,7 @@
 // Wired into the Filae view with the batch job (phase 4).
 #![allow(dead_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -316,6 +316,17 @@ pub fn sync_documents(
 /// Clé `parametres` où la progression courante est persistée : elle survit à
 /// un redémarrage de l'application, et une synchro interrompue se voit ainsi.
 pub const PROGRESS_KEY: &str = "connecteur.filae.progress";
+
+/// Dossier des documents téléchargés : `travail/sources/filae` à côté de la
+/// base (partagé par la vue Filae et les jobs MCP).
+pub fn documents_folder(database: &Path) -> PathBuf {
+    database
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("travail")
+        .join("sources")
+        .join("filae")
+}
 
 // ---------------------------------------------------------------------------
 // Fraîcheur (règle de Michel, 31/12/2026) : une personne dont la fiche a été

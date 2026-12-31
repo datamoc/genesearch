@@ -16,6 +16,7 @@ use gpui_component::input::{Input, InputState};
 
 use super::{GenealogyApp, theme};
 use crate::{
+    connectors::{Site, jobs},
     filae::{self, BatchReport, Change, Client, Failure, Line, Sheet},
     model::{PersonId, Tree},
 };
@@ -109,12 +110,7 @@ fn links(database: &Path) -> HashMap<PersonId, String> {
 /// Dossier d'arrivée des documents téléchargés : `travail/sources/filae`
 /// à côté de la base, comme les autres sources locales.
 fn filae_documents_folder(database: &Path) -> PathBuf {
-    database
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("travail")
-        .join("sources")
-        .join("filae")
+    filae::sync::documents_folder(database)
 }
 
 /// « 1834–1905 », « 1834–? » : les années d'une proposition, pour l'aperçu.
@@ -476,6 +472,16 @@ impl GenealogyApp {
         let Some(database) = self.database_path.clone() else {
             return;
         };
+        // Garde-fou anti-chevauchement : un job Filae lancé par MCP tourne
+        // déjà (un seul worker par site, règle validée avec Michel).
+        if jobs().running(Site::Filae).is_some() {
+            self.filae_tell(
+                "Un job Filae lancé par MCP est en cours : attendez sa fin (filae_job_status) avant de synchroniser ici.",
+                true,
+            );
+            cx.notify();
+            return;
+        }
         let forcer = self.filae.forcer;
         self.filae_run_tracked(
             "sync",
@@ -517,6 +523,15 @@ impl GenealogyApp {
         let Some(database) = self.database_path.clone() else {
             return;
         };
+        // Garde-fou anti-chevauchement (voir filae_sync_tree).
+        if jobs().running(Site::Filae).is_some() {
+            self.filae_tell(
+                "Un job Filae lancé par MCP est en cours : attendez sa fin (filae_job_status) avant de synchroniser ici.",
+                true,
+            );
+            cx.notify();
+            return;
+        }
         let folder = filae_documents_folder(&database);
         let forcer = self.filae.forcer;
         self.filae_run_tracked(

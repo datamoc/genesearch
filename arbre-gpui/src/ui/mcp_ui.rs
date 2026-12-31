@@ -120,7 +120,7 @@ impl GenealogyApp {
                     .text_color(rgb(theme::MUTED))
                     .child(
                         "En autorisant, cet agent pourra écrire sans nouvelle demande \
-                         (3 outils MCP : lectures, affirmations, journal). \
+                         (outils d'écriture MCP : base et jobs Filae asynchrones). \
                          Droit révocable à tout moment dans l'onglet « Agents ». \
                          Chaque écriture reste verrouillée, sauvegardée et journalisée. \
                          Sans décision sous 180 s, la demande est refusée.",

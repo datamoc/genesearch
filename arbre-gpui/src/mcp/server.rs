@@ -3,7 +3,11 @@
 //! d'écriture exigent un droit permanent de l'agent (phase 2b, `droits.rs`),
 //! accordé une fois dans l'UI puis révocable dans l'onglet « Agents ».
 
-use std::{future::Future, path::PathBuf, sync::Arc};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
@@ -15,7 +19,7 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::mcp::{approbation, droits, ecriture, filae as filae_tools, tools};
+use crate::mcp::{approbation, droits, ecriture, filae as filae_tools, filae_jobs, tools};
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
 /// à chaque appel d'outil).
@@ -122,6 +126,28 @@ fn definitions() -> Vec<Tool> {
             "Compare une personne liée avec sa fiche Filae distante (réseau, session reprise du coffre Windows). Refuse si une synchronisation tourne dans l'application ou si la session est absente.",
             schema(json!({ "personne_id": { "type": "integer" } }), &["personne_id"]),
         ),
+        // ---- Jobs Filae asynchrones (phase 3d) ----
+        Tool::new(
+            "filae_job_start",
+            "ÉCRITURE — enfile un lot Filae asynchrone (operation : comparer_fiches | telecharger_documents, force optionnel) et rend immédiatement un job_id ; le travail s'exécute en arrière-plan. Suivi par filae_job_status. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "operation": { "type": "string", "enum": ["comparer_fiches", "telecharger_documents"] },
+                    "force": { "type": "boolean" }
+                }),
+                &["operation"],
+            ),
+        ),
+        Tool::new(
+            "filae_job_status",
+            "Statut d'un job Filae (job_id) ou liste des jobs récents : progression et message de résultat. Lecture seule.",
+            schema(json!({ "job_id": { "type": "integer" } }), &[]),
+        ),
+        Tool::new(
+            "filae_job_cancel",
+            "ÉCRITURE — annule un job Filae encore en file (job_id). Nécessite un droit d'écriture de l'agent.",
+            schema(json!({ "job_id": { "type": "integer" } }), &["job_id"]),
+        ),
         // ---- Outils d'écriture (phases 2/2b) : droit permanent par agent ----
         Tool::new(
             "enregistrer_lecture",
@@ -191,6 +217,7 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "filae_sync_state" => filae_tools::sync_state(db_path, args),
         "filae_linked_persons" => filae_tools::linked_persons(db_path, args),
         "filae_compare_person" => filae_tools::compare_person(db_path, args),
+        "filae_job_status" => filae_jobs::statut(args),
         autre => return Err(format!("outil inconnu : {autre}")),
     };
     resultat.map_err(|erreur| format!("{erreur:#}"))
@@ -203,13 +230,42 @@ fn resultat_succes(valeur: &Value) -> CallToolResult {
     CallToolResult::success(texte.into_contents())
 }
 
+/// Vérifie le droit d'écriture de l'agent pour cet outil ; si absent, demande
+/// une autorisation unique dans l'UI (modale) et l'enregistre.
+/// Retourne Ok(()) si l'action est autorisée, Err(réponse d'erreur) sinon.
+async fn droit_action(
+    db_path: &Path,
+    nom: &str,
+    agent: &str,
+    resume: String,
+) -> Result<(), CallToolResult> {
+    if droits::est_autorise(db_path, agent, &droits::portee_mcp(nom)) {
+        droits::marquer_utilisation(db_path, agent);
+        return Ok(());
+    }
+    match approbation::demander(agent, nom, resume).await {
+        Ok(true) => {
+            droits::accorder(db_path, agent, &droits::PORTEES_MCP).map_err(|erreur| {
+                CallToolResult::error(
+                    format!("droit non enregistrable : {erreur:#}").into_contents(),
+                )
+            })?;
+            Ok(())
+        }
+        _ => Err(CallToolResult::error(
+            String::from(
+                "action refusée : l'agent n'a pas été autorisé (décision refusée ou 180 s sans décision dans l'application)",
+            )
+            .into_contents(),
+        )),
+    }
+}
+
 /// Chemin des outils d'écriture (phases 2 et 2b) : validation des paramètres,
-/// puis soit exécution directe si l'agent détient un droit permanent
-/// (révocable dans l'onglet « Agents »), soit demande d'autorisation de
-/// l'agent dans l'UI (une seule fois), puis exécution sécurisée (verrou,
-/// sauvegarde, transaction, research_log).
+/// droit de l'agent (permanent ou autorisation unique dans l'UI), puis
+/// exécution sécurisée (verrou, sauvegarde, transaction, research_log).
 async fn reponse_ecriture(
-    db_path: &std::path::Path,
+    db_path: &Path,
     nom: &str,
     args: &Option<JsonObject>,
     agent: &str,
@@ -222,37 +278,42 @@ async fn reponse_ecriture(
             );
         }
     };
-    // Droit permanent déjà accordé à cet agent pour cet outil : pas de modale.
-    if droits::est_autorise(db_path, agent, &droits::portee_mcp(nom)) {
-        droits::marquer_utilisation(db_path, agent);
-        return match ecriture::executer(db_path, &operation) {
-            Ok(valeur) => resultat_succes(&valeur),
-            Err(erreur) => {
-                CallToolResult::error(format!("écriture échouée : {erreur:#}").into_contents())
-            }
-        };
+    if let Err(reponse) = droit_action(db_path, nom, agent, operation.resume()).await {
+        return reponse;
     }
-    // Agent sans droit : l'UI demande une autorisation unique (3 outils MCP).
-    match approbation::demander(agent, nom, operation.resume()).await {
-        Ok(true) => {
-            if let Err(erreur) = droits::accorder(db_path, agent, &droits::PORTEES_MCP) {
-                return CallToolResult::error(
-                    format!("droit non enregistrable : {erreur:#}").into_contents(),
-                );
-            }
-            match ecriture::executer(db_path, &operation) {
-                Ok(valeur) => resultat_succes(&valeur),
-                Err(erreur) => {
-                    CallToolResult::error(format!("écriture échouée : {erreur:#}").into_contents())
-                }
-            }
+    match ecriture::executer(db_path, &operation) {
+        Ok(valeur) => resultat_succes(&valeur),
+        Err(erreur) => {
+            CallToolResult::error(format!("écriture échouée : {erreur:#}").into_contents())
         }
-        _ => CallToolResult::error(
-            String::from(
-                "écriture refusée : l'agent n'a pas été autorisé (décision refusée ou 180 s sans décision dans l'application)",
-            )
-            .into_contents(),
-        ),
+    }
+}
+
+/// Chemin des outils de jobs Filae asynchrones (phase 3d) : validation,
+/// droit de l'agent, puis enfilement sur le tableau partagé — l'appel rend
+/// la main immédiatement avec un job_id, le travail continue en arrière-plan.
+async fn reponse_job(
+    db_path: &Path,
+    nom: &str,
+    args: &Option<JsonObject>,
+    agent: &str,
+) -> CallToolResult {
+    let demande = match filae_jobs::preparer(nom, args) {
+        Ok(demande) => demande,
+        Err(erreur) => {
+            return CallToolResult::error(
+                format!("paramètres invalides : {erreur:#}").into_contents(),
+            );
+        }
+    };
+    if let Err(reponse) = droit_action(db_path, nom, agent, demande.resume().to_string()).await {
+        return reponse;
+    }
+    match filae_jobs::executer(db_path, &demande) {
+        Ok(valeur) => resultat_succes(&valeur),
+        Err(erreur) => {
+            CallToolResult::error(format!("job impossible : {erreur:#}").into_contents())
+        }
     }
 }
 
@@ -300,6 +361,8 @@ impl ServerHandler for ArbreMcp {
         async move {
             let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
                 reponse_ecriture(&db_path, &nom, &args, &agent).await
+            } else if filae_jobs::OUTILS_JOBS.contains(&nom.as_str()) {
+                reponse_job(&db_path, &nom, &args, &agent).await
             } else {
                 match dispatch(&db_path, &nom, &args) {
                     Ok(valeur) => resultat_succes(&valeur),

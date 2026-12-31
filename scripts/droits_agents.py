@@ -34,6 +34,8 @@ PORTEES_CONNUES = (
     "mcp:enregistrer_lecture",
     "mcp:ajouter_affirmation",
     "mcp:journaliser_recherche",
+    "mcp:filae_job_start",
+    "mcp:filae_job_cancel",
 )
 
 

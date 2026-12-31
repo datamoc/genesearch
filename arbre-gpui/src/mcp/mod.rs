@@ -12,6 +12,7 @@ pub mod auth;
 pub mod droits;
 pub mod ecriture;
 pub mod filae;
+pub mod filae_jobs;
 pub mod http;
 mod preparation;
 pub mod server;

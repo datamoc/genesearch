@@ -20,6 +20,14 @@ pub use vault::{
     MemoryVault, VAULT_PART, VAULT_PARTS, Vault, WindowsVault, part_name, split_parts,
 };
 
+/// Le tableau de jobs partagé de l'application (UI et outils MCP) : une file
+/// bornée et un seul worker par site, pour que deux synchros d'un même site
+/// ne se chevauchent jamais.
+pub fn jobs() -> &'static JobBoard {
+    static JOBS: std::sync::OnceLock<JobBoard> = std::sync::OnceLock::new();
+    JOBS.get_or_init(JobBoard::new)
+}
+
 use std::fmt;
 
 /// The browser identity the connectors present to the sites: a current

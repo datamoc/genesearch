@@ -46,7 +46,7 @@ fn like_pattern(text: &str) -> String {
     format!("%{escaped}%")
 }
 
-fn text_arg(args: &Option<JsonObject>, key: &str) -> Result<String> {
+pub(crate) fn text_arg(args: &Option<JsonObject>, key: &str) -> Result<String> {
     let raw = args
         .as_ref()
         .and_then(|args| args.get(key))

@@ -1,11 +1,20 @@
-//! Jobs Filae asynchrones pour les outils MCP (phase 3d, règle de Michel du
-//! 31/12/2026) : une action Filae longue (lot de comparaison, téléchargement
-//! de documents — 1 image toutes les 10 s) ne doit jamais bloquer un appel
-//! MCP. `filae_job_start` enfile le lot sur le tableau de jobs partagé
-//! (`connectors::jobs`, un seul worker par site) et rend la main immédiatement
-//! avec un `job_id` ; le travail s'exécute sur un thread de fond ;
-//! `filae_job_status` interroge l'avancement et le résultat ;
+//! Jobs Filae asynchrones pour les outils MCP (phases 3d et 3c, règles de
+//! Michel du 31/12/2026) : une action Filae longue (lot de comparaison,
+//! téléchargement de documents — 1 image toutes les 10 s — ou envoi d'un
+//! événement avec son document) ne doit jamais bloquer un appel MCP.
+//! `filae_job_start` enfile le travail sur le tableau de jobs partagé
+//! (`connectors::jobs`, un seul worker par site) et rend la main
+//! immédiatement avec un `job_id` ; le travail s'exécute sur un thread de
+//! fond ; `filae_job_status` interroge l'avancement et le résultat ;
 //! `filae_job_cancel` annule un job encore en file.
+//!
+//! Opérations de lot : `comparer_fiches`, `telecharger_documents` (paramètre
+//! `force` pour ignorer la fenêtre de 7 jours). Opération d'envoi :
+//! `envoyer_evenement_document` (paramètres `personne_id`, `evenement_id`
+//! local, `fichier`) — elle réutilise `send_event_and_document`, qui applique
+//! déjà la porte vie privée, l'unicité (`filae_has_image`), la cadence 10 s
+//! et une ligne `research_log` par envoi (audit choisi par Michel :
+//! droit permanent + audit, pas de modale par envoi).
 //!
 //! Garde-fous : un job ne démarre pas si une synchronisation tourne dans
 //! l'application (machine à états RUNNING/QUEUED) ni si la session Filae est
@@ -22,20 +31,33 @@ use rmcp::model::JsonObject;
 use serde_json::{Value, json};
 
 use crate::connectors::{JobId, JobSnapshot, Site, SyncStatus, jobs, load_path};
-use crate::filae::sync;
-use crate::filae::{Client, SyncProgress};
+use crate::filae::sync::{self, send_event_and_document};
+use crate::filae::{Client, SyncProgress, compare, load_links, read_sheet};
 use crate::mcp::tools;
+use crate::model::Tree;
 
 /// Outils de jobs exposés — ce sont des outils d'ÉCRITURE (droits d'agent).
 pub const OUTILS_JOBS: [&str; 2] = ["filae_job_start", "filae_job_cancel"];
 
-/// Opérations de lot acceptées par `filae_job_start`.
-pub const OPERATIONS: [&str; 2] = ["comparer_fiches", "telecharger_documents"];
+/// Opérations acceptées par `filae_job_start`.
+pub const OPERATIONS: [&str; 3] = [
+    "comparer_fiches",
+    "telecharger_documents",
+    "envoyer_evenement_document",
+];
 
-/// Paramètres d'un job en file (le `JobSnapshot` ne porte que le type).
+/// Paramètres d'un job (le `JobSnapshot` ne porte que le type).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Params {
     Lot { operation: String, force: bool },
+    Envoi {
+        personne_id: i64,
+        evenement_id: i64,
+        fichier: String,
+    },
+    Annulation {
+        job_id: JobId,
+    },
 }
 
 static PARAMS: Mutex<BTreeMap<JobId, Params>> = Mutex::new(BTreeMap::new());
@@ -43,10 +65,7 @@ static PARAMS: Mutex<BTreeMap<JobId, Params>> = Mutex::new(BTreeMap::new());
 /// Une demande de job validée, sans effet de bord (peut être montrée dans la
 /// modale d'autorisation avant exécution).
 pub struct DemandeJob {
-    pub outil: String,
-    operation: Option<String>,
-    force: bool,
-    job_id: Option<JobId>,
+    params: Params,
     resume: String,
 }
 
@@ -56,6 +75,24 @@ impl DemandeJob {
     }
 }
 
+/// Lit le paramètre `fichier` : chemin borné (500 caractères) pointant sur un
+/// fichier existant — vérifié dès la préparation pour échouer avant la modale.
+fn lire_fichier(args: &Option<JsonObject>) -> Result<String> {
+    let brut = args
+        .as_ref()
+        .and_then(|a| a.get("fichier"))
+        .and_then(Value::as_str)
+        .with_context(|| "paramètre texte requis : fichier")?;
+    let chemin = brut.trim();
+    if chemin.is_empty() || chemin.chars().count() > 500 {
+        bail!("paramètre fichier vide ou trop long (max 500 caractères)");
+    }
+    if !Path::new(chemin).is_file() {
+        bail!("fichier introuvable : {chemin}");
+    }
+    Ok(chemin.to_string())
+}
+
 /// Valide les paramètres d'un outil de job. Aucun effet de bord.
 pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
     match nom {
@@ -63,6 +100,23 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
             let operation = tools::text_arg(args, "operation")?;
             if !OPERATIONS.contains(&operation.as_str()) {
                 bail!("operation inconnue : {operation} (attendu : {})", OPERATIONS.join(", "));
+            }
+            if operation == "envoyer_evenement_document" {
+                let personne_id = tools::id_arg(args, "personne_id")?;
+                let evenement_id = tools::id_arg(args, "evenement_id")?;
+                let fichier = lire_fichier(args)?;
+                let resume = format!(
+                    "Envoi à Filae : événement local #{evenement_id} de la personne #{personne_id} \
+                     + document « {fichier} » (porte vie privée et unicité appliquées)"
+                );
+                return Ok(DemandeJob {
+                    params: Params::Envoi {
+                        personne_id,
+                        evenement_id,
+                        fichier,
+                    },
+                    resume,
+                });
             }
             let force = args
                 .as_ref()
@@ -74,20 +128,14 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
                 if force { " (forcé, fenêtre 7 jours ignorée)" } else { " (fenêtre 7 jours active)" }
             );
             Ok(DemandeJob {
-                outil: nom.to_string(),
-                operation: Some(operation),
-                force,
-                job_id: None,
+                params: Params::Lot { operation, force },
                 resume,
             })
         }
         "filae_job_cancel" => {
-            let job_id = tools::id_arg(args, "job_id")?;
+            let job_id = tools::id_arg(args, "job_id")? as JobId;
             Ok(DemandeJob {
-                outil: nom.to_string(),
-                operation: None,
-                force: false,
-                job_id: Some(job_id as JobId),
+                params: Params::Annulation { job_id },
                 resume: format!("Annulation du job Filae #{job_id} (s'il est encore en file)"),
             })
         }
@@ -95,44 +143,53 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
     }
 }
 
-/// Exécute une demande AUTORISÉE : enfile le lot et lance le worker (start),
-/// ou annule un job en file (cancel). Rend la main immédiatement.
+/// Exécute une demande AUTORISÉE : enfile le travail et lance le worker
+/// (start), ou annule un job en file (cancel). Rend la main immédiatement.
 pub fn executer(db_path: &Path, demande: &DemandeJob) -> Result<Value> {
-    match demande.outil.as_str() {
-        "filae_job_start" => {
-            let job_id = enfiler(demande)?;
+    match &demande.params {
+        Params::Annulation { job_id } => annuler(*job_id),
+        params => {
+            let job_id = enfiler(params)?;
             demarrer_worker(db_path.to_path_buf());
+            let (operation, force) = match params {
+                Params::Lot { operation, force } => (operation.clone(), *force),
+                Params::Envoi { personne_id, evenement_id, .. } => (
+                    format!("envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"),
+                    false,
+                ),
+                Params::Annulation { .. } => unreachable!(),
+            };
             Ok(json!({
                 "job_id": job_id,
                 "statut": "QUEUED",
-                "operation": demande.operation,
-                "force": demande.force,
+                "operation": operation,
+                "force": force,
                 "suivi": "interrogez filae_job_status avec ce job_id",
             }))
         }
-        "filae_job_cancel" => annuler(demande.job_id.context("job_id requis")?),
-        autre => bail!("outil de job inconnu : {autre}"),
     }
 }
 
-/// Enfile un lot sur le tableau partagé. Sans thread (testable).
-fn enfiler(demande: &DemandeJob) -> Result<JobId> {
-    let operation = demande.operation.clone().context("operation requise")?;
-    let kind = format!(
-        "{}{}",
-        operation,
-        if demande.force { " (forcé)" } else { "" }
-    );
+/// Enfile un travail sur le tableau partagé. Sans thread (testable).
+fn enfiler(params: &Params) -> Result<JobId> {
+    let (kind, stockes) = match params {
+        Params::Lot { operation, force } => (
+            format!("{}{}", operation, if *force { " (forcé)" } else { "" }),
+            params.clone(),
+        ),
+        Params::Envoi { personne_id, evenement_id, .. } => (
+            format!("envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"),
+            params.clone(),
+        ),
+        Params::Annulation { .. } => bail!("annulation : pas d'enfilement"),
+    };
     let job_id = jobs()
         .enqueue(Site::Filae, kind)
         .map_err(|e| anyhow!("{e}"))?;
     PARAMS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(job_id, Params::Lot {
-            operation,
-            force: demande.force,
-        });
+        .insert(job_id, stockes);
     Ok(job_id)
 }
 
@@ -149,9 +206,8 @@ fn annuler(job_id: JobId) -> Result<Value> {
     Ok(snapshot_json(&snapshot))
 }
 
-/// Lance le thread worker s'il n'en existe pas déjà un qui tournera.
-/// Le worker boucle sur la file : plusieurs threads peuvent coexister, le
-/// tableau (un seul worker par site) sérialise l'exécution.
+/// Lance le thread worker. Le worker boucle sur la file : plusieurs threads
+/// peuvent coexister, le tableau (un seul worker par site) sérialise.
 fn demarrer_worker(db_path: PathBuf) {
     std::thread::spawn(move || worker(db_path));
 }
@@ -170,8 +226,9 @@ fn worker(db_path: PathBuf) {
     }
 }
 
-/// Exécute un job démarré : garde-fous (synchro UI, session), puis le lot,
-/// avec progression rapportée au tableau. Termine toujours par `finish`.
+/// Exécute un job démarré : garde-fous (synchro UI, session), puis le
+/// travail, avec progression rapportée au tableau. Termine toujours par
+/// `finish`.
 fn executer_job(db_path: &Path, job: &JobSnapshot) {
     let board = jobs();
     let params = PARAMS
@@ -179,7 +236,7 @@ fn executer_job(db_path: &Path, job: &JobSnapshot) {
         .unwrap_or_else(|e| e.into_inner())
         .get(&job.id)
         .cloned();
-    let Some(Params::Lot { operation, force }) = params else {
+    let Some(params) = params else {
         let _ = board.finish(job.id, Err("paramètres du job introuvables".to_string()));
         return;
     };
@@ -217,44 +274,101 @@ fn executer_job(db_path: &Path, job: &JobSnapshot) {
         }
         Err(erreur) => return terme(board, format!("reprise de session impossible : {erreur}")),
     }
-    // Le lot lui-même, avec progression rapportée au tableau et persistée.
-    let job_id = job.id;
-    let mut progression = |p: &SyncProgress| {
-        let _ = board.progress(job_id, p.person_index, p.persons_total);
-        let _ = sync::save_progress(db_path, &p.display());
-    };
-    let resultat: Result<String> = match operation.as_str() {
-        "comparer_fiches" => sync::sync_tree(&mut client, db_path, &mut progression, force).map(|r| {
-            format!(
-                "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée), {} récentes ignorées (7 jours)",
-                r.read(),
-                r.failed(),
-                r.differing(),
-                r.skipped,
-                r.recents
-            )
-        }),
-        "telecharger_documents" => {
-            let dossier = sync::documents_folder(db_path);
-            sync::sync_documents(&mut client, db_path, &dossier, &mut progression, force).map(|r| {
-                format!(
-                    "{} téléchargés, {} déjà en base, {} sans image, {} écartées (vie privée), {} récentes ignorées (7 jours), {} échecs",
-                    r.downloaded,
-                    r.already,
-                    r.sans_image,
-                    r.skipped,
-                    r.recents,
-                    r.failed
-                )
-            })
+    // Le travail lui-même.
+    let resultat: Result<String> = match &params {
+        Params::Lot { operation, force } => {
+            let job_id = job.id;
+            let mut progression = |p: &SyncProgress| {
+                let _ = board.progress(job_id, p.person_index, p.persons_total);
+                let _ = sync::save_progress(db_path, &p.display());
+            };
+            match operation.as_str() {
+                "comparer_fiches" => sync::sync_tree(&mut client, db_path, &mut progression, *force).map(|r| {
+                    format!(
+                        "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée), {} récentes ignorées (7 jours)",
+                        r.read(),
+                        r.failed(),
+                        r.differing(),
+                        r.skipped,
+                        r.recents
+                    )
+                }),
+                "telecharger_documents" => {
+                    let dossier = sync::documents_folder(db_path);
+                    sync::sync_documents(&mut client, db_path, &dossier, &mut progression, *force).map(|r| {
+                        format!(
+                            "{} téléchargés, {} déjà en base, {} sans image, {} écartées (vie privée), {} récentes ignorées (7 jours), {} échecs",
+                            r.downloaded,
+                            r.already,
+                            r.sans_image,
+                            r.skipped,
+                            r.recents,
+                            r.failed
+                        )
+                    })
+                }
+                autre => Err(anyhow!("operation inconnue : {autre}")),
+            }
         }
-        autre => Err(anyhow!("operation inconnue : {autre}")),
+        Params::Envoi {
+            personne_id,
+            evenement_id,
+            fichier,
+        } => envoyer_evenement_document(db_path, &mut client, *personne_id, *evenement_id, fichier),
+        Params::Annulation { .. } => Err(anyhow!("job d'annulation inattendu")),
     };
     let _ = board.finish(job.id, resultat.map_err(|e| format!("{e:#}")));
     PARAMS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&job.id);
+}
+
+/// Envoie la valeur d'un événement local PUIS son document à Filae, via
+/// `send_event_and_document` existant (porte vie privée, unicité
+/// `filae_has_image`, cadence 10 s, research_log). Retourne un message
+/// de résultat lisible pour le job.
+fn envoyer_evenement_document(
+    db_path: &Path,
+    client: &mut Client,
+    personne_id: i64,
+    evenement_id: i64,
+    fichier: &str,
+) -> Result<String> {
+    let liens = load_links(db_path)?;
+    let Some(remote_id) = liens.get(&personne_id) else {
+        bail!("personne #{personne_id} non liée à Filae");
+    };
+    let tree = Tree::load(db_path).context("chargement de l'arbre local")?;
+    let fiche = read_sheet(client, remote_id)
+        .map_err(|erreur| anyhow!("lecture de la fiche Filae : {erreur}"))?;
+    let lignes = compare(&tree, personne_id, &fiche);
+    let Some(ligne) = lignes
+        .iter()
+        .find(|l| l.local.as_ref().map(|local| local.id) == Some(evenement_id))
+    else {
+        bail!(
+            "événement local #{evenement_id} introuvable dans la comparaison de la personne #{personne_id} (vérifiez personne_id et evenement_id)"
+        );
+    };
+    let reponse = send_event_and_document(
+        client,
+        db_path,
+        &tree,
+        personne_id,
+        remote_id,
+        ligne,
+        Path::new(fichier),
+    )?;
+    let input_id = reponse["items"][0]["inputId"].as_str().unwrap_or("?");
+    let nom_fichier = Path::new(fichier)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| fichier.to_string());
+    Ok(format!(
+        "événement « {} » (local #{evenement_id}) et document « {nom_fichier} » envoyés à Filae (inputId {input_id}) — tracé dans research_log",
+        ligne.kind
+    ))
 }
 
 /// Statut d'un job (avec `job_id`) ou liste des jobs Filae récents (sans).

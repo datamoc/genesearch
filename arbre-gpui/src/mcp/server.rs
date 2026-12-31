@@ -129,11 +129,14 @@ fn definitions() -> Vec<Tool> {
         // ---- Jobs Filae asynchrones (phase 3d) ----
         Tool::new(
             "filae_job_start",
-            "ÉCRITURE — enfile un lot Filae asynchrone (operation : comparer_fiches | telecharger_documents, force optionnel) et rend immédiatement un job_id ; le travail s'exécute en arrière-plan. Suivi par filae_job_status. Nécessite un droit d'écriture de l'agent.",
+            "ÉCRITURE — enfile un travail Filae asynchrone et rend immédiatement un job_id ; le travail s'exécute en arrière-plan. Opérations : comparer_fiches | telecharger_documents (force optionnel, fenêtre 7 jours) | envoyer_evenement_document (personne_id + evenement_id local + fichier ; porte vie privée et unicité appliquées, tracé research_log). Suivi par filae_job_status. Nécessite un droit d'écriture de l'agent.",
             schema(
                 json!({
-                    "operation": { "type": "string", "enum": ["comparer_fiches", "telecharger_documents"] },
-                    "force": { "type": "boolean" }
+                    "operation": { "type": "string", "enum": ["comparer_fiches", "telecharger_documents", "envoyer_evenement_document"] },
+                    "force": { "type": "boolean" },
+                    "personne_id": { "type": "integer" },
+                    "evenement_id": { "type": "integer" },
+                    "fichier": { "type": "string", "maxLength": 500 }
                 }),
                 &["operation"],
             ),

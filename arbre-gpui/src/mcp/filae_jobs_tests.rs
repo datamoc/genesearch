@@ -91,7 +91,7 @@ fn enfiler_puis_statut_puis_annuler() {
     let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
     let base = BaseJetable::nouvelle();
     let demande = demande_start("telecharger_documents", false);
-    let job_id = enfiler(&demande).unwrap();
+    let job_id = enfiler(&demande.params).unwrap();
 
     // Le job est en file, visible par le statut.
     let snapshot = statut(&args(json!({"job_id": job_id}))).unwrap();
@@ -128,7 +128,7 @@ fn enfiler_marque_le_job_queued() {
     let demande = demande_start("comparer_fiches", false);
     // On n'appelle pas executer ici : il lancerait un worker thread qui
     // toucherait le vrai coffre. L'enfilement seul est testé.
-    let job_id = enfiler(&demande).unwrap();
+    let job_id = enfiler(&demande.params).unwrap();
     let snapshot = jobs().get(job_id).unwrap();
     assert_eq!(snapshot.status, JobStatus::Queued);
     // Nettoyage pour ne pas polluer le tableau partagé.
@@ -165,7 +165,7 @@ fn job_refuse_si_synchronisation_ui_en_cours() {
     let base = BaseJetable::nouvelle();
     base.statut_session("RUNNING");
     let demande = demande_start("comparer_fiches", false);
-    let job_id = enfiler(&demande).unwrap();
+    let job_id = enfiler(&demande.params).unwrap();
     let snapshot = jobs().start_next(Site::Filae).unwrap().unwrap();
     assert_eq!(snapshot.id, job_id);
     // Le garde-fou s'exerce AVANT toute création de client : aucun réseau.
@@ -177,4 +177,80 @@ fn job_refuse_si_synchronisation_ui_en_cours() {
         message.contains("synchronisation en cours"),
         "{message}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Opération envoyer_evenement_document (phase 3c, envoi d'abord)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn preparer_envoi_exige_ses_parametres() {
+    let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
+    // Sans fichier.
+    assert!(
+        preparer(
+            "filae_job_start",
+            &args(json!({"operation": "envoyer_evenement_document", "personne_id": 1, "evenement_id": 10}))
+        )
+        .is_err()
+    );
+    // Sans personne_id.
+    assert!(
+        preparer(
+            "filae_job_start",
+            &args(json!({"operation": "envoyer_evenement_document", "evenement_id": 10, "fichier": "x.jpg"}))
+        )
+        .is_err()
+    );
+    // Fichier inexistant : refus dès la préparation (avant la modale).
+    assert!(
+        preparer(
+            "filae_job_start",
+            &args(json!({
+                "operation": "envoyer_evenement_document",
+                "personne_id": 1, "evenement_id": 10,
+                "fichier": "C:/inexistant/acte.jpg"
+            }))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn preparer_envoi_valide_et_enfile() {
+    let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
+    // Fichier temporaire existant.
+    let dossier = std::env::temp_dir().join(format!("arbre-envoi-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dossier).unwrap();
+    let fichier = dossier.join("acte.jpg");
+    std::fs::write(&fichier, b"image factice").unwrap();
+    let chemin = fichier.to_string_lossy().into_owned();
+
+    let demande = preparer(
+        "filae_job_start",
+        &args(json!({
+            "operation": "envoyer_evenement_document",
+            "personne_id": 3504, "evenement_id": 10028,
+            "fichier": chemin
+        })),
+    )
+    .unwrap();
+    assert!(demande.resume().contains("Envoi à Filae"));
+    assert!(demande.resume().contains("#10028"));
+
+    // L'enfilement porte le bon type, visible dans le statut.
+    let job_id = enfiler(&demande.params).unwrap();
+    let snapshot = statut(&args(json!({"job_id": job_id}))).unwrap();
+    assert_eq!(snapshot["statut"], "QUEUED");
+    assert!(
+        snapshot["type"].as_str().unwrap().contains("envoyer_evenement_document"),
+        "{:?}",
+        snapshot["type"]
+    );
+    assert!(snapshot["type"].as_str().unwrap().contains("#3504"));
+
+    // Nettoyage du tableau partagé.
+    let annulation = preparer("filae_job_cancel", &args(json!({"job_id": job_id}))).unwrap();
+    let _ = executer(&Path::new("inutilise.db"), &annulation);
+    let _ = std::fs::remove_dir_all(&dossier);
 }

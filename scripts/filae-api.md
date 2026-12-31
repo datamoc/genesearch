@@ -25,14 +25,23 @@ Client prêt à l'emploi : **`scripts/filae_api.py`** (lecture seule).
   Sans `Authorization` → **HTTP 401** corps vide.
 - **Lecture seule** : ce client n'expose aucun POST/PUT/DELETE. L'endpoint de
   **validation/refus des suggestions n'est pas identifié** (voir §7) — ne pas deviner.
-- **Vie privée** : coupure 1900 / exclusion des « vivants probables » avant tout traitement
+- **Vie privée** : exclusion des « vivants probables » avant tout traitement
   ou export (skill recherche-genealogique). La source INSEE contient des vivants probables :
   les lister à part, ne pas les traiter.
+- **Vie privée, porte du connecteur (règle de Michel, mise à jour le 31/12/2026)** :
+  une personne **née après 1900** est écartée **sauf si un décès est enregistré dans la
+  base avec une preuve de niveau A** (acte lu) — un mort prouvé peut être lu, téléchargé,
+  envoyé, relié ou mis en base. Née **en 1900 ou avant** (ou sans date de naissance) :
+  écartée si peut-être vivante (fenêtre de 111 ans) ou si une note privée le demande.
+  Sans aucune date : écartée. Appliquée partout (`may_be_sent` : lecture, téléchargement,
+  envoi, appariement, copie en base ; `eligible_remote` côté Filae : né après 1900 écarté
+  sauf décès déclaré, la preuve A étant exigée côté base).
 - **Vie privée, énumération de l'arbre (décision de Michel, 31/12/2026)** : l'appariement
   en masse énumère la liste complète `tree/person/list`, qui inclut les vivants (nom +
   année). Accord donné pour cette lecture transitoire en mémoire : les personnes vivantes,
-  privées ou nées depuis 1900 sont **écartées dès la réception** — jamais stockées, jamais
-  affichées, jamais envoyées. Côté base, la porte `may_be_sent` s'applique comme partout.
+  privées ou nées après 1900 sans décès déclaré sont **écartées dès la réception** — jamais
+  stockées, jamais affichées, jamais envoyées. Côté base, la porte `may_be_sent`
+  s'applique comme partout.
 - **Téléchargements d'images d'actes** : journal partagé
   `travail/filae_journal.md` (format `| Heure | Agent | Recherche | Résultat |`),
   **1 document (téléchargement ou envoi) toutes les 10 secondes** — règle confirmée
@@ -121,8 +130,8 @@ Constats `tree/person/list` (31/12/2026) :
   masqué (~37 % des items, confidentialité Filae) — inappariables par nom.
 - **La liste inclut les vivants avec nom et année de naissance** (`isAlive: true`).
   Décision de Michel du 31/12/2026 : énumération en bloc acceptée pour l'appariement,
-  les vivants/privés/nés depuis 1900 sont écartés dès la réception (jamais stockés,
-  jamais affichés, jamais envoyés) — voir §1.
+  les vivants/privés/nés après 1900 sans décès déclaré sont écartés dès la réception
+  (jamais stockés, jamais affichés, jamais envoyés) — voir §1.
 
 ### 3.3 Viewer d'acte et image pleine résolution (identifiés le 31/12/2026)
 

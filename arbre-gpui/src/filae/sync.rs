@@ -10,8 +10,10 @@
 //!   confirmed on 2026-12-31), storing them on disk and in the `media` tables,
 //!   with one `research_log` line each. Documents already synced are skipped.
 //!
-//! Privacy: the same gate as the rest of the connector — nobody born since
-//! 1900 or probably alive is read or downloaded (scripts/filae-api.md §1).
+//! Privacy: the same gate as the rest of the connector — nobody born after
+//! 1900 without a level-A proven death in the base, and nobody probably
+//! alive, is read or downloaded (rule updated on 2026-12-31,
+//! scripts/filae-api.md §1).
 //!
 //! Full resolution: acts are downloaded through the viewer chain identified
 //! on 2026-12-31 (scripts/filae-api.md §3.3) — `ViewerDetails` gives the

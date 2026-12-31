@@ -14,14 +14,15 @@ use serde_json::{Value, json};
 pub use client::{Client, Failure};
 
 use crate::{
-    model::{PersonId, Tree, exact_year, extract_year, normalize_key},
+    model::{Evidence, PersonId, Tree, exact_year, extract_year, normalize, normalize_key},
     privacy,
     services::{today_iso, validate_database},
 };
 
 const LINK_PREFIX: &str = "filae.personne.";
 const SITE_NAME: &str = "Filae";
-/// Children of this century stay out of the exchanges with the site.
+/// Née APRÈS cette année, une personne est écartée sauf mort prouvée de
+/// niveau A (règle de Michel, mise à jour le 31/12/2026).
 const PRIVATE_BIRTH_YEAR: i32 = 1900;
 
 /// GEDCOM tag of the site and kind used in the database.
@@ -463,14 +464,22 @@ pub fn compare_linked(
     report
 }
 
-/// A person who may be alive, or born since 1900, is not sent to the site.
+/// Porte vie privée (règle de Michel, mise à jour le 31/12/2026) : une
+/// personne née APRÈS 1900 est écartée, sauf si un décès est enregistré
+/// dans la base avec une preuve de niveau A (acte lu) — un mort prouvé
+/// peut être lu, téléchargé, envoyé ou relié. Née en 1900 ou avant (ou
+/// sans date de naissance) : écartée si peut-être vivante (fenêtre de
+/// 111 ans) ou si une note privée le demande. Sans aucune date : écartée.
 pub fn may_be_sent(tree: &Tree, person: PersonId) -> bool {
-    let recent = tree
+    let birth_year = tree
         .life_dates(person)
         .0
         .as_deref()
-        .and_then(extract_year)
-        .is_some_and(|year| year >= PRIVATE_BIRTH_YEAR);
+        .and_then(extract_year);
+    if birth_year.is_some_and(|year| year > PRIVATE_BIRTH_YEAR) {
+        // Née après 1900 : il faut un décès prouvé de niveau A (acte lu).
+        return has_proven_death(tree, person);
+    }
     let status = privacy::life_status(
         tree.person(person)
             .and_then(|person| person.notes.as_deref()),
@@ -479,7 +488,26 @@ pub fn may_be_sent(tree: &Tree, person: PersonId) -> bool {
             .map(|event| (event.kind.as_str(), event.date.as_deref())),
         privacy::birth_cutoff(),
     );
-    !recent && !status.maybe_living
+    !status.maybe_living
+}
+
+/// Un décès enregistré avec une preuve de niveau A (acte lu).
+fn has_proven_death(tree: &Tree, person: PersonId) -> bool {
+    tree.events(person).iter().any(|event| {
+        is_death_event(&event.kind)
+            && tree
+                .event_evidence(event.id)
+                .iter()
+                .any(Evidence::is_record)
+    })
+}
+
+/// Les kinds qui disent la mort, comme `privacy::life_status` (normalisés).
+fn is_death_event(kind: &str) -> bool {
+    matches!(
+        normalize(kind).as_str(),
+        "deces" | "death" | "deat" | "inhumation" | "burial" | "succession"
+    )
 }
 
 pub fn is_filae(address: &str) -> bool {
@@ -1051,6 +1079,38 @@ mod tests {
             report.entries[2].error.as_deref(),
             Some("Personne absente de la base.")
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_privacy_gate_allows_a_proven_death_after_1900() {
+        // Règle de Michel du 31/12/2026 : née après 1900, il faut un décès
+        // enregistré avec une preuve de niveau A (acte lu).
+        let (folder, database) = sample("privacy");
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO persons (id, full_name) VALUES
+                   (4, 'Mort PROUVE'), (5, 'Mort NOTICE'), (6, 'Ne EN 1900'),
+                   (7, 'Ne EN 1905'), (8, 'Sans DATE');
+                 INSERT INTO events (id, person_id, kind, date, place) VALUES
+                   (20, 4, 'naissance', '1950', NULL), (21, 4, 'décès', '2010', NULL),
+                   (22, 5, 'naissance', '1950', NULL), (23, 5, 'décès', '2010', NULL),
+                   (24, 6, 'naissance', '1900', NULL),
+                   (25, 7, 'naissance', '1905', NULL);
+                 INSERT INTO evidence (claim, event_id, certainty) VALUES
+                   ('décès prouvé', 21, 'A'),
+                   ('décès en notice', 23, 'B');",
+            )
+            .unwrap();
+        let tree = Tree::load(&database).unwrap();
+        assert!(may_be_sent(&tree, 4)); // née en 1950, décès preuve A : autorisée
+        assert!(!may_be_sent(&tree, 5)); // preuve B seulement : écartée
+        assert!(may_be_sent(&tree, 6)); // née en 1900 exactement : pas « après »
+        assert!(!may_be_sent(&tree, 7)); // née en 1905 sans décès : écartée
+        assert!(!may_be_sent(&tree, 8)); // sans aucune date : écartée
+        assert!(!may_be_sent(&tree, 3)); // Luc RECENT (1950, sans décès)
+        assert!(may_be_sent(&tree, 1)); // née en 1731
         fs::remove_dir_all(folder).unwrap();
     }
 }

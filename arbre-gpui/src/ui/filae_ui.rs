@@ -358,7 +358,7 @@ impl GenealogyApp {
             filae::prepare_change(sheet, line)
         } else {
             Err(anyhow::anyhow!(
-                "Cette personne est née depuis 1900 ou peut être vivante : rien n’est envoyé à Filae."
+                "Cette personne est née après 1900 sans décès prouvé (niveau A) ou peut être vivante : rien n’est envoyé à Filae."
             ))
         };
         match prepared {
@@ -932,7 +932,7 @@ impl GenealogyApp {
                     .map(|summary| div().text_sm().child(summary.clone())),
             )
             .child(theme::hint(
-                "Les documents sont téléchargés dans travail/sources/filae, à raison d’un toutes les 10 secondes. Une image déjà en base n’est pas retéléchargée ; les personnes nées depuis 1900 ou peut-être vivantes sont écartées.",
+                "Les documents sont téléchargés dans travail/sources/filae, à raison d’un toutes les 10 secondes. Une image déjà en base n’est pas retéléchargée ; les personnes nées après 1900 sans décès prouvé (niveau A) ou peut-être vivantes sont écartées.",
             ))
     }
 
@@ -1049,7 +1049,7 @@ impl GenealogyApp {
                     }))
             }))
             .child(theme::hint(
-                "L’énumération lit la liste des personnes de l’arbre en ligne (une requête par seconde) ; les personnes vivantes, privées ou nées depuis 1900 sont écartées aussitôt, jamais stockées. Seuls les appariements uniques sont proposés. Rien n’est écrit dans la base avant votre clic sur « Relier », avec sauvegarde préalable.",
+                "L’énumération lit la liste des personnes de l’arbre en ligne (une requête par seconde) ; les personnes vivantes, privées ou nées après 1900 sans décès déclaré sont écartées aussitôt, jamais stockées (côté base, il faut un décès prouvé niveau A). Seuls les appariements uniques sont proposés. Rien n’est écrit dans la base avant votre clic sur « Relier », avec sauvegarde préalable.",
             ))
     }
 

@@ -3,11 +3,12 @@
 //! personnes de l'arbre (`tree/person/list`), puis propositions de liens
 //! que l'utilisateur valide dans la vue Filae, une à une ou par lot.
 //!
-//! Vie privée (décision de Michel du 31/12/2026) : l'énumération en bloc
-//! est acceptée ; les personnes vivantes, privées, nées depuis 1900, sans
-//! nom de famille ou sans aucune année sont écartées dès la réception —
-//! jamais stockées, jamais affichées, jamais envoyées. Côté base, la même
-//! porte `may_be_sent` que le reste du connecteur s'applique.
+//! Vie privée (règle de Michel, mise à jour le 31/12/2026) : l'énumération
+//! en bloc est acceptée ; côté distant, les personnes vivantes, privées,
+//! nées après 1900 sans décès déclaré, sans nom de famille ou sans aucune
+//! année sont écartées dès la réception — jamais stockées, jamais affichées,
+//! jamais envoyées. Côté base, la porte `may_be_sent` s'applique (née après
+//! 1900 : il faut un décès prouvé de niveau A dans la base).
 
 use std::collections::HashMap;
 
@@ -106,19 +107,22 @@ pub fn tree_person_of(value: &Value) -> Option<TreePerson> {
     })
 }
 
-/// Porte vie privée côté distant : vivant, privé, né depuis 1900, sans nom
-/// de famille ou sans aucune année est écarté dès la réception.
+/// Porte vie privée côté distant, alignée sur `may_be_sent` (règle de
+/// Michel du 31/12/2026) : vivant ou privé écarté ; né APRÈS 1900 écarté
+/// sauf si un décès y est déclaré (la preuve de niveau A est exigée côté
+/// base, dans `may_be_sent` — invérifiable depuis la liste) ; sans nom de
+/// famille ou sans aucune année : écarté. Le tout dès la réception.
 pub fn eligible_remote(person: &TreePerson) -> bool {
     !person.is_alive
         && !person.is_private
-        && person
-            .birth_year
-            .map_or(true, |year| year < i64::from(PRIVATE_BIRTH_YEAR))
         && person
             .last_name
             .as_deref()
             .is_some_and(|name| !name.trim().is_empty())
         && (person.birth_year.is_some() || person.death_year.is_some())
+        && person.birth_year.map_or(true, |year| {
+            year <= i64::from(PRIVATE_BIRTH_YEAR) || person.death_year.is_some()
+        })
 }
 
 /// Jetons normalisés (minuscules, sans accents) d'un nom.
@@ -415,8 +419,13 @@ mod tests {
         assert!(eligible_remote(&base));
         assert!(!eligible_remote(&TreePerson { is_alive: true, ..base.clone() }));
         assert!(!eligible_remote(&TreePerson { is_private: true, ..base.clone() }));
-        assert!(!eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1900), Some(1970))));
+        // Née après 1900 sans décès déclaré : écartée.
         assert!(!eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1950), None)));
+        // Née après 1900 avec décès déclaré : éligible (la preuve A est
+        // exigée côté base, dans may_be_sent).
+        assert!(eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1950), Some(2010))));
+        // Née en 1900 exactement : pas « après 1900 », éligible.
+        assert!(eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1900), Some(1970))));
         // Sans nom de famille, pas d'appariement possible.
         assert!(!eligible_remote(&TreePerson { last_name: None, ..base.clone() }));
         assert!(!eligible_remote(&TreePerson { last_name: Some("  ".to_string()), ..base.clone() }));

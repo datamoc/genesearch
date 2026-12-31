@@ -21,7 +21,8 @@ pub trait PrivacyGate: Send + Sync {
 }
 
 /// The default gate: the rule the Filae connector already applies — nobody
-/// born since 1900, and nobody probably alive, leaves the base.
+/// born after 1900 without a level-A proven death in the base, and nobody
+/// probably alive, leaves the base (rule updated on 2026-12-31).
 pub struct DefaultPrivacyGate;
 
 impl PrivacyGate for DefaultPrivacyGate {

@@ -1,14 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- Arbre stylisé à racines — logo de l'application (charte : theme.rs) -->
+  <!-- Arbre schématisé en 10 segments — logo de l'application (charte : theme.rs) -->
   <circle cx="32" cy="32" r="30" fill="#2a1a24" stroke="#e48fb4" stroke-width="1.6"/>
-    <path d="M 32.0 45.0 Q 26.0 50.0 20.0 55.0" stroke="#c89b6e" stroke-width="2.6" fill="none" stroke-linecap="round"/>
-    <path d="M 32.0 45.0 Q 32.0 51.0 32.0 57.0" stroke="#c89b6e" stroke-width="2.6" fill="none" stroke-linecap="round"/>
-    <path d="M 32.0 45.0 Q 38.0 50.0 44.0 55.0" stroke="#c89b6e" stroke-width="2.6" fill="none" stroke-linecap="round"/>
-    <polygon points="29.0,31.0 35.0,31.0 37.0,45.0 27.0,45.0" fill="#c89b6e"/>
-    <circle cx="20.5" cy="27.0" r="9.5" fill="#22b05e"/>
-    <circle cx="43.5" cy="27.0" r="9.5" fill="#22b05e"/>
-    <circle cx="32.0" cy="21.0" r="13.5" fill="#22b05e"/>
-    <circle cx="20.5" cy="27.0" r="9.5" fill="#4ade80"/>
-    <circle cx="43.5" cy="27.0" r="9.5" fill="#4ade80"/>
-    <circle cx="32.0" cy="21.0" r="13.5" fill="#4ade80"/>
+  <line x1="32.0" y1="56.0" x2="32.0" y2="42.0" stroke="#c89b6e" stroke-width="3.4" stroke-linecap="round"/>
+  <line x1="32.0" y1="42.0" x2="25.5" y2="30.74" stroke="#c89b6e" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="25.5" y1="30.74" x2="15.53" y2="26.09" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round"/>
+  <line x1="25.5" y1="30.74" x2="26.46" y2="19.78" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round"/>
+  <line x1="32.0" y1="42.0" x2="32.0" y2="29.0" stroke="#c89b6e" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="32.0" y1="29.0" x2="23.57" y2="21.93" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round"/>
+  <line x1="32.0" y1="29.0" x2="40.43" y2="21.93" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round"/>
+  <line x1="32.0" y1="42.0" x2="38.5" y2="30.74" stroke="#c89b6e" stroke-width="2.8" stroke-linecap="round"/>
+  <line x1="38.5" y1="30.74" x2="37.54" y2="19.78" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round"/>
+  <line x1="38.5" y1="30.74" x2="48.47" y2="26.09" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round"/>
 </svg>

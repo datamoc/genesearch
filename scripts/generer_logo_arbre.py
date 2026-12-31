@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""Génère le logo de l'application : un petit arbre stylisé à racines.
+"""Génère le logo de l'application : un arbre très schématisé en 10 segments
+droits (choix de Michel, planche tmp/logo_candidats.png, candidat « P »).
+
+Géométrie : un tronc, trois branches (gauche, centrale, droite) qui fourchent
+chacune en deux rameaux — 1 + 3 + 6 = 10 segments. Chaque fourche évoque une
+génération : la métaphore de l'arbre généalogique.
 
 Une seule définition de géométrie produit :
-- `arbre-gpui/assets/logo.svg`   (source vectorielle, relue par les humains)
+- `arbre-gpui/assets/logo.svg`   (source vectorielle, relue par les humains ;
+  aussi affichée dans l'application, en-tête de la barre latérale)
 - `arbre-gpui/assets/logo-256.png` (aperçu)
 - `arbre-gpui/assets/logo.ico`   (icône Windows multi-tailles, entrées PNG)
 
-L'arbre porte des racines : la métaphore de l'arbre généalogique. Les couleurs
-reprennent la charte de l'application (theme.rs) : fond prune sombre, houppier
-vert « succès », tronc et racines brun chaud.
+Les couleurs reprennent la charte de l'application (theme.rs) : fond prune
+sombre, liseré rose, tronc brun chaud, branches vertes « succès ».
 
 Dépendances : Pillow (déjà présent sur le poste). Usage :
     python scripts/generer_logo_arbre.py
 """
+import math
 from pathlib import Path
 import struct
-import zlib
 
 from PIL import Image, ImageDraw
 
@@ -25,33 +30,47 @@ Sortie = Racine / "arbre-gpui" / "assets"
 # Charte (arbre-gpui/src/ui/theme.rs)
 FOND = (0x2A, 0x1A, 0x24, 0xFF)        # BG prune sombre
 BORDURE = (0xE4, 0x8F, 0xB4, 0xFF)     # ACCENT rose
-HOUPPIER = (0x4A, 0xDE, 0x80, 0xFF)    # SUCCESS vert
-HOUPPIER_OMBRE = (0x22, 0xB0, 0x5E, 0xFF)
+VERT = (0x4A, 0xDE, 0x80, 0xFF)        # SUCCESS vert
 TRONC = (0xC8, 0x9B, 0x6E, 0xFF)       # brun chaud clair (lisible sur fond sombre)
 
-# Géométrie dans un repère 64 x 64 (y vers le bas)
-SOL = 45.0
-CERCLE_CENTRE = (32.0, 21.0, 13.5)     # (cx, cy, r)
-CERCLE_GAUCHE = (20.5, 27.0, 9.5)
-CERCLE_DROIT = (43.5, 27.0, 9.5)
-TRONC_POLY = [(29.0, 31.0), (35.0, 31.0), (37.0, SOL), (27.0, SOL)]
-RACINES = [  # (depart, milieu, arrivee) — courbes quadratiques
-    ((32.0, SOL), (26.0, 50.0), (20.0, 55.0)),
-    ((32.0, SOL), (32.0, 51.0), (32.0, 57.0)),
-    ((32.0, SOL), (38.0, 50.0), (44.0, 55.0)),
-]
-EPAISSEUR_RACINE = 2.6
+# Géométrie dans un repère 64 x 64 (y vers le bas, angles en degrés,
+# -90 = vers le haut). Candidat « P » de tmp/logo_candidats.png.
+PIED = (32.0, 56.0)        # bas du tronc
+LONGUEUR_TRONC = 14.0
+ECART_BRANCHES = 30.0      # ouverture des branches latérales
+LONGUEUR_BRANCHE = 13.0
+FOURCHE_COTE = 35.0        # demi-angle de fourche des branches latérales
+FOURCHE_CENTRE = 50.0      # demi-angle de fourche de la branche centrale
+LONGUEUR_RAMEAU = 11.0
+LARGEURS = [3.4, 2.8, 2.2]  # tronc, branches, rameaux
 
 
-def quadratique(p0, p1, p2, n=24):
-    """Points d'une courbe de Bézier quadratique."""
-    points = []
-    for i in range(n + 1):
-        t = i / n
-        x = (1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t ** 2 * p2[0]
-        y = (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t ** 2 * p2[1]
-        points.append((x, y))
-    return points
+def segment(x, y, angle_deg, longueur, niveau, segments):
+    """Ajoute un segment droit et renvoie son extrémité."""
+    a = math.radians(angle_deg)
+    x2 = x + longueur * math.cos(a)
+    y2 = y + longueur * math.sin(a)
+    couleur = TRONC if niveau <= 1 else VERT
+    segments.append(((round(x, 2), round(y, 2)), (round(x2, 2), round(y2, 2)),
+                     couleur, LARGEURS[niveau]))
+    return x2, y2
+
+
+def geometrie():
+    """Les 10 segments : tronc + 3 branches + 6 rameaux."""
+    segments = []
+    xt, yt = segment(*PIED, -90, LONGUEUR_TRONC, 0, segments)
+    branches = [(-90 - ECART_BRANCHES, FOURCHE_COTE),
+                (-90, FOURCHE_CENTRE),
+                (-90 + ECART_BRANCHES, FOURCHE_COTE)]
+    for angle, fourche in branches:
+        xb, yb = segment(xt, yt, angle, LONGUEUR_BRANCHE, 1, segments)
+        for delta in (-fourche, fourche):
+            segment(xb, yb, angle + delta, LONGUEUR_RAMEAU, 2, segments)
+    return segments
+
+
+SEGMENTS = geometrie()
 
 
 def dessiner(taille: int, badge: bool) -> Image.Image:
@@ -62,53 +81,36 @@ def dessiner(taille: int, badge: bool) -> Image.Image:
     d = ImageDraw.Draw(img)
     k = grand / 64.0  # repère 64 -> pixels
 
-    def pts(liste):
-        return [(x * k, y * k) for x, y in liste]
-
     if badge:
         # Disque de fond avec liseré, légèrement plus grand que le dessin
         d.ellipse([2 * k, 2 * k, 62 * k, 62 * k], fill=FOND, outline=BORDURE,
                   width=max(1, round(1.6 * k)))
 
-    # Racines (derrière le tronc)
-    for p0, p1, p2 in RACINES:
-        courbe = pts(quadratique(p0, p1, p2))
-        d.line(courbe, fill=TRONC, width=max(1, round(EPAISSEUR_RACINE * k)),
-               joint="curve")
-        # bout arrondi
-        for bout in (courbe[0], courbe[-1]):
-            r = EPAISSEUR_RACINE * k / 2
-            d.ellipse([bout[0] - r, bout[1] - r, bout[0] + r, bout[1] + r], fill=TRONC)
-
-    # Tronc
-    d.polygon(pts(TRONC_POLY), fill=TRONC)
-
-    # Houppier : trois disques, l'ombre d'abord (léger décalage vers le bas)
-    for cx, cy, r in (CERCLE_GAUCHE, CERCLE_DROIT, CERCLE_CENTRE):
-        d.ellipse([(cx - r) * k, (cy - r + 1.2) * k, (cx + r) * k, (cy + r + 1.2) * k],
-                  fill=HOUPPIER_OMBRE)
-    for cx, cy, r in (CERCLE_GAUCHE, CERCLE_DROIT, CERCLE_CENTRE):
-        d.ellipse([(cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k], fill=HOUPPIER)
+    for (x1, y1), (x2, y2), couleur, largeur in SEGMENTS:
+        # Largeur minimale d'environ 1,2 pixel final : à 16 px, des traits
+        # trop fins disparaîtraient après réduction.
+        w = max(round(largeur * k), round(1.2 * s))
+        d.line([(x1 * k, y1 * k), (x2 * k, y2 * k)], fill=couleur, width=w)
+        # Bouts arrondis
+        r = w / 2
+        for bx, by in ((x1 * k, y1 * k), (x2 * k, y2 * k)):
+            d.ellipse([bx - r, by - r, bx + r, by + r], fill=couleur)
 
     return img.resize((taille, taille), Image.Resampling.LANCZOS)
 
 
 def svg() -> str:
     """Le même dessin en SVG (repère 64 x 64)."""
-    racines = ""
-    for p0, p1, p2 in RACINES:
-        racines += (f'    <path d="M {p0[0]} {p0[1]} Q {p1[0]} {p1[1]} {p2[0]} {p2[1]}" '
-                    f'stroke="#c89b6e" stroke-width="{EPAISSEUR_RACINE}" fill="none" '
-                    f'stroke-linecap="round"/>\n')
-    tronc = " ".join(f"{x},{y}" for x, y in TRONC_POLY)
-    disque = lambda c, coul: (f'    <circle cx="{c[0]}" cy="{c[1]}" r="{c[2]}" fill="{coul}"/>\n')
-    ombre = "".join(disque(c, "#22b05e") for c in (CERCLE_GAUCHE, CERCLE_DROIT, CERCLE_CENTRE))
-    houppier = "".join(disque(c, "#4ade80") for c in (CERCLE_GAUCHE, CERCLE_DROIT, CERCLE_CENTRE))
+    lignes = ""
+    for (x1, y1), (x2, y2), couleur, largeur in SEGMENTS:
+        teinte = "#c89b6e" if couleur == TRONC else "#4ade80"
+        lignes += (f'  <line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" '
+                   f'stroke="{teinte}" stroke-width="{largeur}" '
+                   f'stroke-linecap="round"/>\n')
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- Arbre stylisé à racines — logo de l'application (charte : theme.rs) -->
+  <!-- Arbre schématisé en 10 segments — logo de l'application (charte : theme.rs) -->
   <circle cx="32" cy="32" r="30" fill="#2a1a24" stroke="#e48fb4" stroke-width="1.6"/>
-{racines}    <polygon points="{tronc}" fill="#c89b6e"/>
-{ombre}{houppier}</svg>
+{lignes}</svg>
 """
 
 
@@ -161,6 +163,7 @@ def main():
 
     print(f"écrit : {Sortie}/logo.svg, logo-256.png, logo.ico, logo-controle.png")
     print(f"tailles ICO : {tailles}")
+    print(f"segments : {len(SEGMENTS)}")
 
 
 if __name__ == "__main__":

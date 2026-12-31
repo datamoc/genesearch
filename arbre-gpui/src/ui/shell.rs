@@ -150,8 +150,17 @@ impl GenealogyApp {
                 div()
                     .px_3()
                     .pt_2()
-                    .child(theme::title("Généalogie"))
-                    .child(theme::overline(theme::count(self.tree.len(), "personne"))),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(theme::logo(30.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(theme::title("Généalogie"))
+                            .child(theme::overline(theme::count(self.tree.len(), "personne"))),
+                    ),
             )
             .children(groups)
             .child(div().flex_1())

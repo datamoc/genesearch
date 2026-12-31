@@ -1,11 +1,12 @@
 //! Exécution sécurisée des outils MCP d'écriture (phase 2) : verrou « un seul
-//! writer » (miroir du socle Python), sauvegarde horodatée, transaction unique
+//! writer » (miroir du socle Python), sauvegarde horaire, transaction unique
 //! et entrée `research_log`. La validation des paramètres et la préparation
 //! des opérations sont dans `preparation.rs` ; l'approbation UI a lieu AVANT
 //! `executer` (voir `server.rs`) : aucune écriture ni sauvegarde n'a lieu sans
 //! décision explicite de l'utilisateur.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, params};
@@ -25,6 +26,10 @@ pub const OUTILS_ECRITURE: [&str; 3] = [
 
 pub(crate) const LECTEUR_MCP: &str = "MCP (approuvé dans arbre-gpui)";
 
+/// Une copie de toute la base au plus par heure, comme la rotation des
+/// sauvegardes : entre deux copies, la transaction et `research_log` suffisent.
+const INTERVALLE_SAUVEGARDE: Duration = Duration::from_secs(60 * 60);
+
 /// Horodatage compact `AAAAMMJJ_HHMMSS` (même nommage que le socle Python).
 fn horodatage() -> String {
     let maintenant = services::SimpleDateTime::now_utc();
@@ -35,6 +40,27 @@ fn horodatage() -> String {
     )
 }
 
+/// Copie MCP de cette base faite depuis moins de `INTERVALLE_SAUVEGARDE`.
+/// Celles des scripts Python ne comptent pas : elles peuvent être en cours.
+fn sauvegarde_recente(dossier: &Path, stem: &str) -> Option<PathBuf> {
+    let prefixe = format!("{stem}_");
+    std::fs::read_dir(dossier)
+        .ok()?
+        .flatten()
+        .filter(|entree| {
+            let nom = entree.file_name().to_string_lossy().into_owned();
+            nom.strip_prefix(&prefixe)
+                // Après `AAAAMMJJ_HHMMSS` : écarte une base au nom plus long.
+                .and_then(|reste| reste.get(15..))
+                .is_some_and(|reste| reste.starts_with("_avant-mcp-") && reste.ends_with(".db"))
+        })
+        .filter_map(|entree| Some((entree.metadata().ok()?.modified().ok()?, entree.path())))
+        .filter(|(date, _)| date.elapsed().is_ok_and(|age| age < INTERVALLE_SAUVEGARDE))
+        .max()
+        .map(|(_, chemin)| chemin)
+}
+
+/// Dernière copie de la base si elle a moins d'une heure, sinon une nouvelle.
 fn sauvegarde(db: &Path, outil: &str) -> Result<PathBuf> {
     let dossier = crate::database_folder(db).join("tmp");
     std::fs::create_dir_all(&dossier)
@@ -43,6 +69,9 @@ fn sauvegarde(db: &Path, outil: &str) -> Result<PathBuf> {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("arbre");
+    if let Some(recente) = sauvegarde_recente(&dossier, stem) {
+        return Ok(recente);
+    }
     let destination = dossier.join(format!("{stem}_{}_avant-mcp-{outil}.db", horodatage()));
     services::backup_database(db, &destination)
         .with_context(|| format!("sauvegarde avant écriture MCP dans {}", destination.display()))?;
@@ -78,7 +107,7 @@ pub fn executer(db: &Path, operation: &Operation) -> Result<Value> {
 }
 
 /// Socle commun de toutes les écritures MCP : verrou « un seul writer »,
-/// sauvegarde horodatée, transaction unique, entrée `research_log` (si le
+/// sauvegarde horaire, transaction unique, entrée `research_log` (si le
 /// travail rend un résumé) puis ajout du chemin de la sauvegarde au résultat.
 pub(crate) fn executer_en_transaction(
     db: &Path,

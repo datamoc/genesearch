@@ -3,7 +3,7 @@
 //! `ON DELETE CASCADE` : pour ne rien perdre ni bloquer, toutes les tables qui référencent une personne, un événement ou une relation sont
 //! listées ici et mises à jour avant la suppression. Les tables absentes (bases
 //! anciennes ou de test) sont ignorées. Ces opérations ne sont pas
-//! réversibles par un outil : la sauvegarde horodatée (`tmp/`) est le filet.
+//! réversibles par un outil : la sauvegarde horaire (`tmp/`) est le filet.
 
 use anyhow::{Result, bail};
 use rusqlite::{OptionalExtension, Transaction, params};

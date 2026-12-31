@@ -311,10 +311,9 @@ Le flux d’une écriture est le suivant :
    outils MCP) ou refuse ; sans décision sous 180 s, la demande est refusée.
 3. **Exécution sécurisée** (dans tous les cas) : verrou Windows « un seul
    writer » sur la base (miroir du verrou Python du socle, refus si un autre
-   processus écrit), **sauvegarde horodatée** dans
-   `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db`, transaction unique,
-   validation explicite des références (le schéma n’a pas de contraintes de
-   clé étrangère), puis entrée `research_log` traçant l’écriture. Le chemin de
+   processus écrit), **sauvegarde** dans
+   `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db` si la dernière a plus
+   d’une heure, transaction unique, validation explicite des références, puis entrée `research_log` traçant l’écriture. Le chemin de
    la sauvegarde est retourné au client.
 
 **Gestion des droits — onglet « Agents »** : les droits sont stockés dans

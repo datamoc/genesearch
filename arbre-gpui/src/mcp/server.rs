@@ -255,7 +255,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "supprimer_evenement",
-            "ÉCRITURE DESTRUCTIVE — supprime un événement et ses dépendances (preuves, médias liés), avec un motif. Non réversible par un outil : une sauvegarde horodatée est créée avant. Nécessite un droit d'écriture de l'agent.",
+            "ÉCRITURE DESTRUCTIVE — supprime un événement et ses dépendances (preuves, médias liés), avec un motif. Non réversible par un outil : une sauvegarde de moins d'une heure existe toujours. Nécessite un droit d'écriture de l'agent.",
             schema(
                 json!({ "id": { "type": "integer" }, "motif": { "type": "string", "maxLength": 500 } }),
                 &["id", "motif"],
@@ -263,7 +263,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "supprimer_personne",
-            "ÉCRITURE DESTRUCTIVE — supprime une personne SANS relation (détacher ses liens d'abord) et ses événements, avec un motif. Non réversible par un outil : sauvegarde horodatée avant. Pour un doublon, préférer fusionner_personnes.",
+            "ÉCRITURE DESTRUCTIVE — supprime une personne SANS relation (détacher ses liens d'abord) et ses événements, avec un motif. Non réversible par un outil : sauvegarde de moins d'une heure. Pour un doublon, préférer fusionner_personnes.",
             schema(
                 json!({ "id": { "type": "integer" }, "motif": { "type": "string", "maxLength": 500 } }),
                 &["id", "motif"],
@@ -271,7 +271,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "fusionner_personnes",
-            "ÉCRITURE DESTRUCTIVE — fusionne un doublon (absorbe_id) dans une personne (garde_id) : événements, relations, affirmations, liaisons et médias sont reportés, les relations devenues identiques fusionnées avec leurs preuves, puis absorbe_id disparaît. Refuse deux personnes reliées entre elles ou dont l'une descend de l'autre. Non réversible par un outil : sauvegarde horodatée avant.",
+            "ÉCRITURE DESTRUCTIVE — fusionne un doublon (absorbe_id) dans une personne (garde_id) : événements, relations, affirmations, liaisons et médias sont reportés, les relations devenues identiques fusionnées avec leurs preuves, puis absorbe_id disparaît. Refuse deux personnes reliées entre elles ou dont l'une descend de l'autre. Non réversible par un outil : sauvegarde de moins d'une heure.",
             schema(
                 json!({
                     "garde_id": { "type": "integer" },

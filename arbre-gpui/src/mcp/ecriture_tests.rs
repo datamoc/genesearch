@@ -236,3 +236,40 @@ fn execution_echoue_si_cible_inexistante() {
     assert_eq!(base.compte("readings"), 1, "transaction annulée");
     assert_eq!(base.compte("reading_targets"), 0);
 }
+
+#[test]
+fn une_seule_copie_de_la_base_par_heure() {
+    let base = BaseJetable::nouvelle();
+    let operation = preparer(
+        "journaliser_recherche",
+        &BaseJetable::args(json!({ "requete": "r", "resultat": "x" })),
+    )
+    .unwrap();
+    let ecrire = || {
+        let resultat = executer(&base.chemin, &operation).unwrap();
+        PathBuf::from(resultat["sauvegarde"].as_str().unwrap())
+    };
+    // Une base au nom plus long ne compte pas pour celle-ci.
+    let stem = base.chemin.file_stem().unwrap().to_str().unwrap();
+    std::fs::create_dir_all(&base.dossier_tmp).unwrap();
+    let etrangere = base.dossier_tmp.join(format!("{stem}_bis_20261231_100000_avant-mcp-x.db"));
+    std::fs::write(&etrangere, b"").unwrap();
+
+    let premiere = ecrire();
+    assert_ne!(premiere, etrangere);
+    assert_eq!(ecrire(), premiere);
+    assert_eq!(base.compte("research_log"), 2);
+
+    // Vieillie d'une heure, elle ne suffit plus.
+    let ancienne = base.dossier_tmp.join(format!("{stem}_20261231_100000_avant-mcp-x.db"));
+    std::fs::rename(&premiere, &ancienne).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&ancienne)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - super::INTERVALLE_SAUVEGARDE)
+        .unwrap();
+    let suivante = ecrire();
+    assert_ne!(suivante, ancienne);
+    assert!(suivante.is_file());
+}

@@ -203,7 +203,7 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   `ajouter_relation` (parent ou époux ; refuse doublon, auto-lien, cycle),
   `creer_personne`, `modifier_personne`, `ajouter_evenement`,
   `modifier_evenement`. Destructifs et **non réversibles par un outil** (la
-  sauvegarde horodatée de `tmp/` est le filet) : `fusionner_personnes`
+  sauvegarde horaire de `tmp/` est le filet) : `fusionner_personnes`
   (`garde_id`, `absorbe_id`, `motif` ; reporte événements, relations,
   affirmations, liaisons et médias, fusionne les relations devenues doublons
   avec leurs preuves ; refuse deux personnes reliées entre elles ou dont l'une
@@ -243,7 +243,7 @@ base ouverte au démarrage (changer de base ne re-cible pas le serveur) ;
 l'annulation d'un job ne vaut que pour les jobs en file, pas ceux en cours.
 
 **Garde-fous des écritures.** Verrou « un seul writer » (fichier `.verrou`,
-miroir Python/Rust), sauvegarde horodatée dans `tmp/` avant toute écriture,
+miroir Python/Rust), sauvegarde dans `tmp/` (une copie de la base au plus par heure),
 transaction unique, validation explicite des références (le schéma n'a pas de
 clés étrangères), ligne `research_log` par opération. Pour Filae : porte vie
 privée (`may_be_sent`), unicité des images dans les deux sens

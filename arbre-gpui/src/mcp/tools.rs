@@ -20,7 +20,7 @@ pub const MAX_LIMIT: i64 = 100;
 /// Longueur maximale d'un paramètre texte.
 pub const MAX_TEXT: usize = 200;
 
-fn connect(db: &Path) -> Result<Connection> {
+pub(crate) fn connect(db: &Path) -> Result<Connection> {
     model::connect_read_only(db)
         .with_context(|| format!("ouverture en lecture seule de {}", db.display()))
 }
@@ -62,7 +62,7 @@ fn id_arg(args: &Option<JsonObject>, key: &str) -> Result<i64> {
         .with_context(|| format!("paramètre entier requis : {key}"))
 }
 
-fn limit_arg(args: &Option<JsonObject>, key: &str, default: i64) -> Result<i64> {
+pub(crate) fn limit_arg(args: &Option<JsonObject>, key: &str, default: i64) -> Result<i64> {
     let raw = match args.as_ref().and_then(|args| args.get(key)) {
         None => return Ok(default),
         Some(value) => value

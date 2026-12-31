@@ -15,7 +15,7 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::mcp::{approbation, droits, ecriture, tools};
+use crate::mcp::{approbation, droits, ecriture, filae as filae_tools, tools};
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
 /// à chaque appel d'outil).
@@ -106,6 +106,17 @@ fn definitions() -> Vec<Tool> {
                 &["texte"],
             ),
         ),
+        // ---- Connecteur Filae, lecture locale (phase 3a) ----
+        Tool::new(
+            "filae_sync_state",
+            "État de la synchronisation Filae : machine à états, dernier rapport, erreur, progression. Lecture locale (parametres), aucun accès réseau.",
+            schema(json!({}), &[]),
+        ),
+        Tool::new(
+            "filae_linked_persons",
+            "Personnes liées à Filae (GUID distant) avec leur nom local. Lecture locale (parametres).",
+            schema(json!({ "limite": schema_limite() }), &[]),
+        ),
         // ---- Outils d'écriture (phases 2/2b) : droit permanent par agent ----
         Tool::new(
             "enregistrer_lecture",
@@ -172,6 +183,8 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "list_events_at_place" => tools::list_events_at_place(db_path, args),
         "get_source" => tools::get_source(db_path, args),
         "search_research_log" => tools::search_research_log(db_path, args),
+        "filae_sync_state" => filae_tools::sync_state(db_path, args),
+        "filae_linked_persons" => filae_tools::linked_persons(db_path, args),
         autre => return Err(format!("outil inconnu : {autre}")),
     };
     resultat.map_err(|erreur| format!("{erreur:#}"))

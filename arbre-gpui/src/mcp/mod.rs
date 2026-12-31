@@ -11,6 +11,7 @@ pub mod approbation;
 pub mod auth;
 pub mod droits;
 pub mod ecriture;
+pub mod filae;
 pub mod http;
 mod preparation;
 pub mod server;

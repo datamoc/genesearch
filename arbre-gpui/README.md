@@ -256,6 +256,16 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   distante — réseau, session reprise du coffre Windows ; refus propre si
   une synchronisation tourne dans l'application ou si la session est
   absente). Test réel : `python scripts/test_mcp_filae.py`.
+- **Jobs Filae asynchrones** (phase 3d, règle de Michel du 31/12/2026) : une
+  action Filae longue ne bloque jamais un appel MCP. `filae_job_start`
+  (écriture, droit d'agent requis) enfile un lot (`comparer_fiches` ou
+  `telecharger_documents`, option `force`) sur le tableau de jobs partagé et
+  rend immédiatement un `job_id` ; le travail s'exécute sur un thread de fond
+  (un seul worker par site). `filae_job_status` (lecture) donne la progression
+  et le message de résultat ; `filae_job_cancel` (écriture) annule un job en
+  file. Garde-fous anti-chevauchement dans les deux sens : un job ne démarre
+  pas pendant une synchro de l'application, et les boutons de la vue Filae
+  refusent de lancer une synchro pendant qu'un job MCP tourne.
 
 Exemple de configuration client (fichier `mcp.json` de type « streamable HTTP ») :
 

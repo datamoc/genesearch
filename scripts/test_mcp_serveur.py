@@ -92,8 +92,10 @@ def main() -> int:
     print(f"3. tools/list          : HTTP {statut}, {len(outils)} outils : {', '.join(outils)}")
     attendus_lecture = {"base_stats", "search_persons", "get_person", "search_full_text",
                         "list_events_at_place", "get_source", "search_research_log",
-                        "filae_sync_state", "filae_linked_persons", "filae_compare_person"}
-    attendus_ecriture = {"enregistrer_lecture", "ajouter_affirmation", "journaliser_recherche"}
+                        "filae_sync_state", "filae_linked_persons", "filae_compare_person",
+                        "filae_job_status"}
+    attendus_ecriture = {"enregistrer_lecture", "ajouter_affirmation", "journaliser_recherche",
+                         "filae_job_start", "filae_job_cancel"}
     assert statut == 200 and attendus_lecture <= set(outils) and attendus_ecriture <= set(outils)
 
     statut, _, corps = post({

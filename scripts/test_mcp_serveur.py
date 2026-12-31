@@ -91,7 +91,8 @@ def main() -> int:
     outils = [o["name"] for o in corps.get("result", {}).get("tools", [])]
     print(f"3. tools/list          : HTTP {statut}, {len(outils)} outils : {', '.join(outils)}")
     attendus_lecture = {"base_stats", "search_persons", "get_person", "search_full_text",
-                        "list_events_at_place", "get_source", "search_research_log"}
+                        "list_events_at_place", "get_source", "search_research_log",
+                        "filae_sync_state", "filae_linked_persons"}
     attendus_ecriture = {"enregistrer_lecture", "ajouter_affirmation", "journaliser_recherche"}
     assert statut == 200 and attendus_lecture <= set(outils) and attendus_ecriture <= set(outils)
 

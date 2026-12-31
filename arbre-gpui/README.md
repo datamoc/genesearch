@@ -248,7 +248,10 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   (textes ≤ 200 caractères, limites ≤ 100 lignes), métacaractères LIKE échappés.
   Le serveur n’écoute que sur le loopback et rmcp filtre les hôtes (anti-DNS-rebinding).
 - **Outils exposés** : `base_stats`, `search_persons`, `get_person`, `search_full_text`
-  (index FTS5), `list_events_at_place`, `get_source`, `search_research_log`.
+  (index FTS5), `list_events_at_place`, `get_source`, `search_research_log`,
+  ainsi que les outils Filae en lecture locale (phase 3a) : `filae_sync_state`
+  (machine à états de synchronisation, dernier rapport, progression) et
+  `filae_linked_persons` (personnes liées, GUID distants).
 
 Exemple de configuration client (fichier `mcp.json` de type « streamable HTTP ») :
 

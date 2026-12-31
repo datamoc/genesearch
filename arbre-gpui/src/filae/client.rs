@@ -22,8 +22,15 @@ const CLIENT_ID: &str = "filaereact";
 const SCOPE: &str = "openid profile email offline_access";
 const USER_AGENT: &str = crate::connectors::BROWSER_USER_AGENT;
 const PACE: Duration = Duration::from_secs(1);
+/// One document (download or upload) every 10 seconds: the pace the user
+/// confirmed on 2026-12-31, after Filae blocked the account once for excessive
+/// cadence (scripts/filae-api.md §1). Every document transfer must pass
+/// through `wait_document`.
+pub const DOCUMENT_PACE: Duration = Duration::from_secs(10);
 const MAX_REDIRECTS: usize = 8;
 const MAX_BODY: u64 = 8 * 1024 * 1024;
+/// An act image can be a large scan.
+const MAX_IMAGE: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -69,22 +76,38 @@ pub struct Client {
     site: String,
     pace: Duration,
     last: Option<Instant>,
+    document_pace: Duration,
+    last_document: Option<Instant>,
     access: Option<Access>,
     vault: Box<dyn Vault>,
 }
 
 impl Client {
     pub fn new() -> Self {
-        Self::with(CONNECT, SITE, PACE, Box::new(WindowsVault))
+        Self::with(
+            CONNECT,
+            SITE,
+            PACE,
+            DOCUMENT_PACE,
+            Box::new(WindowsVault),
+        )
     }
 
-    fn with(connect: &str, site: &str, pace: Duration, vault: Box<dyn Vault>) -> Self {
+    pub(crate) fn with(
+        connect: &str,
+        site: &str,
+        pace: Duration,
+        document_pace: Duration,
+        vault: Box<dyn Vault>,
+    ) -> Self {
         Self {
             agent: agent(),
             connect: connect.to_string(),
             site: site.to_string(),
             pace,
             last: None,
+            document_pace,
+            last_document: None,
             access: None,
             vault,
         }
@@ -290,6 +313,116 @@ impl Client {
         self.check(&response)
     }
 
+    /// POST qui attend un corps JSON en réponse (`searchResult/ViewerDetails`,
+    /// par exemple — un POST en lecture, voir scripts/filae-api.md §3.3).
+    pub fn post_json(&mut self, path: &str, body: &Value) -> Outcome<Value> {
+        let bearer = self.bearer()?;
+        self.wait();
+        let response = self
+            .agent
+            .post(format!("{}/api2/{path}", self.site))
+            .header("Authorization", bearer)
+            .send_json(body)
+            .map_err(network)?;
+        self.json(response)
+    }
+
+    /// Télécharge l'image pleine résolution d'un acte via l'export du serveur
+    /// IIP (`/iipsrv?FIF={image}&CVT=jpeg` — scripts/filae-api.md §3.3).
+    /// C'est le transfert du document : cadencé par `wait_document`.
+    pub fn get_act_image(&mut self, image: &str) -> Outcome<Vec<u8>> {
+        self.get_bytes(&format!("{}/iipsrv?FIF={image}&CVT=jpeg", self.site))
+    }
+
+    /// Envoie une image de document pour une personne :
+    /// POST /api2/tree/media/content (multipart/form-data, champ `files`)
+    /// avec les paramètres de requête filaeDocId, linkedEventId et
+    /// isProfilePhoto — scripts/filae-api.md §3.4.
+    /// C'est un transfert de document (un envoi) : cadencé par `wait_document`.
+    /// Retourne la réponse de Filae (`items[0].inputId` identifie le média).
+    pub fn upload_media(
+        &mut self,
+        person_guid: &str,
+        linked_event_id: Option<&str>,
+        is_profile_photo: bool,
+        filename: &str,
+        content_type: &str,
+        bytes: &[u8],
+    ) -> Outcome<Value> {
+        let bearer = self.bearer()?;
+        self.wait_document();
+        let boundary = format!("----arbregpui{}", random_text()?);
+        // Nom de fichier sûr pour l'en-tête Content-Disposition.
+        let safe_name: String = filename
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "._- ".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let mut body = Vec::with_capacity(bytes.len() + 512);
+        body.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"{safe_name}\"\r\nContent-Type: {content_type}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let mut url = format!(
+            "{}/api2/tree/media/content?filaeDocId={person_guid}&isProfilePhoto={is_profile_photo}",
+            self.site
+        );
+        if let Some(event) = linked_event_id {
+            url.push_str(&format!("&linkedEventId={event}"));
+        }
+        let response = self
+            .agent
+            .post(url)
+            .header("Authorization", bearer)
+            .header(
+                "Content-Type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .send(&body[..])
+            .map_err(network)?;
+        self.json(response)
+    }
+
+    /// Downloads a binary document (an act image). The address must stay on
+    /// the site — the bearer is never sent to another host — and one document
+    /// is transferred every `document_pace`, the pace the user confirmed.
+    pub fn get_bytes(&mut self, url: &str) -> Outcome<Vec<u8>> {
+        if !url.starts_with(&format!("{}/", self.site)) {
+            return Err(Failure::Other(
+                "Ce n’est pas l’adresse d’un document de Filae.".to_string(),
+            ));
+        }
+        let bearer = self.bearer()?;
+        self.wait_document();
+        let mut response = self
+            .agent
+            .get(url)
+            .header("Authorization", bearer)
+            .call()
+            .map_err(network)?;
+        self.check(&response)?;
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_IMAGE)
+            .read_to_vec()
+            .map_err(network)?;
+        // A control page answers 200 with HTML: never save it as an image.
+        if bytes.first() == Some(&b'<') {
+            return Err(self.stop("Filae a répondu par une page de contrôle."));
+        }
+        Ok(bytes)
+    }
+
     fn json(&mut self, mut response: Response<Body>) -> Outcome<Value> {
         self.check(&response)?;
         let text = response
@@ -335,6 +468,15 @@ impl Client {
             std::thread::sleep(self.pace.saturating_sub(last.elapsed()));
         }
         self.last = Some(Instant::now());
+    }
+
+    /// The pace between two document transfers (downloads today, uploads
+    /// tomorrow): one document every `document_pace`.
+    fn wait_document(&mut self) {
+        if let Some(last) = self.last_document {
+            std::thread::sleep(self.document_pace.saturating_sub(last.elapsed()));
+        }
+        self.last_document = Some(Instant::now());
     }
 }
 
@@ -464,7 +606,13 @@ mod tests {
     }
 
     fn client(address: &str, vault: &Memory) -> Client {
-        Client::with(address, address, Duration::ZERO, Box::new(vault.clone()))
+        Client::with(
+            address,
+            address,
+            Duration::ZERO,
+            Duration::ZERO,
+            Box::new(vault.clone()),
+        )
     }
 
     fn sign_in_server(request: &str, _: usize) -> (u16, String, String) {

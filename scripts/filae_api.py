@@ -12,11 +12,14 @@ RÈGLES DE SÉCURITÉ (à lire avant toute utilisation) :
   identifié : ne pas deviner d'endpoints POST/PUT/DELETE.
 - Personnes vivantes : appliquer la coupure 1900 / exclusions « vivants probables » avant
   tout traitement ou export (règle du skill recherche-genealogique).
-- Téléchargements de documents (images d'actes) : passer par l'interface + journal partagé
-  travail/filae_journal.md, avec **1 document (téléchargement ou envoi) par minute au plus,
-  tous agents confondus** — règle confirmée par Michel le 27/12/2026 au soir (Filae a déjà
-  bloqué le compte une fois pour cadence excessive ; voir avertissement de Claude 17:35 dans
-  le journal). Ce module ne télécharge pas d'images.
+- Téléchargements de documents (images d'actes) : journal partagé
+  travail/filae_journal.md, avec **1 document (téléchargement ou envoi) toutes les
+  10 secondes** — règle confirmée par Michel le 31/12/2026 (elle remplace la règle
+  « 1 par minute » du 27/12/2026 au soir ; Filae a déjà bloqué le compte une fois pour
+  cadence excessive ; voir avertissement de Claude 17:35 dans le journal). Ce module ne
+  télécharge pas d'images ; le connecteur Rust arbre-gpui (src/filae/sync.rs) applique
+  cette cadence (DOCUMENT_PACE = 10 s) et télécharge les actes en pleine résolution par
+  la chaîne viewer documentée dans filae-api.md §3.3.
 - Coordination multi-agents : plusieurs sessions traitent les suggestions Filae en
   parallèle (journal partagé). **La liste des suggestions « à vérifier » est vivante** :
   elle diminue au fil du traitement par les autres agents — toujours re-interroger l'API

@@ -1,0 +1,1556 @@
+//! Batch sync of the online tree and its documents (phase 2b of the
+//! connectors plan), driven later by the window on the job board (phase 4).
+//!
+//! Two jobs:
+//! - `sync_tree` reads every linked person's sheet and compares it with the
+//!   local base — a report only, copies stay one click at a time — and moves
+//!   the site's sync state machine (IDLE → QUEUED → RUNNING → SUCCESS/FAILED).
+//! - `sync_documents` lists the documents attached to each linked person and
+//!   downloads the images one every `DOCUMENT_PACE` (10 s, the pace the user
+//!   confirmed on 2026-12-31), storing them on disk and in the `media` tables,
+//!   with one `research_log` line each. Documents already synced are skipped.
+//!
+//! Privacy: the same gate as the rest of the connector — nobody born since
+//! 1900 or probably alive is read or downloaded (scripts/filae-api.md §1).
+//!
+//! Full resolution: acts are downloaded through the viewer chain identified
+//! on 2026-12-31 (scripts/filae-api.md §3.3) — `ViewerDetails` gives the
+//! act's page, `documentPageDetails` the IIP image path, and the IIP export
+//! (`/iipsrv?FIF={image}&CVT=jpeg`) the JPEG in one request.
+//!
+//! Image unicity, both directions (the user's rule of 2026-12-31,
+//! scripts/filae-api.md §1) :
+//! - download: an image already in the base is never downloaded nor stored
+//!   twice — checked by media (`filae.media.<guid>`), then by page/act
+//!   identity (`filae.page.<pageId>` / `filae.acte.<acteId>`, recorded at each
+//!   store, checked after metadata resolution and BEFORE any image transfer),
+//!   then by content (`media.sha256`) as a safety net;
+//! - upload: no image is ever sent to Filae without first calling
+//!   `filae_has_image` — Filae must not receive an image it already has.
+//!   Sending exists: `send_document` (privacy gate, unicity, paced upload,
+//!   research_log) and `send_event_and_document` (event value then its
+//!   document, scripts/filae-api.md §3.4).
+
+// Wired into the Filae view with the batch job (phase 4).
+#![allow(dead_code)]
+
+use std::path::Path;
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    connectors::{Site, SyncStatus, load_path, save_path},
+    model::{PersonId, Tree},
+    services::{now_iso, today_iso, validate_database},
+};
+
+use super::{
+    BatchReport, Client, Failure, Line, compare_linked, load_links, log_change, may_be_sent,
+    prepare_change, read_sheet, words, write_event,
+};
+
+/// One document attached to a person of the online tree, as captured from a
+/// real `tree/media/by-person` response on 2026-12-31 (scripts/filae-api.md §4.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Document {
+    /// `mediaGuid`: what a previous run synced is skipped, under the
+    /// `filae.media.<remote_id>` parameter.
+    pub remote_id: String,
+    /// `title` (« Décès »), or `description» (« Etat civil - Archives de la
+    /// Moselle ») when the title is empty.
+    pub title: String,
+    /// `mediaUrl` as the site gives it — a 90×90 vignette for an act; used as
+    /// a fallback when the full-resolution chain does not apply.
+    pub image_url: Option<String>,
+    /// `fileName`: the relative path `/{documentGuid}/{xx}/{yy}/{pageGuid}.jpg`.
+    pub path: Option<String>,
+    /// `linkedPersonGuid`, `acteId`, `baseTypeId`: the parameters of the
+    /// full-resolution chain (scripts/filae-api.md §3.3). Absent on a
+    /// « Releve » index record, which carries no image.
+    pub linked_person_guid: Option<String>,
+    pub act_id: Option<String>,
+    pub base_type_id: Option<i64>,
+}
+
+/// The report of a document sync.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Linked persons whose documents were listed.
+    pub persons: usize,
+    /// Persons the privacy gate keeps home.
+    pub skipped: usize,
+    pub downloaded: usize,
+    /// Images déjà présentes dans la base (même média, même page/acte ou même
+    /// contenu) — jamais retéléchargées ni stockées en double.
+    pub already: usize,
+    /// Items that carry no image (a « Releve » index record, for instance).
+    pub sans_image: usize,
+    pub failed: usize,
+}
+
+/// Compares every linked person with their sheet and records the run in the
+/// site's sync state. A session that Filae stops (warning, captcha, refusal)
+/// ends the run as FAILED; per-person read failures are reported, not fatal.
+pub fn sync_tree(client: &mut Client, db_path: &Path) -> Result<BatchReport> {
+    let tree = Tree::load(db_path)?;
+    let links = load_links(db_path)?;
+    let mut session = load_path(db_path, Site::Filae)?;
+    // A previous run may have been interrupted: back to idle first.
+    if matches!(session.status, SyncStatus::Queued | SyncStatus::Running) {
+        session.move_to(SyncStatus::Idle)?;
+    }
+    session.move_to(SyncStatus::Queued)?;
+    session.last_started = Some(now_iso());
+    session.last_error = None;
+    session.move_to(SyncStatus::Running)?;
+    save_path(&session, db_path)?;
+
+    let mut stopped: Option<String> = None;
+    let report = compare_linked(&tree, &links, |id| {
+        if stopped.is_some() {
+            // The session is dead: fail fast without touching the network.
+            return Err(Failure::SignedOut);
+        }
+        match read_sheet(client, id) {
+            Ok(sheet) => Ok(sheet),
+            Err(failure) => {
+                if matches!(failure, Failure::Stopped(_) | Failure::SignedOut) {
+                    stopped = Some(failure.to_string());
+                }
+                Err(failure)
+            }
+        }
+    });
+
+    match stopped {
+        Some(message) => {
+            session.move_to(SyncStatus::Failed)?;
+            session.last_error = Some(message.clone());
+            session.last_completed = Some(now_iso());
+            save_path(&session, db_path)?;
+            Err(anyhow!(message))
+        }
+        None => {
+            session.move_to(SyncStatus::Success)?;
+            session.last_completed = Some(now_iso());
+            session.last_report = Some(format!(
+                "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée)",
+                report.read(),
+                report.failed(),
+                report.differing(),
+                report.skipped
+            ));
+            save_path(&session, db_path)?;
+            Ok(report)
+        }
+    }
+}
+
+/// Downloads the documents attached to every linked person, one image every
+/// `DOCUMENT_PACE`. Each image is written under `folder`, recorded in
+/// `sources`/`media`/`media_people` and journaled in `research_log`; a
+/// document whose `filae.media.<remote_id>` parameter exists is skipped.
+/// The sync state machine is left to `sync_tree` (one state per site).
+pub fn sync_documents(client: &mut Client, db_path: &Path, folder: &Path) -> Result<SyncReport> {
+    let tree = Tree::load(db_path)?;
+    let links = load_links(db_path)?;
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("Impossible de créer {}", folder.display()))?;
+    let mut report = SyncReport::default();
+    let mut linked: Vec<(PersonId, String)> = links
+        .iter()
+        .map(|(person, id)| (*person, id.clone()))
+        .collect();
+    linked.sort_by_key(|(person, _)| *person);
+    for (person, remote_id) in linked {
+        let Some(local) = tree.person(person) else {
+            report.failed += 1;
+            continue;
+        };
+        if !may_be_sent(&tree, person) {
+            report.skipped += 1;
+            continue;
+        }
+        let items =
+            list_media(client, &remote_id).map_err(|failure| anyhow!(failure.to_string()))?;
+        report.persons += 1;
+        for item in &items {
+            let Some(document) = document_of(item) else {
+                report.failed += 1;
+                continue;
+            };
+            if synced_media_id(db_path, &document.remote_id)?.is_some() {
+                report.already += 1;
+                continue;
+            }
+            // Full resolution through the viewer chain when the media is an
+            // act ; otherwise the URL the site gives ; otherwise no image.
+            // The transfer itself is paced by get_bytes/get_act_image.
+            // A stopped session aborts the run ; any other per-document
+            // error is counted and the run goes on.
+            let resolved = match resolve_iip_image(client, &document) {
+                Ok(resolved) => resolved,
+                Err(failure) if is_fatal(&failure) => return Err(anyhow!(failure.to_string())),
+                Err(_) => {
+                    report.failed += 1;
+                    continue;
+                }
+            };
+            // Unicité, couche 2 : page ou acte déjà connu — ne pas télécharger.
+            if let Some(resolved) = &resolved {
+                if identity_known(db_path, &document, resolved)? {
+                    report.already += 1;
+                    continue;
+                }
+            }
+            let transferred = match &resolved {
+                Some(resolved) => client.get_act_image(&resolved.image),
+                None => match &document.image_url {
+                    Some(url) => client.get_bytes(url),
+                    None => {
+                        // No image at all (a « Releve » index record).
+                        report.sans_image += 1;
+                        continue;
+                    }
+                },
+            };
+            let bytes = match transferred {
+                Ok(bytes) => bytes,
+                Err(failure) if is_fatal(&failure) => return Err(anyhow!(failure.to_string())),
+                Err(_) => {
+                    report.failed += 1;
+                    continue;
+                }
+            };
+            // Unicité, couche 3 : contenu déjà en base — ne pas stocker de
+            // doublon (le transfert a eu lieu : voir la limite documentée).
+            let sha256 = hex(&Sha256::digest(&bytes));
+            if content_known(db_path, &sha256)? {
+                report.already += 1;
+                continue;
+            }
+            store_document(
+                db_path,
+                folder,
+                person,
+                &local.full_name,
+                &document,
+                &bytes,
+                &sha256,
+                resolved.as_ref(),
+            )?;
+            report.downloaded += 1;
+        }
+    }
+    Ok(report)
+}
+
+/// Une ligne research_log autonome (hors transaction de stockage).
+fn log_research(db_path: &Path, query: &str, result: &str) -> Result<()> {
+    validate_database(db_path)?;
+    let mut connection = Connection::open(db_path)
+        .with_context(|| format!("Impossible d’ouvrir {} en écriture", db_path.display()))?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    let tx = connection.transaction()?;
+    tx.execute(
+        "INSERT INTO research_log (searched_on, base, query, period, result, next_step)
+         VALUES (?1, 'Filae', ?2, '', ?3, '')",
+        params![today_iso(), query, result],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Envoie une image de document locale à Filae pour une personne, liée à un
+/// événement. Applique la porte vie privée puis la règle d'unicité (ne jamais
+/// envoyer une image que Filae a déjà — `filae_has_image`), puis l'upload
+/// cadencé (`wait_document`) et une ligne `research_log`.
+/// Retourne la réponse de Filae (`items[0].inputId` identifie le média).
+pub fn send_document(
+    client: &mut Client,
+    db_path: &Path,
+    tree: &Tree,
+    person: PersonId,
+    remote_id: &str,
+    file_path: &Path,
+    linked_event_id: Option<&str>,
+) -> Result<Value> {
+    ensure!(
+        may_be_sent(tree, person),
+        "Cette personne ne doit pas quitter la base (porte vie privée)."
+    );
+    if filae_has_image(client, remote_id, None, None, linked_event_id)
+        .map_err(|failure| anyhow!(failure.to_string()))?
+    {
+        bail!("Filae a déjà une image pour cette personne ou cet événement : rien n'est envoyé.");
+    }
+    let bytes = std::fs::read(file_path)
+        .with_context(|| format!("Impossible de lire {}", file_path.display()))?;
+    let filename = file_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "document.jpg".to_string());
+    let content_type = mime_type(&filename).unwrap_or("application/octet-stream");
+    let answer = client
+        .upload_media(remote_id, linked_event_id, false, &filename, content_type, &bytes)
+        .map_err(|failure| anyhow!(failure.to_string()))?;
+    let input_id = answer["items"][0]["inputId"].as_str().unwrap_or("?");
+    log_research(
+        db_path,
+        &format!("n° {person}, document"),
+        &format!("base → Filae : {filename} envoyé (inputId {input_id})"),
+    )?;
+    Ok(answer)
+}
+
+/// Envoie la valeur d'un événement PUIS son document à Filae quand Filae ne
+/// les a pas : 1. prépare et écrit l'événement (création si absent),
+/// 2. relit la fiche pour obtenir le guid de l'événement,
+/// 3. envoie le document lié à cet événement.
+/// La porte vie privée et la règle d'unicité s'appliquent à chaque étape.
+pub fn send_event_and_document(
+    client: &mut Client,
+    db_path: &Path,
+    tree: &Tree,
+    person: PersonId,
+    remote_id: &str,
+    line: &Line,
+    file_path: &Path,
+) -> Result<Value> {
+    let sheet = read_sheet(client, remote_id).map_err(|failure| anyhow!(failure.to_string()))?;
+    let change = prepare_change(&sheet, line)?;
+    write_event(client, &change).map_err(|failure| anyhow!(failure.to_string()))?;
+    log_change(db_path, person, line.kind, &change)?;
+    // Relecture : l'événement créé a maintenant un guid sur Filae.
+    let sheet = read_sheet(client, remote_id).map_err(|failure| anyhow!(failure.to_string()))?;
+    let event_id = sheet
+        .events
+        .iter()
+        .find(|event| event.kind == line.kind && words(&event.date, &event.place) == change.after)
+        .and_then(|event| event.event_guid().map(str::to_string))
+        .context("Événement introuvable sur Filae après l'envoi.")?;
+    send_document(client, db_path, tree, person, remote_id, file_path, Some(&event_id))
+}
+
+/// The documents attached to one person: `tree/media/by-person`, paged.
+fn list_media(client: &mut Client, person_guid: &str) -> Result<Vec<Value>, Failure> {
+    const PAGE_SIZE: usize = 20;
+    let mut all = Vec::new();
+    let mut page = 1;
+    loop {
+        let lot = client.get(&format!(
+            "tree/media/by-person?filaeDocId={person_guid}&currentPage={page}&pageSize={PAGE_SIZE}"
+        ))?;
+        let items = match &lot {
+            Value::Array(list) => list.clone(),
+            value => ["items", "results", "media"]
+                .iter()
+                .find_map(|key| value[*key].as_array().cloned())
+                .unwrap_or_default(),
+        };
+        let count = items.len();
+        all.extend(items);
+        if count < PAGE_SIZE {
+            break;
+        }
+        page += 1;
+    }
+    Ok(all)
+}
+
+fn text<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value[*key].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+/// The document one item of the media list describes. Keys validated on a
+/// real `tree/media/by-person` response captured on 2026-12-31
+/// (tmp/media_ambroise.json) : `mediaGuid`, `title`, `description`,
+/// `mediaUrl`, `fileName`. A « Releve » item carries no image at all.
+fn document_of(value: &Value) -> Option<Document> {
+    let remote_id = ["mediaGuid", "guid", "filaeDocId", "documentGuid", "id"]
+        .iter()
+        .find_map(|key| match &value[*key] {
+            Value::String(text) if !text.is_empty() => Some(text.clone()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        })?;
+    let title = text(value, &["title", "titleFR", "name", "documentTitleFR"])
+        .or_else(|| text(value, &["description", "fileName", "originalFileName"]))
+        .unwrap_or(&remote_id)
+        .to_string();
+    let image_url = text(
+        value,
+        &["mediaUrl", "imageUrl", "url", "fileUrl", "thumbnailFileName"],
+    )
+    .and_then(|url| {
+        if url.starts_with("http") {
+            Some(url.to_string())
+        } else if url.starts_with('/') {
+            Some(format!("https://www.filae.com{url}"))
+        } else {
+            None
+        }
+    });
+    let path = text(value, &["fileName", "thumbnail"]).map(str::to_string);
+    let linked_person_guid = text(value, &["linkedPersonGuid"]).map(str::to_string);
+    let act_id = text(value, &["acteId", "actGuid"]).map(str::to_string);
+    let base_type_id = value["baseTypeId"].as_i64();
+    Some(Document {
+        remote_id,
+        title,
+        image_url,
+        path,
+        linked_person_guid,
+        act_id,
+        base_type_id,
+    })
+}
+
+/// A page resolved through the viewer chain: what identifies it in the base.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResolvedImage {
+    /// Chemin IIP de l'image (pour `get_act_image`).
+    image: String,
+    /// `pageId` Filae de la page résolue.
+    page_id: String,
+    /// `civilRecordRef` de l'acte (référence lisible, ex. cote ; peut être vide).
+    act_ref: String,
+}
+
+/// Règle d'unicité côté envoi (scripts/filae-api.md §1) : ne jamais envoyer à
+/// Filae une image qu'il a déjà. Liste les médias de la personne et retourne
+/// true si l'un porte le même acte (`acteId`), la même page (`pageId`,
+/// dernier segment de `fileName`) ou est lié au même événement (`event_id`,
+/// forme défensive à valider sur capture réelle). Sans aucune identité
+/// fournie, toute image déjà présente chez Filae bloque l'envoi (prudent).
+/// **À appeler impérativement avant tout envoi d'image.**
+pub fn filae_has_image(
+    client: &mut Client,
+    person_guid: &str,
+    act_id: Option<&str>,
+    page_id: Option<&str>,
+    event_id: Option<&str>,
+) -> Result<bool, Failure> {
+    let items = list_media(client, person_guid)?;
+    if act_id.is_none() && page_id.is_none() && event_id.is_none() {
+        return Ok(!items.is_empty());
+    }
+    for item in &items {
+        let Some(document) = document_of(item) else {
+            continue;
+        };
+        if act_id.is_some() && document.act_id.as_deref() == act_id {
+            return Ok(true);
+        }
+        if let Some(page_id) = page_id {
+            let candidate = document
+                .path
+                .as_deref()
+                .and_then(|path| path.rsplit('/').next())
+                .map(|name| name.strip_suffix(".jpg").unwrap_or(name));
+            if candidate == Some(page_id) {
+                return Ok(true);
+            }
+        }
+        if let Some(event_id) = event_id {
+            let linked = item["events"]
+                .as_array()
+                .map(|events| {
+                    events.iter().any(|entry| {
+                        entry["id"].as_str() == Some(event_id)
+                            || entry["eventGuid"].as_str() == Some(event_id)
+                            || entry["eventId"].as_str() == Some(event_id)
+                            || entry.as_str() == Some(event_id)
+                    })
+                })
+                .unwrap_or(false);
+            if linked {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// The IIP image path of the act's page, resolved through the viewer chain
+/// (scripts/filae-api.md §3.3) : `ViewerDetails` gives the act's `pageId`,
+/// `documentPageDetails` gives `details.image`. `Ok(None)` when the chain does
+/// not apply (no act parameters) or the act has no image ; the caller then
+/// falls back to the URL the site gives, if any.
+///
+/// Note: the page resolved is the one the media points to, which may be a
+/// table décennale rather than the register act (observed on 2026-12-31 ;
+/// see filae-api.md §3.3).
+fn resolve_iip_image(
+    client: &mut Client,
+    document: &Document,
+) -> Result<Option<ResolvedImage>, Failure> {
+    let (Some(act_id), Some(person), Some(base_type)) = (
+        document.act_id.as_deref(),
+        document.linked_person_guid.as_deref(),
+        document.base_type_id,
+    ) else {
+        return Ok(None);
+    };
+    let details = client.post_json(
+        "searchResult/ViewerDetails",
+        &serde_json::json!({
+            "ActGuid": act_id,
+            "FilaeDocId": person,
+            "BaseType": base_type,
+        }),
+    )?;
+    let act = &details["act"];
+    if act["hasImage"] == serde_json::json!(false) {
+        return Ok(None);
+    }
+    let page_id = act["pageId"].as_str().unwrap_or_default();
+    if page_id.is_empty() {
+        return Ok(None);
+    }
+    let page = client.get(&format!(
+        "searchResult/documentPageDetails?pageId={page_id}&goTo=-1"
+    ))?;
+    let image = page["details"]["image"].as_str().unwrap_or_default();
+    if image.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ResolvedImage {
+        image: image.to_string(),
+        page_id: page_id.to_string(),
+        act_ref: act["civilRecordRef"].as_str().unwrap_or_default().to_string(),
+    }))
+}
+
+fn media_key(remote_id: &str) -> String {
+    format!("filae.media.{remote_id}")
+}
+
+fn page_key(page_id: &str) -> String {
+    format!("filae.page.{page_id}")
+}
+
+fn act_key(act_id: &str) -> String {
+    format!("filae.acte.{act_id}")
+}
+
+fn open_readonly(db_path: &Path) -> Result<Connection> {
+    Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("Impossible d’ouvrir {} en lecture", db_path.display()))
+}
+
+/// La table existe-t-elle dans la base ?
+fn table_exists(connection: &Connection, name: &str) -> Result<bool> {
+    Ok(connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// La valeur d'un paramètre, si la table `parametres` existe.
+fn param_value(connection: &Connection, key: &str) -> Result<Option<String>> {
+    if !table_exists(connection, "parametres")? {
+        return Ok(None);
+    }
+    Ok(connection
+        .query_row(
+            "SELECT valeur FROM parametres WHERE cle = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// A failure that ends the session (Filae asked to stop, or the session is
+/// over) aborts the run ; any other error only fails its own document.
+fn is_fatal(failure: &Failure) -> bool {
+    matches!(failure, Failure::Stopped(_) | Failure::SignedOut)
+}
+
+/// The local media a previous run synced for this document, if any.
+fn synced_media_id(db_path: &Path, remote_id: &str) -> Result<Option<i64>> {
+    let connection = open_readonly(db_path)?;
+    Ok(param_value(&connection, &media_key(remote_id))?.and_then(|v| v.parse().ok()))
+}
+
+/// Unicité, couche 2 : la page (`filae.page.<pageId>`) ou l'acte
+/// (`filae.acte.<acteId>`) est-il déjà connu de la base ? Vérifié après la
+/// résolution (métadonnées seulement) et AVANT tout transfert d'image.
+fn identity_known(db_path: &Path, document: &Document, resolved: &ResolvedImage) -> Result<bool> {
+    let connection = open_readonly(db_path)?;
+    if param_value(&connection, &page_key(&resolved.page_id))?.is_some() {
+        return Ok(true);
+    }
+    if let Some(act_id) = document.act_id.as_deref() {
+        if param_value(&connection, &act_key(act_id))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Unicité, couche 3 : le contenu (sha256) existe-t-il déjà dans `media` ?
+/// Filet de sécurité après transfert : les images importées manuellement sans
+/// identité enregistrée ne peuvent être détectées qu'a posteriori.
+fn content_known(db_path: &Path, sha256: &str) -> Result<bool> {
+    let connection = open_readonly(db_path)?;
+    if !table_exists(&connection, "media")? {
+        return Ok(false);
+    }
+    Ok(connection
+        .query_row(
+            "SELECT 1 FROM media WHERE sha256 = ?1",
+            params![sha256],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// A file name of the form `aaaabbbb_Decès_TRIN_Gabrielle.jpg`: the short
+/// remote id keeps two documents of the same title apart.
+fn file_name(document: &Document) -> String {
+    let words: Vec<&str> = document
+        .title
+        .split(|letter: char| !letter.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let base = if words.is_empty() {
+        "document".to_string()
+    } else {
+        words.join("_")
+    };
+    let short: String = document.remote_id.chars().take(8).collect();
+    let extension = document
+        .image_url
+        .as_deref()
+        .and_then(|url| url.rsplit('.').next())
+        .filter(|ext| {
+            !ext.is_empty() && ext.len() <= 4 && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .unwrap_or("jpg");
+    format!("{short}_{base}.{extension}")
+}
+
+fn mime_type(filename: &str) -> Option<&'static str> {
+    match filename.rsplit('.').next() {
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("png") => Some("image/png"),
+        Some("pdf") => Some("application/pdf"),
+        _ => None,
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Writes the image on disk and records it: a `sources` row (with the local
+/// file and the act reference when known), a `media` row (with its SHA-256),
+/// the `media_people` link, the identity parameters that dedup the next runs
+/// (`filae.media.<guid>`, `filae.page.<pageId>`, `filae.acte.<acteId>`), and
+/// one `research_log` line.
+fn store_document(
+    db_path: &Path,
+    folder: &Path,
+    person: PersonId,
+    person_name: &str,
+    document: &Document,
+    bytes: &[u8],
+    sha256: &str,
+    resolved: Option<&ResolvedImage>,
+) -> Result<()> {
+    validate_database(db_path)?;
+    let filename = file_name(document);
+    std::fs::write(folder.join(&filename), bytes)
+        .with_context(|| format!("Impossible d’écrire {filename}"))?;
+    let mut connection = Connection::open(db_path)
+        .with_context(|| format!("Impossible d’ouvrir {} en écriture", db_path.display()))?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.execute_batch("PRAGMA foreign_keys = ON")?;
+    let tx = connection.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL)",
+    )?;
+    let reference = resolved
+        .map(|r| r.act_ref.as_str())
+        .filter(|r| !r.is_empty())
+        .unwrap_or(&document.remote_id);
+    tx.execute(
+        "INSERT INTO sources (label, url, reference, local_file, consulted) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            format!("Filae, document de {person_name}"),
+            document.image_url,
+            reference,
+            filename,
+            today_iso()
+        ],
+    )?;
+    let source = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO media (source_id, filename, original_filename, sha256, mime_type)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            source,
+            filename,
+            document.title,
+            sha256,
+            mime_type(&filename)
+        ],
+    )?;
+    let media = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT OR IGNORE INTO media_people (media_id, person_id, role) VALUES (?1, ?2, 'document')",
+        params![media, person],
+    )?;
+    // Les clés d'identité qui dédupliqueront les prochains runs.
+    let mut keys = vec![media_key(&document.remote_id)];
+    if let Some(resolved) = resolved {
+        keys.push(page_key(&resolved.page_id));
+        if let Some(act_id) = document.act_id.as_deref() {
+            keys.push(act_key(act_id));
+        }
+    }
+    for key in keys {
+        tx.execute(
+            "INSERT INTO parametres (cle, valeur) VALUES (?1, ?2)
+             ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+            params![key, media.to_string()],
+        )?;
+    }
+    tx.execute(
+        "INSERT INTO research_log (searched_on, base, query, period, result, next_step)
+         VALUES (?1, 'Filae', ?2, '', ?3, '')",
+        params![
+            today_iso(),
+            format!("n° {person}, document"),
+            format!("Filae → base : {} téléchargé ({filename})", document.title)
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+        time::{Duration, Instant},
+    };
+
+    use crate::connectors::{MemoryVault, Vault};
+    use crate::filae::{LocalEvent, save_link};
+    use crate::services::create_database;
+
+    const ID: &str = "7e0e582f-38cc-4c15-a1c1-31e671ca5d90";
+    const OTHER: &str = "d66fdca7-c615-425f-88ab-248fef4c4522";
+    const DOC_A: &str = "aaaabbbb-cccc-dddd-eeee-ffff00001111";
+    const DOC_B: &str = "22223333-4444-5555-6666-777788889999";
+    const DOC_C: &str = "ccccdddd-eeee-ffff-0000-111122223333";
+
+    /// A false Filae: `answer` turns a request into a status, headers and a body.
+    fn serve(
+        listener: TcpListener,
+        answer: impl Fn(&str) -> (u16, String, Vec<u8>) + Send + 'static,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = Vec::new();
+                let mut buffer = [0; 4096];
+                loop {
+                    let size = stream.read(&mut buffer).unwrap_or(0);
+                    request.extend_from_slice(&buffer[..size]);
+                    let text = String::from_utf8_lossy(&request);
+                    let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .filter_map(|line| line.split_once(": "))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .and_then(|(_, value)| value.parse().ok())
+                            .unwrap_or(0);
+                        body.len() >= length
+                    });
+                    if complete || size == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                let (status, headers, body) = answer(&text);
+                kept.lock().unwrap().push(text);
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status} X\r\n{headers}content-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+                let _ = stream.write_all(&body);
+            }
+        });
+        (address, seen)
+    }
+
+    fn bind() -> (TcpListener, String) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        (listener, address)
+    }
+
+    fn json_body(text: &str) -> (u16, String, Vec<u8>) {
+        (
+            200,
+            "content-type: application/json\r\n".to_string(),
+            text.as_bytes().to_vec(),
+        )
+    }
+
+    fn token_server(request: &str) -> (u16, String, Vec<u8>) {
+        if request.starts_with("POST /connect/token") {
+            return json_body(
+                r#"{"access_token":"jeton","refresh_token":"suite","expires_in":3600}"#,
+            );
+        }
+        (200, String::new(), b"page".to_vec())
+    }
+
+    fn signed_in_client(address: &str, document_pace: Duration) -> Client {
+        let vault = MemoryVault::new();
+        vault.store("arbre-gpui Filae", "session", Some("suite"));
+        let mut client = Client::with(
+            address,
+            address,
+            Duration::ZERO,
+            document_pace,
+            Box::new(vault),
+        );
+        // The false Filae answers the refresh-token exchange.
+        assert_eq!(client.resume(), Ok(true));
+        client
+    }
+
+    fn sample(label: &str) -> (PathBuf, PathBuf) {
+        let folder = std::env::temp_dir().join(format!(
+            "arbre-gpui-filae-sync-{}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let database = folder.join("arbre.db");
+        create_database(&database, None).unwrap();
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO persons (id, full_name) VALUES
+                   (1, 'Anne ANCIENNE'), (2, 'Luc RECENT'), (3, 'Sam SANS LIEN');
+                 INSERT INTO events (id, person_id, kind, date, place) VALUES
+                   (10, 1, 'naissance', '25 NOV 1731', 'Bourg, France'),
+                   (11, 1, 'décès', '15 OCT 1814', 'Bourg, France'),
+                   (12, 2, 'naissance', '1950', NULL);",
+            )
+            .unwrap();
+        (folder, database)
+    }
+
+    #[test]
+    fn a_media_item_is_parsed_as_captured() {
+        // The real first item of tmp/media_ambroise.json (Ambroise SCHNEIDER,
+        // captured on 2026-12-31): an « Archive » with its vignette.
+        let item = serde_json::json!({
+            "mediaId": 1271595622,
+            "mediaGuid": "aa35a9a7-cdb9-4572-ba8d-890799f99288",
+            "personGuid": "3adbec98-4434-4582-80ac-3e31a0a1beff",
+            "linkedPersonGuid": "e8197ad6-7f34-48a3-9716-8be741ec1d43",
+            "mediaType": "Archive",
+            "description": "Etat civil - Archives de la Moselle",
+            "title": "Décès",
+            "fileName": "/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg",
+            "mediaUrl": "https://www.filae.com/geneadoc/th/90x90/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg",
+            "acteId": "81fb47e9-d5ab-4e89-8a3b-8589816b0209",
+            "baseTypeId": 4,
+            "thumbnail": "/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg"
+        });
+        let document = document_of(&item).unwrap();
+        assert_eq!(document.remote_id, "aa35a9a7-cdb9-4572-ba8d-890799f99288");
+        assert_eq!(document.title, "Décès");
+        assert_eq!(
+            document.image_url.as_deref(),
+            Some("https://www.filae.com/geneadoc/th/90x90/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg")
+        );
+        assert_eq!(
+            document.path.as_deref(),
+            Some("/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg")
+        );
+        assert_eq!(
+            document.linked_person_guid.as_deref(),
+            Some("e8197ad6-7f34-48a3-9716-8be741ec1d43")
+        );
+        assert_eq!(
+            document.act_id.as_deref(),
+            Some("81fb47e9-d5ab-4e89-8a3b-8589816b0209")
+        );
+        assert_eq!(document.base_type_id, Some(4));
+        // The real second item: a « Releve » index record. It carries the act
+        // parameters but no image (no fileName, no mediaUrl) : the viewer
+        // chain answers hasImage = false.
+        let releve = serde_json::json!({
+            "mediaId": 1271595647,
+            "mediaGuid": "988341c5-ff1b-4464-b95b-77a183483a7d",
+            "linkedPersonGuid": "194ff240-73ac-4340-81ab-e07ce5ce13ae",
+            "mediaType": "Releve",
+            "description": "Etat-civil - Relevés associatifs",
+            "title": "Mariage",
+            "acteId": "df9918f6-a0ae-42ec-80fa-63629d55cb70",
+            "baseTypeId": 2
+        });
+        let document = document_of(&releve).unwrap();
+        assert_eq!(document.remote_id, "988341c5-ff1b-4464-b95b-77a183483a7d");
+        assert_eq!(document.title, "Mariage");
+        assert_eq!(document.image_url, None);
+        assert_eq!(document.path, None);
+        assert_eq!(
+            document.act_id.as_deref(),
+            Some("df9918f6-a0ae-42ec-80fa-63629d55cb70")
+        );
+        assert_eq!(
+            document.linked_person_guid.as_deref(),
+            Some("194ff240-73ac-4340-81ab-e07ce5ce13ae")
+        );
+        assert_eq!(document.base_type_id, Some(2));
+        // Defensive fallbacks: a relative address is made absolute, a bare
+        // file name is not a URL, and an item without identifier is refused.
+        let relative = serde_json::json!({"guid": DOC_B, "url": "/geneadoc/x.jpg"});
+        assert_eq!(
+            document_of(&relative).unwrap().image_url.as_deref(),
+            Some("https://www.filae.com/geneadoc/x.jpg")
+        );
+        let bare = serde_json::json!({"guid": DOC_B, "thumbnailFileName": "x.jpg"});
+        assert_eq!(document_of(&bare).unwrap().image_url, None);
+        assert_eq!(document_of(&serde_json::json!({"title": "sans id"})), None);
+    }
+
+    #[test]
+    fn file_names_are_stable_and_unique() {
+        let document = Document {
+            remote_id: DOC_A.to_string(),
+            title: "Décès TRIN Gabrielle, p.3/137".to_string(),
+            image_url: Some("https://www.filae.com/geneadoc/x/page.jpeg".to_string()),
+            path: Some("/x/page.jpeg".to_string()),
+            linked_person_guid: None,
+            act_id: None,
+            base_type_id: None,
+        };
+        assert_eq!(
+            file_name(&document),
+            "aaaabbbb_Décès_TRIN_Gabrielle_p_3_137.jpeg"
+        );
+        let untitled = Document {
+            remote_id: DOC_B.to_string(),
+            title: "…".to_string(),
+            image_url: None,
+            path: None,
+            linked_person_guid: None,
+            act_id: None,
+            base_type_id: None,
+        };
+        assert_eq!(file_name(&untitled), "22223333_document.jpg");
+    }
+
+    #[test]
+    fn documents_are_downloaded_deduped_and_journaled() {
+        let (listener, address) = bind();
+        let image = b"\xff\xd8\xffimage".to_vec();
+        let base = address.clone();
+        let served_image = image.clone();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/by-person") {
+                return json_body(&format!(
+                    r#"[{{"mediaGuid":"{DOC_A}","title":"Acte A","mediaUrl":"{base}/geneadoc/a.jpg",
+                         "linkedPersonGuid":"LP-1","acteId":"ACT-1","baseTypeId":4}},
+                       {{"mediaGuid":"{DOC_B}","title":"Acte B","mediaUrl":"{base}/geneadoc/b.jpg"}},
+                       {{"mediaGuid":"{DOC_C}","mediaType":"Releve","title":"Relevé","description":"Etat-civil - Relevés associatifs"}}]"#
+                ));
+            }
+            // La chaîne pleine résolution (scripts/filae-api.md §3.3).
+            if request.starts_with("POST /api2/searchResult/ViewerDetails") {
+                return json_body(r#"{"act":{"pageId":"PAGE-1","hasImage":true},"document":{}}"#);
+            }
+            if request.starts_with("GET /api2/searchResult/documentPageDetails") {
+                return json_body(
+                    r#"{"details":{"image":"R/u/v/acte.jp2","currentPage":23,"nbPages":144}}"#,
+                );
+            }
+            if request.starts_with("GET /iipsrv?FIF=R/u/v/acte.jp2&CVT=jpeg") {
+                return (200, "content-type: image/jpeg\r\n".to_string(), served_image.clone());
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("documents");
+        save_link(&database, 1, ID).unwrap();
+        save_link(&database, 2, OTHER).unwrap();
+        // Document B was synced by a previous run.
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
+                 INSERT INTO parametres (cle, valeur) VALUES ('filae.media.{DOC_B}', '99');"
+            ))
+            .unwrap();
+        let documents = folder.join("documents");
+        let mut client = signed_in_client(&address, Duration::ZERO);
+
+        let report = sync_documents(&mut client, &database, &documents).unwrap();
+        assert_eq!(
+            report,
+            SyncReport {
+                persons: 1,
+                skipped: 1, // Luc RÉCENT, né en 1950 : la porte vie privée le garde
+                downloaded: 1,
+                already: 1,
+                sans_image: 1, // le « Releve » n'a pas d'image
+                failed: 0
+            }
+        );
+        let files: Vec<_> = std::fs::read_dir(&documents)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files, vec![format!("{}_Acte_A.jpg", &DOC_A[..8])]);
+        let connection = Connection::open(&database).unwrap();
+        let (sha, mime): (String, String) = connection
+            .query_row("SELECT sha256, mime_type FROM media", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(sha, hex(&Sha256::digest(&image)));
+        assert_eq!(mime, "image/jpeg");
+        let linked: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM media_people WHERE person_id = 1 AND role = 'document'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked, 1);
+        let logged: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM research_log WHERE base = 'Filae' AND query LIKE '%document%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, 1);
+
+        // A second run downloads nothing: both images are known, the « Releve »
+        // still has no image.
+        let again = sync_documents(&mut client, &database, &documents).unwrap();
+        assert_eq!(again.downloaded, 0);
+        assert_eq!(again.already, 2);
+        assert_eq!(again.sans_image, 1);
+        // The private person was never asked for, and the full-resolution
+        // chain was followed for the act.
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|request| request.contains(ID)));
+        assert!(!seen.iter().any(|request| request.contains(OTHER)));
+        assert!(
+            seen.iter().any(|request| {
+                request.starts_with("POST /api2/searchResult/ViewerDetails")
+                    && request.contains("ACT-1")
+                    && request.contains("LP-1")
+                    && request.contains("BaseType")
+            })
+        );
+        assert!(
+            seen.iter().any(|request| {
+                request.starts_with("GET /api2/searchResult/documentPageDetails")
+                    && request.contains("pageId=PAGE-1")
+                    && request.contains("goTo=-1")
+            })
+        );
+        assert!(
+            seen.iter()
+                .any(|request| request.starts_with("GET /iipsrv?FIF=R/u/v/acte.jp2&CVT=jpeg"))
+        );
+        drop(seen);
+        drop(connection);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_known_page_identity_is_never_downloaded() {
+        // Couche 2 : `filae.page.<pageId>` existe déjà → la résolution a lieu
+        // (métadonnées) mais AUCUN transfert d'image.
+        let (listener, address) = bind();
+        let base = address.clone();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/by-person") {
+                return json_body(&format!(
+                    r#"[{{"mediaGuid":"{DOC_A}","title":"Acte A","mediaUrl":"{base}/geneadoc/a.jpg",
+                         "linkedPersonGuid":"LP-1","acteId":"ACT-1","baseTypeId":4}}]"#
+                ));
+            }
+            if request.starts_with("POST /api2/searchResult/ViewerDetails") {
+                return json_body(r#"{"act":{"pageId":"PAGE-1","hasImage":true},"document":{}}"#);
+            }
+            if request.starts_with("GET /api2/searchResult/documentPageDetails") {
+                return json_body(r#"{"details":{"image":"R/u/v/acte.jp2"}}"#);
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("identity");
+        save_link(&database, 1, ID).unwrap();
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
+                 INSERT INTO parametres (cle, valeur) VALUES ('filae.page.PAGE-1', '5');"
+            ))
+            .unwrap();
+        let documents = folder.join("documents");
+        let mut client = signed_in_client(&address, Duration::ZERO);
+
+        let report = sync_documents(&mut client, &database, &documents).unwrap();
+        assert_eq!(report.downloaded, 0);
+        assert_eq!(report.already, 1);
+        let seen = seen.lock().unwrap();
+        // La résolution (métadonnées) a bien eu lieu…
+        assert!(
+            seen.iter()
+                .any(|r| r.starts_with("POST /api2/searchResult/ViewerDetails"))
+        );
+        // … mais aucun transfert d'image.
+        assert!(!seen.iter().any(|r| r.starts_with("GET /iipsrv")));
+        assert!(!seen.iter().any(|r| r.starts_with("GET /geneadoc")));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_already_known_content_is_not_stored_twice() {
+        // Couche 3 : le sha256 du contenu existe déjà dans `media` → le
+        // transfert a lieu mais rien n'est écrit ni stocké en double.
+        let (listener, address) = bind();
+        let image = b"\xff\xd8\xffimage".to_vec();
+        let base = address.clone();
+        let served = image.clone();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/by-person") {
+                return json_body(&format!(
+                    r#"[{{"mediaGuid":"{DOC_A}","title":"Acte A","mediaUrl":"{base}/geneadoc/a.jpg"}}]"#
+                ));
+            }
+            if request.starts_with("GET /geneadoc/a.jpg") {
+                return (200, "content-type: image/jpeg\r\n".to_string(), served.clone());
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("content");
+        save_link(&database, 1, ID).unwrap();
+        let sha256 = hex(&Sha256::digest(&image));
+        Connection::open(&database)
+            .unwrap()
+            .execute_batch(&format!(
+                "INSERT INTO media (filename, sha256) VALUES ('existant.jpg', '{sha256}');"
+            ))
+            .unwrap();
+        let documents = folder.join("documents");
+        let mut client = signed_in_client(&address, Duration::ZERO);
+
+        let report = sync_documents(&mut client, &database, &documents).unwrap();
+        assert_eq!(report.downloaded, 0);
+        assert_eq!(report.already, 1);
+        // Rien n'a été écrit ni stocké en double.
+        assert_eq!(
+            std::fs::read_dir(&documents).unwrap().count(),
+            0,
+            "aucun fichier ne doit être écrit"
+        );
+        let count: i64 = Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM media", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "toujours une seule ligne media");
+        assert!(seen.lock().unwrap().iter().any(|r| r.starts_with("GET /geneadoc/a.jpg")));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn filae_has_image_detects_the_same_act_or_page() {
+        // Règle côté envoi : Filae a déjà l'image → ne pas la lui envoyer.
+        let (listener, address) = bind();
+        let (_, _) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/by-person") {
+                return json_body(&format!(
+                    r#"[{{"mediaGuid":"{DOC_A}","title":"Acte","acteId":"ACT-1",
+                         "fileName":"/doc/81/5d/PAGE-1.jpg"}}]"#
+                ));
+            }
+            (404, String::new(), Vec::new())
+        });
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        assert_eq!(
+            filae_has_image(&mut client, ID, Some("ACT-1"), None, None).unwrap(),
+            true,
+            "même acteId"
+        );
+        assert_eq!(
+            filae_has_image(&mut client, ID, None, Some("PAGE-1"), None).unwrap(),
+            true,
+            "même page (fileName)"
+        );
+        assert_eq!(
+            filae_has_image(&mut client, ID, Some("ACT-X"), Some("PAGE-X"), None).unwrap(),
+            false,
+            "image inconnue de Filae"
+        );
+    }
+
+    #[test]
+    fn upload_media_sends_multipart_with_params() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("POST /api2/tree/media/content") {
+                return json_body(r#"{"items":[{"inputId":"INPUT-1"}]}"#);
+            }
+            (404, String::new(), Vec::new())
+        });
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        let answer = client
+            .upload_media(ID, Some("EVT-1"), false, "acte de décès.jpg", "image/jpeg", b"JPEGDATA-123")
+            .unwrap();
+        assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
+        let seen = seen.lock().unwrap();
+        let upload = seen
+            .iter()
+            .find(|r| r.starts_with("POST /api2/tree/media/content"))
+            .expect("requête d'upload");
+        assert!(upload.contains(&format!("filaeDocId={ID}")));
+        assert!(upload.contains("isProfilePhoto=false"));
+        assert!(upload.contains("linkedEventId=EVT-1"));
+        assert!(upload.contains("multipart/form-data; boundary="));
+        assert!(upload.contains("name=\"files\"; filename=\"acte de d_c_s.jpg\""));
+        assert!(upload.contains("Content-Type: image/jpeg"));
+        assert!(upload.contains("JPEGDATA-123"));
+    }
+
+    #[test]
+    fn send_document_checks_privacy_unicity_then_uploads() {
+        let (listener, address) = bind();
+        let media_json = std::sync::Arc::new(std::sync::Mutex::new(String::from("[]")));
+        let media = std::sync::Arc::clone(&media_json);
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/by-person") {
+                return json_body(&media.lock().unwrap());
+            }
+            if request.starts_with("POST /api2/tree/media/content") {
+                return json_body(r#"{"items":[{"inputId":"INPUT-1"}]}"#);
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("send");
+        let tree = Tree::load(&database).unwrap();
+        let file = folder.join("acte.jpg");
+        std::fs::write(&file, b"\xff\xd8image").unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+
+        // Porte vie privée : Luc RÉCENT (né 1950) ne part jamais.
+        assert!(send_document(&mut client, &database, &tree, 2, OTHER, &file, None).is_err());
+        assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
+
+        // Unicité : Filae a déjà une image liée à EVT-1 → rien n'est envoyé.
+        *media_json.lock().unwrap() =
+            r#"[{"mediaGuid":"M-1","title":"Acte","events":[{"id":"EVT-1"}]}]"#.to_string();
+        let error = send_document(&mut client, &database, &tree, 1, ID, &file, Some("EVT-1"))
+            .unwrap_err();
+        assert!(error.to_string().contains("déjà une image"));
+        assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
+
+        // Chemin nominal : aucune image chez Filae → upload lié à EVT-2.
+        *media_json.lock().unwrap() = "[]".to_string();
+        let answer =
+            send_document(&mut client, &database, &tree, 1, ID, &file, Some("EVT-2")).unwrap();
+        assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
+        let seen = seen.lock().unwrap();
+        let upload = seen
+            .iter()
+            .find(|r| r.starts_with("POST /api2/tree/media/content"))
+            .expect("upload");
+        assert!(upload.contains("linkedEventId=EVT-2"));
+        assert!(upload.contains("filename=\"acte.jpg\""));
+        drop(seen);
+        let logged: i64 = Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM research_log WHERE base = 'Filae' AND result LIKE 'base → Filae%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn send_event_and_document_sends_value_then_document() {
+        let (listener, address) = bind();
+        let event_calls = std::sync::Arc::new(std::sync::Mutex::new(0usize));
+        let calls = std::sync::Arc::clone(&event_calls);
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/person?") {
+                return json_body(r#"{"firstname":"Anne","lastname":"ANCIENNE"}"#);
+            }
+            if request.starts_with("GET /api2/tree/event/by-person?") {
+                let mut n = calls.lock().unwrap();
+                *n += 1;
+                // Avant l'envoi : aucun événement. Après : l'événement créé.
+                return if *n == 1 {
+                    json_body("[]")
+                } else {
+                    json_body(
+                        r#"[{"type":"DEAT","dateText":"15 OCT 1814","relation":"Sujet",
+                             "eventGuid":"EVT-1","place":{"FullName":"Bourg, France"}}]"#,
+                    )
+                };
+            }
+            if request.starts_with("GET /api2/tree/relationship/by-person?") {
+                return json_body("[]");
+            }
+            if request.starts_with("POST /api2/tree/event/event") {
+                return json_body("{}");
+            }
+            if request.starts_with("GET /api2/tree/media/by-person") {
+                return json_body("[]");
+            }
+            if request.starts_with("POST /api2/tree/media/content") {
+                return json_body(r#"{"items":[{"inputId":"INPUT-1"}]}"#);
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("sendflow");
+        let tree = Tree::load(&database).unwrap();
+        let file = folder.join("acte.jpg");
+        std::fs::write(&file, b"\xff\xd8image").unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        // Filae n'a pas le décès : la ligne n'a pas de côté distant.
+        let line = Line {
+            kind: "décès",
+            local: Some(LocalEvent {
+                id: 11,
+                date: "15 OCT 1814".to_string(),
+                place: "Bourg, France".to_string(),
+            }),
+            remote: None,
+        };
+
+        let answer =
+            send_event_and_document(&mut client, &database, &tree, 1, ID, &line, &file).unwrap();
+        assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
+        let seen = seen.lock().unwrap();
+        let event_pos = seen
+            .iter()
+            .position(|r| r.starts_with("POST /api2/tree/event/event"))
+            .expect("envoi de l'événement");
+        let upload_pos = seen
+            .iter()
+            .position(|r| r.starts_with("POST /api2/tree/media/content"))
+            .expect("envoi du document");
+        assert!(event_pos < upload_pos, "l'événement part avant le document");
+        let upload = &seen[upload_pos];
+        assert!(upload.contains("linkedEventId=EVT-1"));
+        // Le corps de l'événement créé porte la date et le lieu locaux.
+        let event = &seen[event_pos];
+        assert!(event.contains("15 OCT 1814") && event.contains("Bourg, France"));
+        drop(seen);
+        let logged: i64 = Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM research_log WHERE base = 'Filae'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(logged, 2, "une ligne pour l'événement, une pour le document");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn no_act_parameters_means_no_viewer_chain() {
+        // A « Releve » or a plain photo: the chain does not apply and no
+        // request is made.
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, token_server);
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        let document = Document {
+            remote_id: DOC_A.to_string(),
+            title: "Relevé".to_string(),
+            image_url: None,
+            path: None,
+            linked_person_guid: None,
+            act_id: None,
+            base_type_id: None,
+        };
+        assert_eq!(resolve_iip_image(&mut client, &document).unwrap(), None);
+        assert_eq!(seen.lock().unwrap().len(), 1); // seulement l'échange du jeton
+    }
+
+    #[test]
+    fn one_document_every_document_pace() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            (
+                200,
+                "content-type: image/jpeg\r\n".to_string(),
+                b"\xff\xd8image".to_vec(),
+            )
+        });
+        let mut client = signed_in_client(&address, Duration::from_millis(100));
+        let url = format!("{address}/geneadoc/a.jpg");
+        let start = Instant::now();
+        client.get_bytes(&url).unwrap();
+        let first = start.elapsed();
+        let second_start = Instant::now();
+        client.get_bytes(&url).unwrap();
+        let second = second_start.elapsed();
+        // The first download is immediate, the second waits the pace (less the
+        // time the first request took).
+        assert!(first < Duration::from_millis(100));
+        assert!(second >= Duration::from_millis(90));
+        assert_eq!(seen.lock().unwrap().len(), 3); // token + 2 images
+    }
+
+    #[test]
+    fn the_bearer_never_leaves_the_site() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, token_server);
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        assert!(client.get_bytes("https://exemple.org/x.jpg").is_err());
+        // Only the token exchange was seen: nothing was sent to the other host.
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        // A control page is never saved as an image.
+        let (listener, address) = bind();
+        let (_, _) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            (
+                200,
+                "content-type: text/html\r\n".to_string(),
+                b"<html>controle</html>".to_vec(),
+            )
+        });
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        assert!(matches!(
+            client.get_bytes(&format!("{address}/geneadoc/a.jpg")),
+            Err(Failure::Stopped(_))
+        ));
+    }
+
+    #[test]
+    fn a_tree_sync_reads_the_linked_sheets_and_records_the_run() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/person?") {
+                return json_body(r#"{"firstname":"Anne","lastname":"ANCIENNE"}"#);
+            }
+            if request.starts_with("GET /api2/tree/event/by-person?") {
+                return json_body(
+                    r#"[{"type":"BIRT","dateText":"25 NOV 1731","relation":"Sujet",
+                         "place":{"FullName":"Bourg, France"}},
+                        {"type":"DEAT","dateText":"15 OCT 1814","relation":"Sujet",
+                         "place":{"FullName":"Bourg, France"}}]"#,
+                );
+            }
+            if request.starts_with("GET /api2/tree/relationship/by-person?") {
+                return json_body(&format!(
+                    r#"[{{"personguid":"{ID}","firstname":"Anne","lastname":"ANCIENNE"}}]"#
+                ));
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("tree");
+        save_link(&database, 1, ID).unwrap();
+        save_link(&database, 2, OTHER).unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+
+        let report = sync_tree(&mut client, &database).unwrap();
+        assert_eq!(report.read(), 1);
+        assert_eq!(report.skipped, 1); // Luc RÉCENT, né en 1950
+        assert_eq!(report.differing(), 0); // naissance et décès concordent
+
+        let session = load_path(&database, Site::Filae).unwrap();
+        assert_eq!(session.status, SyncStatus::Success);
+        assert!(session.last_started.is_some());
+        assert!(session.last_completed.is_some());
+        assert_eq!(
+            session.last_report.as_deref(),
+            Some("1 fiches lues, 0 en échec, 0 différentes, 1 écartées (vie privée)")
+        );
+        // The private person was never asked for.
+        assert!(!seen.lock().unwrap().iter().any(|request| request.contains(OTHER)));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_stopped_session_fails_the_tree_sync() {
+        let (listener, address) = bind();
+        let (_, _) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            (429, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("stopped");
+        save_link(&database, 1, ID).unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+
+        assert!(sync_tree(&mut client, &database).is_err());
+        let session = load_path(&database, Site::Filae).unwrap();
+        assert_eq!(session.status, SyncStatus::Failed);
+        assert!(session.last_error.is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

@@ -1,12 +1,31 @@
 #!/usr/bin/env python3
-"""Aide locale, limitée à une seule page web ouverte dans Chrome visible.
+"""Aide locale, limitée à une page web ouverte dans Chrome visible.
 
 Dépendances déjà présentes sur ce poste : requests et websocket-client.
 Aucune donnée n'est envoyée ailleurs que vers l'URL explicitement demandée.
+
+Avec plusieurs onglets web ouverts, définir la variable d'environnement CDP_TAB
+pour choisir l'onglet cible. Trois formats acceptés :
+    CDP_TAB=greg-wolf          # fragment d'URL
+    CDP_TAB=0                  # numéro d'onglet (voir commande `tabs`)
+    CDP_TAB=4DE9BF12...        # identifiant d'onglet (retourné par `open`)
+Ex. :
+    python scripts/chrome_cdp.py tabs
+    CDP_TAB=0 python scripts/chrome_cdp.py resources
+Sans CDP_TAB, le comportement d'origine est conservé (un seul onglet web requis).
+
+Ouverture et fermeture d'onglets (commandes Target.* du websocket navigateur) :
+    python scripts/chrome_cdp.py open URL [--background]
+    python scripts/chrome_cdp.py close SELECTEUR   # id, index ou fragment d'URL
+`open` affiche l'identifiant, l'index et l'URL du nouvel onglet ; `--background`
+l'ouvre sans lui donner le focus. `close` exige un sélecteur explicite (argument
+ou CDP_TAB) pour ne jamais fermer un onglet par ambiguïté.
 """
 import base64
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import requests
@@ -15,16 +34,60 @@ import websocket
 DEVTOOLS = "http://127.0.0.1:9222"
 
 
-class Page:
-    def __init__(self):
+def list_web_tabs():
+    """Retourne la liste des onglets web (type=page, URL http/https)."""
+    tabs = requests.get(DEVTOOLS + "/json/list", timeout=5).json()
+    return [tab for tab in tabs if tab.get("type") == "page"
+            and tab.get("url", "").startswith(("https://", "http://"))]
+
+
+def select_tab(selector=None):
+    """Retourne l'onglet web désigné : par identifiant, index ou fragment d'URL.
+
+    Sans sélecteur, un seul onglet web doit exister. Lève RuntimeError sinon.
+    """
+    matches = list_web_tabs()
+    if selector:
+        # Sélection par identifiant d'onglet (retourné par `open`)
+        by_id = [t for t in matches if t.get("id") == selector]
+        if by_id:
+            return by_id[0]
+        # Sélection par numéro (index dans la liste des onglets web)
+        if selector.isdigit():
+            idx = int(selector)
+            if idx >= len(matches):
+                raise RuntimeError(
+                    "Onglet #%d inexistant ; onglets web : %s"
+                    % (idx, [(i, t.get("url", "")[:60]) for i, t in enumerate(matches)]))
+            return matches[idx]
+        # Sélection par fragment d'URL
+        matches = [t for t in matches if selector in t.get("url", "")]
+        if not matches:
+            raise RuntimeError("Aucun onglet ne contient %r ; onglets : %s"
+                               % (selector, [t.get("url", "") for t in list_web_tabs()]))
+    if len(matches) != 1:
+        raise RuntimeError("Une seule page web doit correspondre ; trouvées : %d" % len(matches))
+    return matches[0]
+
+
+def wait_for_tab(target_id, timeout=10.0):
+    """Attend qu'un onglet créé par Target.createTarget apparaisse dans /json/list."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
         tabs = requests.get(DEVTOOLS + "/json/list", timeout=5).json()
-        matches = [tab for tab in tabs if tab.get("type") == "page"
-                   and tab.get("url", "").startswith(("https://", "http://"))]
-        if len(matches) != 1:
-            raise RuntimeError("Une seule page web doit être ouverte ; trouvées : %d" % len(matches))
-        self.tab = matches[0]
-        self.ws = websocket.create_connection(self.tab["webSocketDebuggerUrl"],
-                                              timeout=30, suppress_origin=True)
+        for tab in tabs:
+            if tab.get("type") == "page" and tab.get("id") == target_id:
+                return tab
+        time.sleep(0.2)
+    raise RuntimeError("Onglet %s créé mais absent de /json/list après %.0f s"
+                       % (target_id, timeout))
+
+
+class Connection:
+    """Websocket CDP minimal (pattern commun aux pages et au navigateur)."""
+
+    def __init__(self, ws_url):
+        self.ws = websocket.create_connection(ws_url, timeout=30, suppress_origin=True)
         self.next_id = 0
 
     def close(self):
@@ -42,6 +105,30 @@ class Page:
             if "error" in message:
                 raise RuntimeError(message["error"])
             return message.get("result", {})
+
+
+class Browser(Connection):
+    """Commandes Target.* : elles se parlent au websocket du navigateur."""
+
+    def __init__(self):
+        version = requests.get(DEVTOOLS + "/json/version", timeout=5).json()
+        super().__init__(version["webSocketDebuggerUrl"])
+
+    def open_tab(self, url, background=False):
+        """Ouvre un nouvel onglet ; retourne son identifiant (targetId)."""
+        result = self.call("Target.createTarget",
+                           {"url": url, "background": bool(background)})
+        return result["targetId"]
+
+    def close_tab(self, target_id):
+        """Ferme l'onglet désigné par son identifiant."""
+        return self.call("Target.closeTarget", {"targetId": target_id})
+
+
+class Page(Connection):
+    def __init__(self, tab_selector=None):
+        self.tab = select_tab(tab_selector)
+        super().__init__(self.tab["webSocketDebuggerUrl"])
 
     def evaluate(self, expression):
         result = self.call("Runtime.evaluate", {
@@ -132,11 +219,53 @@ def screenshot(page, output):
                       "url": page.evaluate("location.href")}, ensure_ascii=False))
 
 
+USAGE = ("Usage : chrome_cdp.py tabs | open URL [--background] | close SELECTEUR"
+         " | resources | navigate URL | get URL | fetch URL SORTIE"
+         " | move X Y | click X Y | screenshot SORTIE")
+
+
 def main():
     if len(sys.argv) < 2:
-        print("Usage : chrome_cdp.py resources | navigate URL | get URL | fetch URL SORTIE | move X Y | click X Y | screenshot SORTIE", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 2
-    page = Page()
+    if sys.argv[1] == "tabs" and len(sys.argv) == 2:
+        tabs = list_web_tabs()
+        result = [{"index": i, "id": t.get("id", ""), "title": t.get("title", ""),
+                   "url": t.get("url", "")}
+                  for i, t in enumerate(tabs)]
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+    if sys.argv[1] == "open" and len(sys.argv) in (3, 4):
+        background = "--background" in sys.argv[3:] or "-b" in sys.argv[3:]
+        browser = Browser()
+        try:
+            target_id = browser.open_tab(sys.argv[2], background=background)
+        finally:
+            browser.close()
+        tab = wait_for_tab(target_id)
+        tabs = list_web_tabs()
+        index = next((i for i, t in enumerate(tabs) if t.get("id") == target_id), None)
+        print(json.dumps({"id": target_id, "index": index,
+                          "title": tab.get("title", ""), "url": tab.get("url", ""),
+                          "background": background}, ensure_ascii=False, indent=2))
+        return 0
+    if sys.argv[1] == "close" and len(sys.argv) in (2, 3):
+        selector = sys.argv[2] if len(sys.argv) == 3 else os.environ.get("CDP_TAB")
+        if not selector:
+            print("close exige un sélecteur (id, index ou fragment d'URL), "
+                  "en argument ou via CDP_TAB, pour ne fermer aucun onglet par ambiguïté.",
+                  file=sys.stderr)
+            return 2
+        tab = select_tab(selector)
+        browser = Browser()
+        try:
+            browser.close_tab(tab["id"])
+        finally:
+            browser.close()
+        print(json.dumps({"closed": tab.get("id", ""), "url": tab.get("url", "")},
+                         ensure_ascii=False, indent=2))
+        return 0
+    page = Page(os.environ.get("CDP_TAB"))
     try:
         if sys.argv[1] == "resources" and len(sys.argv) == 2:
             print(json.dumps(resources(page), ensure_ascii=False, indent=2))
@@ -153,7 +282,7 @@ def main():
         elif sys.argv[1] == "screenshot" and len(sys.argv) == 3:
             screenshot(page, sys.argv[2])
         else:
-            print("Usage : chrome_cdp.py resources | navigate URL | get URL | fetch URL SORTIE | move X Y | click X Y | screenshot SORTIE", file=sys.stderr)
+            print(USAGE, file=sys.stderr)
             return 2
     finally:
         page.close()

@@ -2,6 +2,7 @@
 //! copies one event at a time, in either direction, when the person asks.
 
 mod client;
+pub mod sync;
 
 use std::{collections::HashMap, path::Path, time::Duration};
 
@@ -54,6 +55,13 @@ pub struct RemoteEvent {
     pub place: String,
     /// The event as received: a change sends back what it does not touch.
     raw: Value,
+}
+
+impl RemoteEvent {
+    /// The Filae event guid, when the event exists on the site.
+    pub fn event_guid(&self) -> Option<&str> {
+        self.raw["eventGuid"].as_str()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

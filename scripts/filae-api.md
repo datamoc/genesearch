@@ -28,16 +28,37 @@ Client prêt à l'emploi : **`scripts/filae_api.py`** (lecture seule).
 - **Vie privée** : coupure 1900 / exclusion des « vivants probables » avant tout traitement
   ou export (skill recherche-genealogique). La source INSEE contient des vivants probables :
   les lister à part, ne pas les traiter.
-- **Téléchargements d'images d'actes** : passer par l'interface web + journal partagé
+- **Téléchargements d'images d'actes** : journal partagé
   `travail/filae_journal.md` (format `| Heure | Agent | Recherche | Résultat |`),
-  **1 document (téléchargement ou envoi) par minute au plus, tous agents confondus** —
-  règle confirmée par Michel le 27/12/2026 au soir (elle remplace les règles antérieures
-  « 1/5 min » puis « ≥ 11 s » du 27/12 09:57 ; Filae a **déjà bloqué le compte une fois**
-  pour cadence excessive — avertissement de Claude dans le journal à 17:35).
+  **1 document (téléchargement ou envoi) toutes les 10 secondes** — règle confirmée
+  par Michel le 31/12/2026 (elle remplace la règle « 1 par minute, tous agents
+  confondus » du 27/12/2026 au soir, elle-même remplaçant « 1/5 min » puis « ≥ 11 s »
+  du 27/12 09:57 ; Filae a **déjà bloqué le compte une fois** pour cadence excessive —
+  avertissement de Claude dans le journal à 17:35). Le connecteur Rust `arbre-gpui`
+  applique cette cadence (`filae::client::DOCUMENT_PACE`, 10 s entre deux transferts
+  de documents) ; la coordination multi-agents reste assurée par le journal —
+  **attention** : plusieurs agents téléchargeant à 10 s chacun multiplient la cadence
+  globale, d'où l'annonce des lots dans le journal.
 - **Coordination** : une seule session écrit dans `arbre.db` à la fois ; sauvegarde
   horodatée dans `sauvegarde/` avant toute écriture ; preuves importées en niveau **B**
   (« Relevé associatif sur Filae ; acte non lu », reader `assistant IA`) sauf lecture
   effective de l'acte (niveau A).
+- **Unicité des images (règle du 31/12/2026, dans les deux sens)** :
+  - *Téléchargement* — ne jamais retélécharger une image déjà en base. Le connecteur
+    Rust vérifie trois couches (`src/filae/sync.rs`) : le média (`parametres`
+    `filae.media.<guid>`), puis l'identité page/acte (`filae.page.<pageId>`,
+    `filae.acte.<acteId>`, enregistrés à chaque stockage et vérifiés après résolution
+    des métadonnées, **avant** tout transfert d'image), puis le contenu (`media.sha256`)
+    en filet de sécurité. **Limite connue** : une image importée manuellement sans
+    identité enregistrée ni ligne `media` n'est détectée qu'après transfert (par le
+    sha256, si une ligne `media` existe) — d'où l'importance d'enregistrer les
+    identités lors de tout import.
+  - *Envoi* — ne jamais envoyer à Filae une image qu'il a déjà : avant tout upload
+    d'image, `filae_has_image` (même `acteId`, même page ou même événement lié dans les
+    médias de la personne) est appelé par `send_document` / `send_event_and_document`
+    (§3.4) — l'upload existe désormais dans le connecteur Rust. Tout envoi (événement
+    ou document) passe aussi par la porte vie privée et la cadence 10 s
+    (`wait_document` pour les documents).
 
 ## 2. Identifiants connus (au 27/12/2026)
 
@@ -51,7 +72,7 @@ Client prêt à l'emploi : **`scripts/filae_api.py`** (lecture seule).
 
 Ces constantes sont dans `scripts/filae_api.py` (`GEDCOM_ID`, `SOURCES`).
 
-## 3. Endpoints API (tous en GET, préfixe `https://www.filae.com`)
+## 3. Endpoints API (préfixe `https://www.filae.com` ; GET sauf mention POST)
 
 ### 3.1 Suggestions
 
@@ -75,6 +96,50 @@ Ces constantes sont dans `scripts/filae_api.py` (`GEDCOM_ID`, `SOURCES`).
 | `/api2/tree/consistencies/Inconsistencies?filaeDocId={personne}` | Incohérences détectées par Filae. |
 | `/api2/tree/mainDetails?treeGuid={arbre}`, `/api2/tree/List` | Métadonnées de l'arbre / liste des arbres. |
 | `/api2/act/document?documentGuid={source}` | Métadonnées d'une collection de documents (titre, etc.). |
+
+### 3.3 Viewer d'acte et image pleine résolution (identifiés le 31/12/2026)
+
+Chaîne complète validée de bout en bout le 31/12/2026 sur la page attachée au média
+« Décès » d'Ambroise SCHNEIDER (Budling) — scripts `tmp/viewer_details.py`,
+`tmp/viewer_details.json`, `tmp/page_details.json`. **Attention** : la page résolue
+est celle que le média pointe (`pageId`), qui peut être une **table décennale** et non
+l'acte lui-même (cas constaté ici, confirmé par Michel : la page montre une table avec
+des mariages). La chaîne télécharge fidèlement la page attachée au média ; pour viser
+l'acte du registre, il faut naviguer dans le viewer (previousPageId/nextPageId).
+
+| Étape | Requête | Rôle |
+|---|---|---|
+| 1 | `POST /api2/searchResult/ViewerDetails` corps JSON `{"ActGuid": acteId, "FilaeDocId": linkedPersonGuid, "BaseType": baseTypeId}` | Détails de l'acte : `act.pageId`, `act.hasImage`, `act.civilRecordRef`, `act.place`, métadonnées `document` (titre, copyright…). **POST en lecture** (c'est l'appel que fait le navigateur à l'ouverture du viewer). |
+| 2 | `GET /api2/searchResult/documentPageDetails?pageId={act.pageId}&goTo=-1` | Détails de la page : `details.image` (chemin IIP de l'image, ex. `R/u/v/MUVoghJXT_FYASJUSBmbipS8.jp2`), `currentPage`, `nbPages`, `previousPageId`, `nextPageId`, `permaLink`. `goTo=-1` = page courante. |
+| 3 | `GET https://www.filae.com/iipsrv?FIF={details.image}&CVT=jpeg` | **L'image pleine résolution en UN seul GET** : JPEG natif (testé : 2500×1775, 1085 Ko, magic `ffd8ffe0`). Le paramètre `WID` est facultatif (sans lui, résolution native). C'est **le téléchargement du document**, soumis à la cadence 10 s. |
+| (info) | `GET https://www.filae.com/iipsrv?DeepZoom={details.image}.dzi` | Descripteur DeepZoom (XML) : `TileSize`, `Format`, `Size Width/Height`. Le viewer web assemble des tuiles 256 px via OpenSeadragon ; inutile pour le connecteur puisque l'étape 3 donne le JPEG entier. |
+
+L'URL du viewer web se construit depuis les champs du média (§4.6) :
+`/viewer?filaeDocId={linkedPersonGuid}&idActe={acteId}&baseType={baseTypeId}&withImage=true`.
+
+Autres endpoints du viewer repérés dans le bundle (non testés) :
+`/api2/searchResult/resolveViewToken` (GET), `/api2/searchResult/guestViewerDetails` (GET),
+`/api2/searchResult/pagePreviewImage` (GET), `/api2/searchResult/ActDetails` (POST),
+`/api2/searchResult/AddActToArchive` (POST), `/api2/searchResult/RemoveActFromArchive` (POST).
+
+### 3.4 Envoi vers Filae : événement et document (identifiés le 31/12/2026)
+
+| Endpoint | Rôle |
+|---|---|
+| `POST /api2/tree/event/event` | Écrire UN événement (date/lieu) — déjà implémenté (`filae::write_event`, création si absent, sauf mariage qui exige la famille). Corps préparé par `prepare_change` : `FilaeDocId`, `EventType`, `GedcomDate`, `PlaceName`, `Description`, `Tags`, `Participants`, + `EventGuid`/`FamilyGuid`/`GeonameId` si l'événement existe. |
+| `POST /api2/tree/media/content?filaeDocId={personne}&linkedEventId={événement}&isProfilePhoto={bool}` | **Upload d'une image de document** : `multipart/form-data`, champ **`files`** (le fichier), réponse `{"items":[{"inputId":…}]}`. Implémenté (`Client::upload_media`, cadencé `wait_document` car c'est un envoi de document). Identifié dans le bundle JS (fonction d'upload du dialogue « Photos ou fichiers »). |
+| `POST /api2/tree/media/media` | `addMedia` — métadonnées d'un média (corps JSON inconnu, TODO). |
+| `POST /api2/searchResult/AddActToArchive` | Attacher un acte Filae **existant** à une personne. Corps découvert : `{filaeDocIdPerson, isSource, isForCensus, mergeMode, actId?, baseType?}`. |
+| `POST /api2/searchResult/RemoveActFromArchive` | Retirer un acte de l'archive d'une personne. |
+| `POST /api2/suggestions/confirm` / `POST /api2/suggestions/reject` | Valider / refuser une suggestion — endpoints découverts dans la carte du bundle, **corps inconnus** (TODO §8.1). |
+| `POST /api2/gedcom/import` | Upload GEDCOM (`gedcomUpload`). |
+
+Côté scripts Python (`tmp/`) : les uploads existants (`tmp/upload_via_top_btn.py`, utilisé par
+`tmp/fix_1837_real_upload.py`) passent par **l'automation UI** (CDP `DOM.setFileInputFiles` +
+clics sur « Photos ou fichiers », case « source », « Enregistrer », vérification dans « Docs »),
+pas par l'API directe. Le dialogue UI comporte un champ titre (`name="content"`) et une case
+« source » — le marquage `isSource` d'un média uploadé reste à brancher (corps d'`addMedia`
+inconnu). Les confirmations de suggestions des autres agents passaient aussi par l'UI.
 
 ## 4. Structures de données clés
 
@@ -120,6 +185,27 @@ l'UI (onglets À vérifier / Confirmées / Rejetées) — valeurs exactes de l'A
 `sourceActGuid` (acte), `personInfo.pageGuid` (page image), `personInfo.documentGuid`
 (collection), `treeEventId` (événement cible dans l'arbre, 0 si nouvel enfant),
 `actEventGuid`, `sourceFilaeDocId` (personne source), `targetFilaeDocId` (personne arbre).
+
+### 4.6 Item de `tree/media/by-person` (capture réelle du 31/12/2026, `tmp/media_ambroise.json`)
+
+```json
+{
+  "mediaId": 1271595622,
+  "mediaGuid": "aa35a9a7-cdb9-4572-ba8d-890799f99288",   // identifiant du média (dédup)
+  "personGuid": "3adbec98-…",                            // personne de l'arbre
+  "linkedPersonGuid": "e8197ad6-…",                      // personne liée (paramètre du viewer)
+  "mediaType": "Archive",                                // « Archive » (image) ou « Releve » (index, SANS image)
+  "description": "Etat civil - Archives de la Moselle",
+  "title": "Décès",
+  "fileName": "/013e9151-…/81/5d/815de047-….jpg",        // chemin relatif ; dernier segment = pageId
+  "mediaUrl": "https://www.filae.com/geneadoc/th/90x90/013e9151-…/81/5d/815de047-….jpg",  // vignette 90×90
+  "acteId": "81fb47e9-…",                                // ActGuid pour ViewerDetails
+  "baseTypeId": 4,                                       // BaseType pour ViewerDetails
+  "thumbnail": "/013e9151-…/81/5d/815de047-….jpg"
+}
+```
+Un item « Releve » porte aussi `acteId`/`linkedPersonGuid`/`baseTypeId` mais **ni `fileName`
+ni `mediaUrl`** : pas d'image — la chaîne ViewerDetails répond `hasImage = false` (§3.3).
 
 ## 5. URLs de pages (navigation)
 
@@ -202,21 +288,29 @@ Conséquences pour tout utilisateur de cette API :
 
 ## 8. TODO / limites connues
 
-1. **Endpoint de validation/refus des suggestions non identifié** (POST probable, avec
-   `treeEventId` / `actEventGuid` / `sourceFilaeDocId`). À trouver en sniffant le réseau
-   (`Network.enable` CDP) pendant UN clic de validation manuel dans l'UI. Ne pas deviner.
-2. **Téléchargement des images d'actes** : `thumbnailFileName` donne une vignette
-   (`https://www.filae.com/geneadoc/th/90x90/{documentGuid}/…/{pageGuid}.jpg`) ; l'image
-   pleine résolution passe par la visionneuse d'actes (endpoint à identifier). Rappel :
-   téléchargements via l'UI + journal + 10 s.
+1. **Validation/refus des suggestions** : endpoints découverts le 31/12/2026
+   (`POST /api2/suggestions/confirm`, `POST /api2/suggestions/reject`, §3.4) mais
+   **corps inconnus** — à capturer en sniffant UN clic de validation manuel dans l'UI
+   (`Network.enable` CDP). Ne pas deviner.
+2. **Téléchargement des images d'actes — RÉSOLU le 31/12/2026** (voir §3.3) : chaîne
+   `ViewerDetails` (POST) → `documentPageDetails` (GET) → `iipsrv?FIF={image}&CVT=jpeg`
+   (GET, JPEG pleine résolution en une requête). Implémentée dans le connecteur Rust
+   (`arbre-gpui/src/filae/sync.rs`, fonction `resolve_image_url`) à 1 document toutes
+   les 10 s (`DOCUMENT_PACE`). Rappel : journal + 10 s.
 3. Valeurs exactes de `suggestionStatus` pour « confirmée » / « rejetée » à confirmer.
 4. `SuggestionSourceType` (0 observé) : signification exacte à déterminer (0 = tous ?
    documents ?).
 5. Liste « Registres paroissiaux - Moselle » à re-extraire via API (la capture UI a pu en
    rater, comme pour l'état civil où l'API donne 39 personnes contre 37 à l'écran).
-6. Côté Rust (`arbre-gpui`) : ces endpoints alimenteront le connecteur Filae (recherche,
-   documents, suggestions) — avec `BROWSER_USER_AGENT` Firefox et le vault de session
-   existant ; le digest HAR reste utile pour les endpoints non documentés ici.
+6. Formes de réponses encore à capturer en session live : réponse de
+   `tree/list/persons?gedcomId=…` (liste des personnes de l'arbre, endpoint connu sans
+   échantillon). ~~Items de `tree/media/by-person`~~ : capturés le 31/12/2026
+   (§4.6, `tmp/media_ambroise.json`) ; ~~image pleine résolution~~ : résolue (§3.3).
+7. Côté Rust (`arbre-gpui`) : le connecteur Filae (session, fiches, échanges d'événements)
+   existe dans `src/filae/` ; la synchro par lot (arbre + documents, phase 2b) est dans
+   `src/filae/sync.rs` — câblage dans la vue Filae prévu en phase 4. User-agent Firefox
+   (`BROWSER_USER_AGENT`) et vault de session existant ; le digest HAR reste utile pour
+   les endpoints non documentés ici.
 
 ## 9. Historique
 
@@ -226,3 +320,30 @@ Conséquences pour tout utilisateur de cette API :
   ultérieurement »). Tests effectués : `sources`, `url-fiche`, `url-liste`, `liste`
   (36 personnes retournées), `detail` (0 suggestion restante sur Ambroise SCHNEIDER —
   liste vivante, voir §7), `evenements`, `relations`.
+- 29/12/2026 : règle de cadence portée à 1 document par minute (commit 9c1ffb1).
+- 31/12/2026 : règle de cadence portée à **1 document toutes les 10 secondes**, confirmée
+  par Michel ; connecteur Rust : téléchargement binaire cadencé (`DOCUMENT_PACE`) et
+  synchro par lot arbre + documents (`src/filae/sync.rs`, phase 2b). **Image pleine
+  résolution identifiée** (§3.3) par inspection du bundle JS (`tmp/filae_main.js`, carte
+  d'endpoints dans le chunk `AntiTheftDialogProvider`) + appels en session live :
+  capture de `tree/media/by-person` (§4.6), `ViewerDetails`, `documentPageDetails` et
+  test de l'export IIP `FIF`+`CVT=jpeg` (2 téléchargements de test journalisés, non
+  persistés).
+- 31/12/2026 (suite) : **règle d'unicité des images dans les deux sens** (§1) — ne pas
+  retélécharger une image déjà en base, ne pas envoyer à Filae une image qu'il a déjà.
+  Implémentée dans `src/filae/sync.rs` : 3 couches côté téléchargement (média →
+  identité page/acte avant transfert → sha256 en filet de sécurité) et `filae_has_image`
+  côté envoi (à appeler avant tout futur upload). Correctif de doc : la page résolue par
+  la chaîne viewer est celle que le média pointe, qui peut être une table décennale et
+  non l'acte (constaté sur Ambroise SCHNEIDER, confirmé par Michel).
+- 31/12/2026 (suite) : **envoi vers Filae implémenté** (§3.4) — `Client::upload_media`
+  (POST `/api2/tree/media/content`, multipart champ `files`, params `filaeDocId` /
+  `linkedEventId` / `isProfilePhoto`, cadencé 10 s), `send_document` (porte vie privée +
+  unicité + journal) et `send_event_and_document` (valeur de l'événement puis document
+  lié, avec relecture pour obtenir le guid). Endpoints découverts dans le bundle :
+  `mediaUpload`, `addMedia`, `AddActToArchive` (corps connu), `suggestions/confirm` et
+  `reject` (corps inconnus). L'inspection supplémentaire du bundle a été bloquée par le
+  garde-fou de session : restent à capturer le corps d'`addMedia`, le marquage
+  `isSource` d'un média uploadé, la forme de `media.events` et les corps de
+  confirm/reject. **Aucun envoi réel n'a été fait** : tout test réel exigera ton feu
+  vert, le journal et la cadence.

@@ -84,6 +84,8 @@ pub struct SyncReport {
     pub persons: usize,
     /// Persons the privacy gate keeps home.
     pub skipped: usize,
+    /// Persons skipped by the 7-day freshness window (règle du 31/12/2026).
+    pub recents: usize,
     pub downloaded: usize,
     /// Images déjà présentes dans la base (même média, même page/acte ou même
     /// contenu) — jamais retéléchargées ni stockées en double.
@@ -101,9 +103,13 @@ pub fn sync_tree(
     client: &mut Client,
     db_path: &Path,
     progress: &mut dyn FnMut(&SyncProgress),
+    force: bool,
 ) -> Result<BatchReport> {
     let tree = Tree::load(db_path)?;
     let links = load_links(db_path)?;
+    // Fraîcheur : les personnes comparées il y a moins de 7 jours sont
+    // écartées, sauf option « forcer ».
+    let (links, recents) = filtrer_recents(db_path, &links, VUE_PREFIX, force);
     let mut session = load_path(db_path, Site::Filae)?;
     // A previous run may have been interrupted: back to idle first.
     if matches!(session.status, SyncStatus::Queued | SyncStatus::Running) {
@@ -116,7 +122,7 @@ pub fn sync_tree(
     save_path(&session, db_path)?;
 
     let mut stopped: Option<String> = None;
-    let report = compare_linked(&tree, &links, |id| {
+    let mut report = compare_linked(&tree, &links, |id| {
         if stopped.is_some() {
             // The session is dead: fail fast without touching the network.
             return Err(Failure::SignedOut);
@@ -131,6 +137,15 @@ pub fn sync_tree(
             }
         }
     }, progress);
+    report.recents = recents;
+    // Horodatage des fiches lues avec succès — y compris si la session
+    // s'est arrêtée ensuite : les personnes non lues seront reprises au
+    // prochain lot (elles n'ont pas d'horodatage).
+    for entry in &report.entries {
+        if entry.error.is_none() {
+            marquer_fait(db_path, VUE_PREFIX, entry.person);
+        }
+    }
 
     match stopped {
         Some(message) => {
@@ -144,11 +159,12 @@ pub fn sync_tree(
             session.move_to(SyncStatus::Success)?;
             session.last_completed = Some(now_iso());
             session.last_report = Some(format!(
-                "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée)",
+                "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée), {} récentes ignorées (7 jours)",
                 report.read(),
                 report.failed(),
                 report.differing(),
-                report.skipped
+                report.skipped,
+                report.recents
             ));
             save_path(&session, db_path)?;
             Ok(report)
@@ -167,12 +183,19 @@ pub fn sync_documents(
     db_path: &Path,
     folder: &Path,
     progress: &mut dyn FnMut(&SyncProgress),
+    force: bool,
 ) -> Result<SyncReport> {
     let tree = Tree::load(db_path)?;
     let links = load_links(db_path)?;
+    // Fraîcheur : les personnes dont les documents ont été synchronisés il y
+    // a moins de 7 jours sont écartées, sauf option « forcer ».
+    let (links, recents) = filtrer_recents(db_path, &links, DOCS_PREFIX, force);
     std::fs::create_dir_all(folder)
         .with_context(|| format!("Impossible de créer {}", folder.display()))?;
-    let mut report = SyncReport::default();
+    let mut report = SyncReport {
+        recents,
+        ..SyncReport::default()
+    };
     let mut linked: Vec<(PersonId, String)> = links
         .iter()
         .map(|(person, id)| (*person, id.clone()))
@@ -283,6 +306,9 @@ pub fn sync_documents(
                 current,
             });
         }
+        // Le passage documents de cette personne est terminé (la liste a été
+        // lue avec succès) : on l'horodate pour la fenêtre de 7 jours.
+        marquer_fait(db_path, DOCS_PREFIX, person);
     }
     Ok(report)
 }
@@ -290,6 +316,88 @@ pub fn sync_documents(
 /// Clé `parametres` où la progression courante est persistée : elle survit à
 /// un redémarrage de l'application, et une synchro interrompue se voit ainsi.
 pub const PROGRESS_KEY: &str = "connecteur.filae.progress";
+
+// ---------------------------------------------------------------------------
+// Fraîcheur (règle de Michel, 31/12/2026) : une personne dont la fiche a été
+// comparée (resp. les documents synchronisés) il y a moins de 7 jours
+// glissants n'est pas resynchronisée, sauf si l'option « forcer » est cochée.
+// Deux horodatages indépendants par personne dans `parametres` :
+// `filae.vue.<id>` (comparaison de fiche) et `filae.docs.<id>` (documents).
+// Seules les exécutions RÉUSSIES sont horodatées : un échec sera retenté au
+// lot suivant. En cas de doute (horodatage absent ou illisible), on
+// resynchronise — la direction sûre.
+// ---------------------------------------------------------------------------
+
+/// Fenêtre de fraîcheur : 7 jours glissants, en secondes.
+pub const FRAICHEUR_SECONDES: i64 = 7 * 24 * 60 * 60;
+
+/// Préfixe des clés d'horodatage des comparisons de fiches.
+pub const VUE_PREFIX: &str = "filae.vue.";
+/// Préfixe des clés d'horodatage des passages de documents.
+pub const DOCS_PREFIX: &str = "filae.docs.";
+
+fn cle_horodatage(prefixe: &str, person: PersonId) -> String {
+    format!("{prefixe}{person}")
+}
+
+/// Dernière exécution réussie d'une personne (secondes epoch), si connue.
+fn dernier_fait(db_path: &Path, prefixe: &str, person: PersonId) -> Option<i64> {
+    let connection = open_readonly(db_path).ok()?;
+    let valeur = param_value(&connection, &cle_horodatage(prefixe, person)).ok()??;
+    crate::services::epoch_from_iso(&valeur)
+}
+
+/// Vrai si la personne a été traitée avec succès il y a moins de 7 jours.
+fn est_frais(db_path: &Path, prefixe: &str, person: PersonId, maintenant: i64) -> bool {
+    match dernier_fait(db_path, prefixe, person) {
+        Some(ts) if ts <= maintenant => maintenant - ts < FRAICHEUR_SECONDES,
+        // Absent, illisible ou dans le futur (changement d'horloge) :
+        // on resynchronise.
+        _ => false,
+    }
+}
+
+/// Filtre les liens dont la personne est fraîche pour ce préfixe.
+/// Retourne (liens conservés, nombre de personnes écartées par fraîcheur).
+fn filtrer_recents(
+    db_path: &Path,
+    liens: &std::collections::HashMap<PersonId, String>,
+    prefixe: &str,
+    force: bool,
+) -> (std::collections::HashMap<PersonId, String>, usize) {
+    if force {
+        return (liens.clone(), 0);
+    }
+    let maintenant = crate::services::now_epoch();
+    let mut gardes = std::collections::HashMap::new();
+    let mut ecartes = 0;
+    for (person, remote) in liens {
+        if est_frais(db_path, prefixe, *person, maintenant) {
+            ecartes += 1;
+        } else {
+            gardes.insert(*person, remote.clone());
+        }
+    }
+    (gardes, ecartes)
+}
+
+/// Horodate une exécution réussie. Best effort, comme `save_progress` : une
+/// écriture d'horodatage ne doit jamais interrompre un long lot — sa défaillance
+/// ne coûte qu'une resynchronisation au lot suivant (direction sûre).
+fn marquer_fait(db_path: &Path, prefixe: &str, person: PersonId) {
+    let resultat: Result<()> = (|| {
+        validate_database(db_path)?;
+        let connection = Connection::open(db_path)?;
+        connection.busy_timeout(std::time::Duration::from_secs(5))?;
+        connection.execute(
+            "INSERT INTO parametres (cle, valeur) VALUES (?1, ?2)
+             ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+            params![cle_horodatage(prefixe, person), now_iso()],
+        )?;
+        Ok(())
+    })();
+    let _ = resultat;
+}
 
 /// La progression persistée, si une synchro a été interrompue.
 pub fn load_progress(db_path: &Path) -> Option<String> {
@@ -1154,10 +1262,11 @@ mod tests {
         let documents = folder.join("documents");
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
+        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}, false).unwrap();
         assert_eq!(
             report,
             SyncReport {
+                recents: 0,
                 persons: 1,
                 skipped: 1, // Luc RÉCENT, né en 1950 : la porte vie privée le garde
                 downloaded: 1,
@@ -1197,11 +1306,24 @@ mod tests {
         assert_eq!(logged, 1);
 
         // A second run downloads nothing: both images are known, the « Releve »
-        // still has no image.
-        let again = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
+        // still has no image. Force=true : ce test vérifie l'idempotence par
+        // marqueurs media, pas la fenêtre de fraîcheur (test dédié plus bas).
+        let again = sync_documents(&mut client, &database, &documents, &mut |_| {}, true).unwrap();
         assert_eq!(again.downloaded, 0);
         assert_eq!(again.already, 2);
         assert_eq!(again.sans_image, 1);
+        // Troisième lot SANS force (règle de Michel du 31/12/2026) : la
+        // personne 1 a été horodatée au premier passage → écartée par la
+        // fenêtre de 7 jours, sans aucune nouvelle requête réseau. La
+        // personne privée, jamais horodatée, est réévaluée (porte vie privée).
+        let requetes_avant = seen.lock().unwrap().len();
+        let troisieme =
+            sync_documents(&mut client, &database, &documents, &mut |_| {}, false).unwrap();
+        assert_eq!(troisieme.recents, 1);
+        assert_eq!(troisieme.persons, 0);
+        assert_eq!(troisieme.downloaded, 0);
+        assert_eq!(troisieme.skipped, 1);
+        assert_eq!(seen.lock().unwrap().len(), requetes_avant);
         // The private person was never asked for, and the full-resolution
         // chain was followed for the act.
         let seen = seen.lock().unwrap();
@@ -1271,7 +1393,7 @@ mod tests {
         let mut calls: Vec<SyncProgress> = Vec::new();
         let report = sync_documents(&mut client, &database, &documents, &mut |p| {
             calls.push(p.clone());
-        })
+        }, false)
         .unwrap();
         assert_eq!(report.downloaded, 2);
         assert_eq!(report.skipped, 1); // Luc RECENT, né en 1950 : vie privée
@@ -1348,7 +1470,7 @@ mod tests {
         let documents = folder.join("documents");
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
+        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}, false).unwrap();
         assert_eq!(report.downloaded, 0);
         assert_eq!(report.already, 1);
         let seen = seen.lock().unwrap();
@@ -1397,7 +1519,7 @@ mod tests {
         let documents = folder.join("documents");
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
+        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}, false).unwrap();
         assert_eq!(report.downloaded, 0);
         assert_eq!(report.already, 1);
         // Rien n'a été écrit ni stocké en double.
@@ -1784,7 +1906,7 @@ mod tests {
         save_link(&database, 2, OTHER).unwrap();
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_tree(&mut client, &database, &mut |_| {}).unwrap();
+        let report = sync_tree(&mut client, &database, &mut |_| {}, false).unwrap();
         assert_eq!(report.read(), 1);
         assert_eq!(report.skipped, 1); // Luc RÉCENT, né en 1950
         assert_eq!(report.differing(), 0); // naissance et décès concordent
@@ -1795,10 +1917,19 @@ mod tests {
         assert!(session.last_completed.is_some());
         assert_eq!(
             session.last_report.as_deref(),
-            Some("1 fiches lues, 0 en échec, 0 différentes, 1 écartées (vie privée)")
+            Some("1 fiches lues, 0 en échec, 0 différentes, 1 écartées (vie privée), 0 récentes ignorées (7 jours)")
         );
         // The private person was never asked for.
         assert!(!seen.lock().unwrap().iter().any(|request| request.contains(OTHER)));
+        // Second lot SANS force (règle de Michel du 31/12/2026) : la fiche lue
+        // est fraîche (< 7 jours) → écartée par la fenêtre, sans nouvelle
+        // requête réseau ; la personne privée est réévaluée (porte vie privée).
+        let requetes_avant = seen.lock().unwrap().len();
+        let second = sync_tree(&mut client, &database, &mut |_| {}, false).unwrap();
+        assert_eq!(second.recents, 1);
+        assert_eq!(second.read(), 0);
+        assert_eq!(second.skipped, 1);
+        assert_eq!(seen.lock().unwrap().len(), requetes_avant);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1815,10 +1946,59 @@ mod tests {
         save_link(&database, 1, ID).unwrap();
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        assert!(sync_tree(&mut client, &database, &mut |_| {}).is_err());
+        assert!(sync_tree(&mut client, &database, &mut |_| {}, false).is_err());
         let session = load_path(&database, Site::Filae).unwrap();
         assert_eq!(session.status, SyncStatus::Failed);
         assert!(session.last_error.is_some());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn fraicheur_filtre_les_recents_sauf_force() {
+        let (folder, database) = sample("fraicheur");
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO parametres (cle, valeur) VALUES
+                   ('filae.docs.1', '{}'),
+                   ('filae.docs.2', '2020-01-01T00:00:00Z'),
+                   ('filae.docs.3', 'pas une date'),
+                   ('filae.docs.4', '2999-01-01T00:00:00Z');",
+                now_iso()
+            ))
+            .unwrap();
+        drop(connection);
+        let liens: std::collections::HashMap<PersonId, String> = [
+            (1, "g1".to_string()),
+            (2, "g2".to_string()),
+            (3, "g3".to_string()),
+            (4, "g4".to_string()),
+        ]
+        .into_iter()
+        .collect();
+
+        let maintenant = crate::services::now_epoch();
+        // Récente (< 7 jours) : fraîche. Ancienne (2020) : pas fraîche.
+        assert!(est_frais(&database, DOCS_PREFIX, 1, maintenant));
+        assert!(!est_frais(&database, DOCS_PREFIX, 2, maintenant));
+        // Illisible, inconnu ou futur (changement d'horloge) : on resynchronise.
+        assert!(!est_frais(&database, DOCS_PREFIX, 3, maintenant));
+        assert!(!est_frais(&database, DOCS_PREFIX, 4, maintenant));
+        assert!(!est_frais(&database, DOCS_PREFIX, 99, maintenant));
+
+        let (gardes, ecartes) = filtrer_recents(&database, &liens, DOCS_PREFIX, false);
+        assert_eq!(ecartes, 1);
+        assert_eq!(gardes.len(), 3);
+        assert!(!gardes.contains_key(&1));
+
+        let (tous, ecartes_force) = filtrer_recents(&database, &liens, DOCS_PREFIX, true);
+        assert_eq!(ecartes_force, 0);
+        assert_eq!(tous.len(), 4);
+
+        // marquer_fait horodate : la personne devient fraîche.
+        marquer_fait(&database, DOCS_PREFIX, 2);
+        assert!(est_frais(&database, DOCS_PREFIX, 2, crate::services::now_epoch()));
+
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -332,6 +332,9 @@ pub struct BatchReport {
     pub entries: Vec<BatchEntry>,
     /// Persons the privacy gate keeps home.
     pub skipped: usize,
+    /// Persons skipped by the 7-day freshness window (règle du 31/12/2026,
+    /// renseigné par sync_tree).
+    pub recents: usize,
 }
 
 #[allow(dead_code)]

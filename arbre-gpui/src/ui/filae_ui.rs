@@ -44,6 +44,9 @@ pub(super) struct FilaeUi {
     /// The kept session is tried once, when the view is first used.
     resumed: bool,
     busy: Option<&'static str>,
+    /// Option « forcer » : ignorer la fenêtre de fraîcheur de 7 jours
+    /// (règle de Michel du 31/12/2026) pour les deux synchronisations.
+    forcer: bool,
     links: HashMap<PersonId, String>,
     sheet: Option<(PersonId, Sheet)>,
     /// Dernier résumé de synchronisation affiché sous les boutons.
@@ -77,6 +80,7 @@ impl FilaeUi {
             signed_in: false,
             resumed: false,
             busy: None,
+            forcer: false,
             links: database.map(links).unwrap_or_default(),
             sheet: None,
             last_sync: None,
@@ -472,6 +476,7 @@ impl GenealogyApp {
         let Some(database) = self.database_path.clone() else {
             return;
         };
+        let forcer = self.filae.forcer;
         self.filae_run_tracked(
             "sync",
             "Comparaison des fiches reliées…",
@@ -483,16 +488,17 @@ impl GenealogyApp {
                     let _ = filae::sync::save_progress(&database, &p.display());
                     progress(p);
                 };
-                filae::sync::sync_tree(client, &database, &mut persist)
+                filae::sync::sync_tree(client, &database, &mut persist, forcer)
                     .map_err(|error| Failure::Other(format!("{error:#}")))
             },
             move |app, report: BatchReport, _| {
                 let summary = format!(
-                    "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée).",
+                    "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée), {} récentes ignorées (7 jours).",
                     report.read(),
                     report.failed(),
                     report.differing(),
-                    report.skipped
+                    report.skipped,
+                    report.recents
                 );
                 app.filae.last_sync = Some(summary.clone());
                 app.filae.progress = None;
@@ -512,6 +518,7 @@ impl GenealogyApp {
             return;
         };
         let folder = filae_documents_folder(&database);
+        let forcer = self.filae.forcer;
         self.filae_run_tracked(
             "sync",
             "Téléchargement des documents (1 toutes les 10 s)…",
@@ -523,16 +530,17 @@ impl GenealogyApp {
                     let _ = filae::sync::save_progress(&database, &p.display());
                     progress(p);
                 };
-                filae::sync::sync_documents(client, &database, &folder, &mut persist)
+                filae::sync::sync_documents(client, &database, &folder, &mut persist, forcer)
                     .map_err(|error| Failure::Other(format!("{error:#}")))
             },
             move |app, report: filae::sync::SyncReport, _| {
                 let summary = format!(
-                    "{} téléchargés, {} déjà en base, {} sans image, {} personnes écartées, {} échecs.",
+                    "{} téléchargés, {} déjà en base, {} sans image, {} personnes écartées, {} récentes ignorées (7 jours), {} échecs.",
                     report.downloaded,
                     report.already,
                     report.sans_image,
                     report.skipped,
+                    report.recents,
                     report.failed
                 );
                 app.filae.last_sync = Some(summary.clone());
@@ -901,6 +909,17 @@ impl GenealogyApp {
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.filae_sync_documents(cx)),
                                 ),
+                        )
+                        .child(
+                            theme::button(
+                                "filae-forcer",
+                                "Forcer (ignorer les 7 jours)",
+                                self.filae.forcer,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.filae.forcer = !this.filae.forcer;
+                                cx.notify();
+                            })),
                         )
                     }),
             )

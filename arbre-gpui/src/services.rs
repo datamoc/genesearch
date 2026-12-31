@@ -360,6 +360,40 @@ pub fn now_iso() -> String {
     )
 }
 
+/// Secondes epoch UTC maintenant.
+pub fn now_epoch() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Parse `YYYY-MM-DDTHH:MM:SSZ` (le format de `now_iso`) en secondes epoch
+/// UTC. Retourne None si le format ou les valeurs sont invalides.
+pub fn epoch_from_iso(texte: &str) -> Option<i64> {
+    let (date, heure) = texte.strip_suffix('Z')?.split_once('T')?;
+    let mut parties = date.split('-');
+    let year: i32 = parties.next()?.parse().ok()?;
+    let month: u32 = parties.next()?.parse().ok()?;
+    let day: u32 = parties.next()?.parse().ok()?;
+    if parties.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut hms = heure.split(':');
+    let hour: i64 = hms.next()?.parse().ok()?;
+    let minute: i64 = hms.next()?.parse().ok()?;
+    let second: i64 = hms.next()?.parse().ok()?;
+    if hms.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
 /// Howard Hinnant's algorithm converting days since 1970-01-01 to (Y, M, D).
 fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let z = days + 719_468;
@@ -702,6 +736,34 @@ mod tests {
     fn civil_date_conversion_matches_epoch_and_known_date() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(20_447), (2025, 12, 25));
+    }
+
+    #[test]
+    fn epoch_from_iso_parses_now_iso_format() {
+        assert_eq!(epoch_from_iso("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(epoch_from_iso("1970-01-02T00:00:00Z"), Some(86_400));
+        assert_eq!(epoch_from_iso("1970-01-01T01:00:00Z"), Some(3_600));
+        // Aller-retour avec now_iso : à la seconde près.
+        let aller_retour = epoch_from_iso(&now_iso()).unwrap();
+        assert!((now_epoch() - aller_retour).abs() <= 1);
+    }
+
+    #[test]
+    fn epoch_from_iso_rejette_les_formats_invalides() {
+        for invalide in [
+            "",
+            "2026-12-31",
+            "2026-12-31T10:00:00", // pas de Z
+            "2026-13-01T00:00:00Z", // mois invalide
+            "2026-12-32T00:00:00Z", // jour invalide
+            "2026-12-31T24:00:00Z", // heure invalide
+            "2026-12-31T10:60:00Z", // minute invalide
+            "2026-12-31T10:00:60Z", // seconde invalide
+            "2026-12-31T10:00:00Zjunk",
+            "pas une date",
+        ] {
+            assert_eq!(epoch_from_iso(invalide), None, "{invalide}");
+        }
     }
 
     #[test]

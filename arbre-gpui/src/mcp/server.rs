@@ -129,14 +129,16 @@ fn definitions() -> Vec<Tool> {
         // ---- Jobs Filae asynchrones (phase 3d) ----
         Tool::new(
             "filae_job_start",
-            "ÉCRITURE — enfile un travail Filae asynchrone et rend immédiatement un job_id ; le travail s'exécute en arrière-plan. Opérations : comparer_fiches | telecharger_documents (force optionnel, fenêtre 7 jours) | envoyer_evenement_document (personne_id + evenement_id local + fichier ; porte vie privée et unicité appliquées, tracé research_log). Suivi par filae_job_status. Nécessite un droit d'écriture de l'agent.",
+            "ÉCRITURE — enfile un travail Filae asynchrone et rend immédiatement un job_id ; le travail s'exécute en arrière-plan. Opérations : comparer_fiches | telecharger_documents (force optionnel, fenêtre 7 jours) | envoyer_evenement_document (personne_id + evenement_id local + fichier ; porte vie privée et unicité appliquées, tracé research_log) | marquer_source (personne_id + media_guid + titre, evenement_id local optionnel ; marque un média DÉJÀ présent chez Filae comme source inSource, conserve ses liaisons et sa description, porte vie privée, tracé research_log). Suivi par filae_job_status. Nécessite un droit d'écriture de l'agent.",
             schema(
                 json!({
-                    "operation": { "type": "string", "enum": ["comparer_fiches", "telecharger_documents", "envoyer_evenement_document"] },
+                    "operation": { "type": "string", "enum": ["comparer_fiches", "telecharger_documents", "envoyer_evenement_document", "marquer_source"] },
                     "force": { "type": "boolean" },
                     "personne_id": { "type": "integer" },
                     "evenement_id": { "type": "integer" },
-                    "fichier": { "type": "string", "maxLength": 500 }
+                    "fichier": { "type": "string", "maxLength": 500 },
+                    "media_guid": { "type": "string", "maxLength": 100 },
+                    "titre": { "type": "string", "maxLength": 200 }
                 }),
                 &["operation"],
             ),

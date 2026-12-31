@@ -217,6 +217,85 @@ fn preparer_envoi_exige_ses_parametres() {
 }
 
 #[test]
+fn preparer_marquage_exige_ses_parametres() {
+    let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
+    // Sans media_guid ni titre.
+    assert!(
+        preparer(
+            "filae_job_start",
+            &args(json!({"operation": "marquer_source", "personne_id": 1}))
+        )
+        .is_err()
+    );
+    // Sans titre.
+    assert!(
+        preparer(
+            "filae_job_start",
+            &args(json!({
+                "operation": "marquer_source",
+                "personne_id": 1, "media_guid": "MED-1"
+            }))
+        )
+        .is_err()
+    );
+    // evenement_id non positif.
+    assert!(
+        preparer(
+            "filae_job_start",
+            &args(json!({
+                "operation": "marquer_source",
+                "personne_id": 1, "media_guid": "MED-1", "titre": "Acte",
+                "evenement_id": 0
+            }))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn preparer_marquage_valide_et_enfile() {
+    let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
+    let demande = preparer(
+        "filae_job_start",
+        &args(json!({
+            "operation": "marquer_source",
+            "personne_id": 3504, "media_guid": "MED-1",
+            "titre": "Acte de naissance", "evenement_id": 10028
+        })),
+    )
+    .unwrap();
+    assert!(demande.resume().contains("Marquage inSource"));
+    assert!(demande.resume().contains("MED-1"));
+    assert!(demande.resume().contains("#10028"));
+
+    // Sans evenement_id : opération valide aussi (liaisons existentes conservées).
+    let sans_evenement = preparer(
+        "filae_job_start",
+        &args(json!({
+            "operation": "marquer_source",
+            "personne_id": 3504, "media_guid": "MED-1", "titre": "Acte de naissance"
+        })),
+    )
+    .unwrap();
+    assert!(!sans_evenement.resume().contains("événement local"));
+
+    // L'enfilement porte le bon type, visible dans le statut.
+    let job_id = enfiler(&demande.params).unwrap();
+    let snapshot = statut(&args(json!({"job_id": job_id}))).unwrap();
+    assert_eq!(snapshot["statut"], "QUEUED");
+    assert!(
+        snapshot["type"].as_str().unwrap().contains("marquer_source"),
+        "{:?}",
+        snapshot["type"]
+    );
+    assert!(snapshot["type"].as_str().unwrap().contains("#3504"));
+
+    // Nettoyage du tableau partagé.
+    let annulation = preparer("filae_job_cancel", &args(json!({"job_id": job_id}))).unwrap();
+    let _ = executer(&Path::new("inutilise.db"), &annulation);
+}
+
+#[test]
 fn preparer_envoi_valide_et_enfile() {
     let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
     // Fichier temporaire existant.

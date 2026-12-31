@@ -50,8 +50,8 @@ use crate::{
 };
 
 use super::{
-    BatchReport, Client, Failure, Line, SyncProgress, compare_linked, load_links, log_change,
-    may_be_sent, prepare_change, read_sheet, words, write_event,
+    BatchReport, Client, Failure, Line, SyncProgress, compare, compare_linked, load_links,
+    log_change, may_be_sent, prepare_change, read_sheet, words, write_event,
 };
 
 /// One document attached to a person of the online tree, as captured from a
@@ -510,41 +510,173 @@ pub fn send_document(
     Ok(answer)
 }
 
-/// Marque un média uploadé comme source avec un titre lisible, via `add_media`
+/// Métadonnées d'un média chez Filae (GET /tree/media/media?mediaGuid=…,
+/// forme capturée le 31/12/2026 : tmp/sonde_media_filae.json,
+/// scripts/filae-api.md §3.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaFilae {
+    pub media_id: i64,
+    pub media_guid: String,
+    /// Propriétaire du média (`personGuid`).
+    pub person_guid: String,
+    /// Personne liée le cas échéant (`linkedPersonGuid`).
+    pub linked_person_guid: Option<String>,
+    pub title: String,
+    pub description: String,
+    pub web_address: String,
+    pub media_type_id: i64,
+    pub is_source: bool,
+    /// Identifiants NUMÉRIQUES des événements déjà liés (`events[].eventId`).
+    pub event_ids: Vec<i64>,
+}
+
+/// Lit les métadonnées d'un média chez Filae. Champs `mediaId`,
+/// `mediaTypeId` et `personGuid` exigés : sans eux `add_media` enverrait un
+/// corps incomplet.
+pub fn lire_media(client: &mut Client, media_guid: &str) -> Result<MediaFilae> {
+    let valeur = client
+        .get(&format!("tree/media/media?mediaGuid={media_guid}"))
+        .map_err(|failure| anyhow!(failure.to_string()))?;
+    let texte = |cle: &str| valeur[cle].as_str().unwrap_or_default().trim().to_string();
+    let media_id = valeur["mediaId"]
+        .as_i64()
+        .context("mediaId absent de la réponse Filae")?;
+    let media_type_id = valeur["mediaTypeId"]
+        .as_i64()
+        .context("mediaTypeId absent de la réponse Filae")?;
+    let person_guid = texte("personGuid");
+    ensure!(!person_guid.is_empty(), "personGuid absent de la réponse Filae");
+    let guid = texte("mediaGuid");
+    let event_ids = valeur["events"]
+        .as_array()
+        .map(|events| {
+            events
+                .iter()
+                .filter_map(|event| event["eventId"].as_i64())
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(MediaFilae {
+        media_id,
+        media_guid: if guid.is_empty() {
+            media_guid.to_string()
+        } else {
+            guid
+        },
+        person_guid,
+        linked_person_guid: Some(texte("linkedPersonGuid")).filter(|s| !s.is_empty()),
+        title: texte("title"),
+        description: texte("description"),
+        web_address: texte("webAddress"),
+        media_type_id,
+        is_source: valeur["isSource"].as_bool().unwrap_or(false),
+        event_ids,
+    })
+}
+
+/// Marque un média comme source avec un titre lisible, via `add_media`
 /// (POST /tree/media/media — scripts/filae-api.md §3.4, corps relevé dans le
-/// bundle ViewIndividualSheet le 31/12/2026). `media_id`, `media_type_id` et
-/// `event_id` reprennent les valeurs du média chez Filae (GET
-/// /tree/media/media?mediaGuid=…) ; `event_id` relie le média à l'événement
-/// (forme numérique). L'upload seul laisse déjà isSource à vrai quand le média
-/// est lié à un événement — cet appel le pose explicitement et donne un titre.
+/// bundle ViewIndividualSheet le 31/12/2026). `media` vient de `lire_media` :
+/// description, adresse web et liaisons existantes sont RECONSERVÉES (renvoyer
+/// des champs vides les effacerait) ; `event_ids` est la liste FINALE des
+/// événements liés (forme numérique — un guid y est refusé, HTTP 400).
+/// L'upload seul laisse déjà isSource à vrai quand le média est lié à un
+/// événement — cet appel le pose explicitement et donne un titre.
 pub fn mark_media_source(
     client: &mut Client,
-    person_guid: &str,
-    media_id: i64,
-    media_guid: &str,
+    media: &MediaFilae,
     title: &str,
-    event_id: Option<i64>,
-    media_type_id: i64,
+    event_ids: &[i64],
 ) -> Result<Value> {
-    let events = match event_id {
-        Some(id) => serde_json::json!([{ "eventId": id }]),
-        None => serde_json::json!([]),
-    };
+    let events: Vec<Value> = event_ids
+        .iter()
+        .map(|id| serde_json::json!({ "eventId": id }))
+        .collect();
     let body = serde_json::json!({
-        "mediaId": media_id,
-        "mediaGuid": media_guid,
+        "mediaId": media.media_id,
+        "mediaGuid": media.media_guid,
         "title": title,
-        "description": "",
-        "webAddress": "",
+        "description": media.description,
+        "webAddress": media.web_address,
         "isSource": true,
         "events": events,
-        "personGuid": person_guid,
-        "mediaTypeId": media_type_id,
+        "personGuid": media.person_guid,
+        "mediaTypeId": media.media_type_id,
         "isProfilePhoto": false,
     });
     client
-        .add_media(person_guid, &body)
+        .add_media(&media.person_guid, &body)
         .map_err(|failure| anyhow!(failure.to_string()))
+}
+
+/// Marque un média DÉJÀ présent chez Filae comme source (inSource) avec un
+/// titre lisible — phase 3c (2/2), décision de Michel du 31/12/2026. Étapes :
+/// 1. porte vie privée (`may_be_sent`) ; 2. lecture des métadonnées du média ;
+/// 3. le média doit appartenir à la personne liée (propriétaire `personGuid`
+/// ou `linkedPersonGuid`) ; 4. les événements déjà liés sont conservés, plus
+/// l'équivalent distant de l'événement local demandé le cas échéant ;
+/// 5. `add_media` ; 6. ligne `research_log` (audit choisi : droit permanent +
+/// audit, pas de modale par envoi). Ne téléverse aucune image et ne crée
+/// aucun événement. Retourne un message lisible pour le job.
+pub fn marquer_source(
+    client: &mut Client,
+    db_path: &Path,
+    tree: &Tree,
+    person: PersonId,
+    remote_id: &str,
+    media_guid: &str,
+    titre: &str,
+    evenement_local: Option<i64>,
+) -> Result<String> {
+    ensure!(
+        may_be_sent(tree, person),
+        "Cette personne ne doit pas quitter la base (porte vie privée)."
+    );
+    let media = lire_media(client, media_guid)?;
+    ensure!(
+        media.person_guid == remote_id || media.linked_person_guid.as_deref() == Some(remote_id),
+        "le média {media_guid} n'appartient pas à la personne #{person} (guid Filae {remote_id}) — rien n'est modifié"
+    );
+    let mut event_ids = media.event_ids.clone();
+    if let Some(local_id) = evenement_local {
+        let fiche = read_sheet(client, remote_id)
+            .map_err(|failure| anyhow!("lecture de la fiche Filae : {failure}"))?;
+        let lignes = compare(tree, person, &fiche);
+        let ligne = lignes
+            .iter()
+            .find(|l| l.local.as_ref().map(|local| local.id) == Some(local_id))
+            .with_context(|| {
+                format!(
+                    "événement local #{local_id} introuvable dans la comparaison de la personne #{person} (vérifiez personne_id et evenement_id)"
+                )
+            })?;
+        let distant = ligne.remote.as_ref().with_context(|| {
+            format!(
+                "l'événement local #{local_id} n'a pas d'équivalent chez Filae : envoyez-le d'abord (opération envoyer_evenement_document)"
+            )
+        })?;
+        let id = distant
+            .event_id()
+            .context("l'événement Filae n'a pas d'identifiant numérique")?;
+        if !event_ids.contains(&id) {
+            event_ids.push(id);
+        }
+    }
+    mark_media_source(client, &media, titre, &event_ids)?;
+    log_research(
+        db_path,
+        &format!("n° {person}, média"),
+        &format!(
+            "base → Filae : média {media_guid} marqué source « {titre} » (mediaId {}, {} événement(s) lié(s))",
+            media.media_id,
+            event_ids.len()
+        ),
+    )?;
+    Ok(format!(
+        "média « {titre} » marqué comme source chez Filae (mediaId {}, {} événement(s) lié(s)) — tracé dans research_log",
+        media.media_id,
+        event_ids.len()
+    ))
 }
 
 /// Envoie la valeur d'un événement PUIS son document à Filae quand Filae ne
@@ -1626,16 +1758,20 @@ mod tests {
             (404, String::new(), Vec::new())
         });
         let mut client = signed_in_client(&address, Duration::ZERO);
-        let answer = mark_media_source(
-            &mut client,
-            ID,
-            42,
-            "MED-1",
-            "Acte de naissance - X",
-            Some(101),
-            1,
-        )
-        .unwrap();
+        let media = MediaFilae {
+            media_id: 42,
+            media_guid: "MED-1".to_string(),
+            person_guid: ID.to_string(),
+            linked_person_guid: None,
+            title: "Décès".to_string(),
+            description: "Etat civil".to_string(),
+            web_address: String::new(),
+            media_type_id: 1,
+            is_source: false,
+            event_ids: vec![101],
+        };
+        let answer =
+            mark_media_source(&mut client, &media, "Acte de naissance - X", &[101]).unwrap();
         assert_eq!(answer["ok"], true);
         let seen = seen.lock().unwrap();
         let call = seen
@@ -1648,6 +1784,167 @@ mod tests {
         assert!(call.contains("\"mediaGuid\": \"MED-1\""));
         assert!(call.contains("\"eventId\": 101"));
         assert!(call.contains("\"title\": \"Acte de naissance - X\""));
+        // Les champs existants sont reconservés, pas effacés.
+        assert!(call.contains("\"description\": \"Etat civil\""));
+        assert!(call.contains("\"mediaTypeId\": 1"));
+    }
+
+    #[test]
+    fn lire_media_parse_la_forme_capturee() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/media?mediaGuid=MED-1") {
+                // Forme capturée en réel le 31/12/2026 (tmp/sonde_media_filae.json).
+                return json_body(&format!(
+                    r#"{{"mediaId": 1271595622, "mediaGuid": "MED-1", "personGuid": "{ID}",
+                         "linkedPersonGuid": "e8197ad6-7f34-48a3-9716-8be741ec1d43",
+                         "mediaTypeId": 6, "mediaType": "Archive", "isSource": false,
+                         "description": "Etat civil - Archives de la Moselle", "title": "Décès",
+                         "events": [{{"eventId": 101}}],
+                         "acteId": "81fb47e9-d5ab-4e89-8a3b-8589816b0209"}}"#
+                ));
+            }
+            (404, String::new(), Vec::new())
+        });
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        let media = lire_media(&mut client, "MED-1").unwrap();
+        assert_eq!(media.media_id, 1271595622);
+        assert_eq!(media.media_guid, "MED-1");
+        assert_eq!(media.person_guid, ID);
+        assert_eq!(
+            media.linked_person_guid.as_deref(),
+            Some("e8197ad6-7f34-48a3-9716-8be741ec1d43")
+        );
+        assert_eq!(media.media_type_id, 6);
+        assert_eq!(media.title, "Décès");
+        assert_eq!(media.description, "Etat civil - Archives de la Moselle");
+        assert!(!media.is_source);
+        assert_eq!(media.event_ids, vec![101]);
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter()
+                .any(|r| r.starts_with("GET /api2/tree/media/media?mediaGuid=MED-1"))
+        );
+    }
+
+    #[test]
+    fn marquer_source_conserve_les_liaisons_et_trace() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/media?mediaGuid=MED-1") {
+                return json_body(&format!(
+                    r#"{{"mediaId": 42, "mediaGuid": "MED-1", "personGuid": "{ID}",
+                         "mediaTypeId": 6, "isSource": false, "description": "Etat civil",
+                         "title": "Décès", "events": [{{"eventId": 101}}]}}"#
+                ));
+            }
+            if request.starts_with("POST /api2/tree/media/media") {
+                return json_body(r#"{"ok":true}"#);
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (_folder, database) = sample("marquer");
+        let tree = Tree::load(&database).unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        let message = marquer_source(
+            &mut client,
+            &database,
+            &tree,
+            1,
+            ID,
+            "MED-1",
+            "Acte de décès d'Anne",
+            None,
+        )
+        .unwrap();
+        assert!(message.contains("marqué comme source"));
+        assert!(message.contains("1 événement(s)"));
+        let seen = seen.lock().unwrap();
+        let call = seen
+            .iter()
+            .find(|r| r.starts_with("POST /api2/tree/media/media"))
+            .expect("appel addMedia");
+        assert!(call.contains("\"isSource\": true"));
+        assert!(
+            call.contains("\"eventId\": 101"),
+            "liaison existante conservée"
+        );
+        assert!(
+            call.contains("\"description\": \"Etat civil\""),
+            "description conservée"
+        );
+        assert!(call.contains("\"title\": \"Acte de décès d'Anne\""));
+        // Audit : une ligne research_log a été écrite.
+        let connection = Connection::open(&database).unwrap();
+        let trace: String = connection
+            .query_row(
+                "SELECT result FROM research_log ORDER BY id DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(trace.contains("MED-1") && trace.contains("marqué source"));
+    }
+
+    #[test]
+    fn marquer_source_refuse_un_media_d_une_autre_personne() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/media?mediaGuid=MED-1") {
+                return json_body(
+                    r#"{"mediaId": 42, "mediaGuid": "MED-1", "personGuid": "AUTRE-GUID",
+                         "mediaTypeId": 6, "isSource": false, "events": []}"#,
+                );
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (_folder, database) = sample("marquer-autre");
+        let tree = Tree::load(&database).unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        let erreur = marquer_source(&mut client, &database, &tree, 1, ID, "MED-1", "Titre", None)
+            .unwrap_err();
+        assert!(erreur.to_string().contains("n'appartient pas"));
+        let seen = seen.lock().unwrap();
+        assert!(
+            !seen
+                .iter()
+                .any(|r| r.starts_with("POST /api2/tree/media/media")),
+            "aucun addMedia ne doit partir"
+        );
+    }
+
+    #[test]
+    fn marquer_source_applique_la_porte_vie_privee() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (_folder, database) = sample("marquer-privee");
+        let tree = Tree::load(&database).unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        // Personne 2 « Luc RECENT », né en 1950 : potentiellement vivant.
+        let erreur = marquer_source(&mut client, &database, &tree, 2, ID, "MED-1", "Titre", None)
+            .unwrap_err();
+        assert!(erreur.to_string().contains("porte vie privée"));
+        let seen = seen.lock().unwrap();
+        assert!(
+            !seen
+                .iter()
+                .any(|r| r.starts_with("GET /api2/tree/media/media")),
+            "aucune lecture réseau avant le refus"
+        );
     }
 
     #[test]

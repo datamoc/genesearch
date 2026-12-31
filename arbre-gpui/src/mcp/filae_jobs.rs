@@ -14,7 +14,12 @@
 //! local, `fichier`) — elle réutilise `send_event_and_document`, qui applique
 //! déjà la porte vie privée, l'unicité (`filae_has_image`), la cadence 10 s
 //! et une ligne `research_log` par envoi (audit choisi par Michel :
-//! droit permanent + audit, pas de modale par envoi).
+//! droit permanent + audit, pas de modale par envoi). Opération de marquage :
+//! `marquer_source` (paramètres `personne_id`, `media_guid`, `titre`,
+//! `evenement_id` local optionnel) — elle réutilise `sync::marquer_source`,
+//! qui marque un média DÉJÀ présent chez Filae comme source (inSource) en
+//! conservant ses liaisons et sa description, avec porte vie privée et
+//! ligne `research_log`.
 //!
 //! Garde-fous : un job ne démarre pas si une synchronisation tourne dans
 //! l'application (machine à états RUNNING/QUEUED) ni si la session Filae est
@@ -26,24 +31,25 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use rmcp::model::JsonObject;
 use serde_json::{Value, json};
 
 use crate::connectors::{JobId, JobSnapshot, Site, SyncStatus, jobs, load_path};
-use crate::filae::sync::{self, send_event_and_document};
-use crate::filae::{Client, SyncProgress, compare, load_links, read_sheet};
+use crate::filae::sync;
+use crate::filae::{Client, SyncProgress};
+use crate::mcp::filae_operations;
 use crate::mcp::tools;
-use crate::model::Tree;
 
 /// Outils de jobs exposés — ce sont des outils d'ÉCRITURE (droits d'agent).
 pub const OUTILS_JOBS: [&str; 2] = ["filae_job_start", "filae_job_cancel"];
 
 /// Opérations acceptées par `filae_job_start`.
-pub const OPERATIONS: [&str; 3] = [
+pub const OPERATIONS: [&str; 4] = [
     "comparer_fiches",
     "telecharger_documents",
     "envoyer_evenement_document",
+    "marquer_source",
 ];
 
 /// Paramètres d'un job (le `JobSnapshot` ne porte que le type).
@@ -54,6 +60,12 @@ enum Params {
         personne_id: i64,
         evenement_id: i64,
         fichier: String,
+    },
+    Marquage {
+        personne_id: i64,
+        media_guid: String,
+        titre: String,
+        evenement_id: Option<i64>,
     },
     Annulation {
         job_id: JobId,
@@ -118,6 +130,45 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
                     resume,
                 });
             }
+            if operation == "marquer_source" {
+                let personne_id = tools::id_arg(args, "personne_id")?;
+                let media_guid = tools::text_arg(args, "media_guid")?;
+                if media_guid.chars().count() > 100 {
+                    bail!("paramètre media_guid trop long (max 100 caractères)");
+                }
+                let titre = tools::text_arg(args, "titre")?;
+                if titre.chars().count() > 200 {
+                    bail!("paramètre titre trop long (max 200 caractères)");
+                }
+                let evenement_id = match args.as_ref().and_then(|a| a.get("evenement_id")) {
+                    None => None,
+                    Some(valeur) => {
+                        let id = valeur
+                            .as_i64()
+                            .with_context(|| "paramètre evenement_id entier requis")?;
+                        ensure!(id > 0, "paramètre evenement_id doit être positif");
+                        Some(id)
+                    }
+                };
+                let liaison = match evenement_id {
+                    Some(id) => format!(", lié à l'événement local #{id}"),
+                    None => String::new(),
+                };
+                let resume = format!(
+                    "Marquage inSource chez Filae : média {media_guid} de la personne \
+                     #{personne_id}, titre « {titre} »{liaison} (média déjà présent chez Filae, \
+                     porte vie privée appliquée, liaisons conservées)"
+                );
+                return Ok(DemandeJob {
+                    params: Params::Marquage {
+                        personne_id,
+                        media_guid,
+                        titre,
+                        evenement_id,
+                    },
+                    resume,
+                });
+            }
             let force = args
                 .as_ref()
                 .and_then(|a| a.get("force"))
@@ -157,6 +208,10 @@ pub fn executer(db_path: &Path, demande: &DemandeJob) -> Result<Value> {
                     format!("envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"),
                     false,
                 ),
+                Params::Marquage { personne_id, media_guid, .. } => (
+                    format!("marquer_source (personne #{personne_id}, média {media_guid})"),
+                    false,
+                ),
                 Params::Annulation { .. } => unreachable!(),
             };
             Ok(json!({
@@ -179,6 +234,10 @@ fn enfiler(params: &Params) -> Result<JobId> {
         ),
         Params::Envoi { personne_id, evenement_id, .. } => (
             format!("envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"),
+            params.clone(),
+        ),
+        Params::Marquage { personne_id, media_guid, .. } => (
+            format!("marquer_source (personne #{personne_id}, média {media_guid})"),
             params.clone(),
         ),
         Params::Annulation { .. } => bail!("annulation : pas d'enfilement"),
@@ -314,7 +373,26 @@ fn executer_job(db_path: &Path, job: &JobSnapshot) {
             personne_id,
             evenement_id,
             fichier,
-        } => envoyer_evenement_document(db_path, &mut client, *personne_id, *evenement_id, fichier),
+        } => filae_operations::envoyer_evenement_document(
+            db_path,
+            &mut client,
+            *personne_id,
+            *evenement_id,
+            fichier,
+        ),
+        Params::Marquage {
+            personne_id,
+            media_guid,
+            titre,
+            evenement_id,
+        } => filae_operations::marquer_source(
+            db_path,
+            &mut client,
+            *personne_id,
+            media_guid,
+            titre,
+            *evenement_id,
+        ),
         Params::Annulation { .. } => Err(anyhow!("job d'annulation inattendu")),
     };
     let _ = board.finish(job.id, resultat.map_err(|e| format!("{e:#}")));
@@ -322,53 +400,6 @@ fn executer_job(db_path: &Path, job: &JobSnapshot) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&job.id);
-}
-
-/// Envoie la valeur d'un événement local PUIS son document à Filae, via
-/// `send_event_and_document` existant (porte vie privée, unicité
-/// `filae_has_image`, cadence 10 s, research_log). Retourne un message
-/// de résultat lisible pour le job.
-fn envoyer_evenement_document(
-    db_path: &Path,
-    client: &mut Client,
-    personne_id: i64,
-    evenement_id: i64,
-    fichier: &str,
-) -> Result<String> {
-    let liens = load_links(db_path)?;
-    let Some(remote_id) = liens.get(&personne_id) else {
-        bail!("personne #{personne_id} non liée à Filae");
-    };
-    let tree = Tree::load(db_path).context("chargement de l'arbre local")?;
-    let fiche = read_sheet(client, remote_id)
-        .map_err(|erreur| anyhow!("lecture de la fiche Filae : {erreur}"))?;
-    let lignes = compare(&tree, personne_id, &fiche);
-    let Some(ligne) = lignes
-        .iter()
-        .find(|l| l.local.as_ref().map(|local| local.id) == Some(evenement_id))
-    else {
-        bail!(
-            "événement local #{evenement_id} introuvable dans la comparaison de la personne #{personne_id} (vérifiez personne_id et evenement_id)"
-        );
-    };
-    let reponse = send_event_and_document(
-        client,
-        db_path,
-        &tree,
-        personne_id,
-        remote_id,
-        ligne,
-        Path::new(fichier),
-    )?;
-    let input_id = reponse["items"][0]["inputId"].as_str().unwrap_or("?");
-    let nom_fichier = Path::new(fichier)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| fichier.to_string());
-    Ok(format!(
-        "événement « {} » (local #{evenement_id}) et document « {nom_fichier} » envoyés à Filae (inputId {input_id}) — tracé dans research_log",
-        ligne.kind
-    ))
 }
 
 /// Statut d'un job (avec `job_id`) ou liste des jobs Filae récents (sans).

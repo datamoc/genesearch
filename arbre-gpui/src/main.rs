@@ -206,18 +206,16 @@ fn run() -> Result<()> {
 
     let startup_error = startup_error.or(config_warning);
     let initial_view = cli.view;
-    // Phase 1 MCP : serveur de lecture seule actif tant que l'application
-    // tourne avec une base ouverte. Un échec (port occupé…) ne bloque pas l'UI.
-    let mcp_handle = startup_db.as_deref().and_then(|db| match mcp::start(db) {
-        Ok(handle) => Some(handle),
-        Err(erreur) => {
+    // Phase 1 MCP : serveur de lecture seule actif tant que le processus
+    // tourne avec une base ouverte (handle conservé dans un statique du
+    // module mcp). Un échec (port occupé…) ne bloque pas l'UI.
+    if let Some(db) = startup_db.as_deref() {
+        if let Err(erreur) = mcp::start(db) {
             eprintln!("Serveur MCP non démarré : {erreur:#}");
-            None
         }
-    });
+    }
     portable::close_own_console();
     application().run(move |cx: &mut App| {
-        let _mcp_handle = mcp_handle;
         gpui_component::init(cx);
         ui::init(cx);
         let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);

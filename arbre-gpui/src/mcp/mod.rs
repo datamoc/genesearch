@@ -7,10 +7,14 @@
 //! démarrage GPUI n'est appelée qu'une fois puis détruite, il ne faut pas y
 //! laisser vivre le handle).
 
+pub mod approbation;
 pub mod auth;
+pub mod ecriture;
 pub mod http;
+mod preparation;
 pub mod server;
 pub mod tools;
+pub mod verrou;
 
 use std::path::Path;
 use std::sync::Mutex;

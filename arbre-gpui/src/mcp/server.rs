@@ -13,7 +13,7 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::mcp::tools;
+use crate::mcp::{approbation, ecriture, tools};
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
 /// à chaque appel d'outil).
@@ -104,6 +104,59 @@ fn definitions() -> Vec<Tool> {
                 &["texte"],
             ),
         ),
+        // ---- Outils d'écriture (phase 2) : approbation UI requise ----
+        Tool::new(
+            "enregistrer_lecture",
+            "ÉCRITURE — enregistre une lecture d'acte (source, vue, transcription, personnes/événements liés). Requiert une approbation dans l'application.",
+            schema(
+                json!({
+                    "source_id": { "type": "integer" },
+                    "nouvelle_source": {
+                        "type": "object",
+                        "properties": {
+                            "label": { "type": "string", "maxLength": 500 },
+                            "reference": { "type": "string", "maxLength": 500 },
+                            "url": { "type": "string", "maxLength": 500 }
+                        },
+                        "required": ["label"],
+                        "additionalProperties": false
+                    },
+                    "vue": { "type": "string", "maxLength": 100 },
+                    "transcription": { "type": "string", "maxLength": 4000 },
+                    "observation": { "type": "string", "maxLength": 4000 },
+                    "personnes": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 },
+                    "evenements": { "type": "array", "items": { "type": "integer" }, "maxItems": 50 }
+                }),
+                &["vue"],
+            ),
+        ),
+        Tool::new(
+            "ajouter_affirmation",
+            "ÉCRITURE — ajoute une affirmation (claim) ; la certitude A exige une lecture liée (lecture_id). Approbation UI requise.",
+            schema(
+                json!({
+                    "sujet_type": { "type": "string", "enum": ["person", "event", "relation"] },
+                    "sujet_id": { "type": "integer" },
+                    "proposition": { "type": "string", "maxLength": 1000 },
+                    "certitude": { "type": "string", "enum": ["A", "B", "C"] },
+                    "notes": { "type": "string", "maxLength": 2000 },
+                    "lecture_id": { "type": "integer" }
+                }),
+                &["sujet_type", "sujet_id", "proposition", "certitude"],
+            ),
+        ),
+        Tool::new(
+            "journaliser_recherche",
+            "ÉCRITURE — ajoute une entrée au journal de recherche (research_log). Approbation UI requise.",
+            schema(
+                json!({
+                    "requete": { "type": "string", "maxLength": 500 },
+                    "resultat": { "type": "string", "maxLength": 2000 },
+                    "prochaine_etape": { "type": "string", "maxLength": 500 }
+                }),
+                &["requete", "resultat"],
+            ),
+        ),
     ]
 }
 
@@ -120,6 +173,45 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         autre => return Err(format!("outil inconnu : {autre}")),
     };
     resultat.map_err(|erreur| format!("{erreur:#}"))
+}
+
+/// Réponse successful d'un outil : JSON pretty en contenu texte.
+fn resultat_succes(valeur: &Value) -> CallToolResult {
+    let texte = serde_json::to_string_pretty(valeur)
+        .unwrap_or_else(|_| "{\"erreur\": \"sérialisation\"}".into());
+    CallToolResult::success(texte.into_contents())
+}
+
+/// Chemin des outils d'écriture (phase 2) : validation des paramètres,
+/// approbation explicite dans l'UI de l'application, puis exécution
+/// sécurisée (verrou, sauvegarde, transaction, research_log).
+async fn reponse_ecriture(
+    db_path: &std::path::Path,
+    nom: &str,
+    args: &Option<JsonObject>,
+) -> CallToolResult {
+    let operation = match ecriture::preparer(nom, args) {
+        Ok(operation) => operation,
+        Err(erreur) => {
+            return CallToolResult::error(
+                format!("paramètres invalides : {erreur:#}").into_contents(),
+            );
+        }
+    };
+    match approbation::demander(nom, operation.resume()).await {
+        Ok(true) => match ecriture::executer(db_path, &operation) {
+            Ok(valeur) => resultat_succes(&valeur),
+            Err(erreur) => {
+                CallToolResult::error(format!("écriture échouée : {erreur:#}").into_contents())
+            }
+        },
+        _ => CallToolResult::error(
+            String::from(
+                "écriture refusée ou approbation expirée (180 s sans décision dans l'application)",
+            )
+            .into_contents(),
+        ),
+    }
 }
 
 impl ServerHandler for ArbreMcp {
@@ -154,13 +246,13 @@ impl ServerHandler for ArbreMcp {
         let nom = request.name.to_string();
         let args = request.arguments.clone();
         async move {
-            let reponse = match dispatch(&db_path, &nom, &args) {
-                Ok(valeur) => {
-                    let texte = serde_json::to_string_pretty(&valeur)
-                        .unwrap_or_else(|_| "{\"erreur\": \"sérialisation\"}".into());
-                    CallToolResult::success(texte.into_contents())
+            let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
+                reponse_ecriture(&db_path, &nom, &args).await
+            } else {
+                match dispatch(&db_path, &nom, &args) {
+                    Ok(valeur) => resultat_succes(&valeur),
+                    Err(message) => CallToolResult::error(message.into_contents()),
                 }
-                Err(message) => CallToolResult::error(message.into_contents()),
             };
             Ok(CallToolResponse::from(reponse))
         }

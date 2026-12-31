@@ -478,6 +478,9 @@ impl gpui::Render for GenealogyApp {
                 .child(self.empty_database_screen(cx))
                 .when(self.gedcom_state.import_open, |el| {
                     el.child(deferred(self.import_gedcom_overlay(cx)))
+                })
+                .when(self.mcp_demande.is_some(), |el| {
+                    el.child(deferred(self.mcp_approbation_overlay(cx)))
                 });
         }
 
@@ -548,6 +551,9 @@ impl gpui::Render for GenealogyApp {
             })
             .when(self.gedcom_state.import_open, |el| {
                 el.child(deferred(self.import_gedcom_overlay(cx)))
+            })
+            .when(self.mcp_demande.is_some(), |el| {
+                el.child(deferred(self.mcp_approbation_overlay(cx)))
             })
     }
 }

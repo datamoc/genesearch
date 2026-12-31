@@ -3,6 +3,7 @@ mod details;
 mod filae_ui;
 mod gedcom_ui;
 mod geneanet_ui;
+mod mcp_ui;
 mod shell;
 mod theme;
 mod views;
@@ -60,6 +61,8 @@ pub struct GenealogyApp {
     root_search: Entity<InputState>,
     root_picker_query: String,
     status_message: Option<(SharedString, database::StatusMessage)>,
+    /// Demande d'écriture MCP en attente de décision (phase 2).
+    mcp_demande: Option<crate::mcp::approbation::Demande>,
     current_id: PersonId,
     history: Vec<PersonId>,
     history_index: usize,
@@ -223,6 +226,7 @@ impl GenealogyApp {
             root_search,
             root_picker_query: String::new(),
             status_message: None,
+            mcp_demande: None,
             current_id: resolved_id,
             history,
             history_index: 0,
@@ -260,6 +264,7 @@ impl GenealogyApp {
             _activation_subscription: activation_subscription,
         };
         app.geo_scan_countries(cx);
+        app.mcp_poller_demarrer(cx);
         app
     }
 

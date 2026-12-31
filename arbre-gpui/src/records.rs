@@ -307,7 +307,11 @@ fn register_pages(source: &Source) -> Option<(&str, Vec<u32>)> {
     let mut parts = ark.split('/').skip(1);
     let register =
         parts.next()?.split(['?', '#']).next().filter(|name| {
-            !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            !name.is_empty()
+                && !name.contains("..")
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
         })?;
     let texts = [source.reference.as_deref(), Some(source.label.as_str())];
     let cited = |words: &[&str]| {
@@ -403,6 +407,13 @@ mod tests {
         );
         assert_eq!(pages("https://exemple.fr/ark:/11971/../0", "vue 1"), None);
         assert_eq!(pages("https://exemple.fr/", "vue 1"), None);
+        assert_eq!(
+            pages(
+                "https://www.archives57.com/ark:/23948/1493624.1829630/dao/0/60",
+                "9 NUM/742EC3, image 60/96"
+            ),
+            Some(("1493624.1829630".to_string(), vec![60]))
+        );
     }
 
     #[test]

@@ -14,7 +14,7 @@ RÈGLES
 4. Les recherches négatives sont des résultats : note base, requête, période, résultat. Une page vide, une erreur 403, un captcha ou des résultats sans rapport (possible bridage) décrivent ton accès, pas la source. Respecte `robots.txt` et les conditions des sites ; ne contourne jamais une limitation.
 5. Homonymes et cohérence : avant de fusionner deux notices, recoupe au moins deux éléments indépendants (naissance, profession, conjoint, adresse, témoins) et vérifie que le candidat n'est pas mort enfant ni marié ailleurs ; si deux personnes conviennent autant, ne connecte ni l'une ni l'autre. Contrôle l'arithmétique (âge de la mère, naissance posthume, fratrie à moins de 9 mois) et vérifie maillon par maillon tout saut soudain vers la noblesse ou une célébrité.
 6. Comptes payants : seulement la session déjà connectée de l'utilisateur ; ne demande ni ne saisis jamais de mot de passe ; ne contourne ni captcha ni paywall.
-7. Demande l'accord avant : télécharger un fichier, accepter des conditions d'un site, envoyer un document à un tiers, modifier un arbre en ligne. Un accord ne vaut que pour l'étape demandée.
+7. Demande l'accord **une fois par session** avant de : télécharger un fichier, envoyer un document ou un fichier à un service tiers, ou cliquer sur une confirmation finale. Demande l'accord **explicitement à chaque fois** avant de : accepter des conditions d'un site (licence d'archives), mettre à jour un arbre en ligne.
 8. Personnes vivantes : limite-toi au nécessaire ; garde les fichiers en local ; masque-les dans tout document partagé.
 9. Un fait de l'arbre qui diffère d'un acte : l'acte prime ; tant qu'il n'est pas lu, garde les deux valeurs et ouvre une question.
 

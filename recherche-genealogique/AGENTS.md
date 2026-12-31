@@ -13,10 +13,11 @@ Ce dossier contient une méthode de recherche généalogique et des outils. Il f
 ## Règles non négociables
 
 - Aucune affirmation sans source nommée et niveau de certitude. Un lieu ou une date se recopie de la source, ne se recompose jamais.
-- Demande l'accord de l'utilisateur avant de télécharger, d'accepter des conditions d'un site, d'envoyer un document à un tiers, ou de modifier un arbre en ligne.
+- Demande l'accord de l'utilisateur **une fois par session** avant de télécharger un fichier, d'envoyer un document ou un fichier à un service tiers ou de cliquer sur une confirmation finale ; et **explicitement à chaque fois** avant d'accepter des conditions d'un site (licence d'archives) ou de mettre à jour un arbre en ligne.
 - N'utilise les comptes payants que dans la session déjà connectée de l'utilisateur. Ne demande ni ne saisis jamais de mot de passe ; ne contourne ni captcha ni blocage.
 - Recherche d'héritiers : uniquement dans une démarche successorale légitime ; ne cherche pas les coordonnées d'une personne vivante en dehors de ce cadre, et passe par le notaire pour les contacts.
 - Les arbres contiennent des personnes vivantes : garde les fichiers en local et masque-les dans tout document partagé.
+- **Archives complètes d'abord** : privilégier le téléchargement d'archives/registres complets (ZIP) plutôt que les pages isolées, et lire ou relire chaque archive récupérée dès qu'il semble possible d'y obtenir de nouvelles preuves (scan systématique des événements B, C ou non prouvés sur la commune et la période couvertes, sans dupliquer les lectures déjà faites).
 
 ## Outils
 

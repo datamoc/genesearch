@@ -249,9 +249,13 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   Le serveur n’écoute que sur le loopback et rmcp filtre les hôtes (anti-DNS-rebinding).
 - **Outils exposés** : `base_stats`, `search_persons`, `get_person`, `search_full_text`
   (index FTS5), `list_events_at_place`, `get_source`, `search_research_log`,
-  ainsi que les outils Filae en lecture locale (phase 3a) : `filae_sync_state`
-  (machine à états de synchronisation, dernier rapport, progression) et
-  `filae_linked_persons` (personnes liées, GUID distants).
+  ainsi que les outils Filae (phases 3a/3b) : `filae_sync_state`
+  (machine à états de synchronisation, dernier rapport, progression),
+  `filae_linked_persons` (personnes liées, GUID distants) et
+  `filae_compare_person` (comparaison d'une personne liée avec sa fiche
+  distante — réseau, session reprise du coffre Windows ; refus propre si
+  une synchronisation tourne dans l'application ou si la session est
+  absente). Test réel : `python scripts/test_mcp_filae.py`.
 
 Exemple de configuration client (fichier `mcp.json` de type « streamable HTTP ») :
 

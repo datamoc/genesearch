@@ -433,7 +433,13 @@ Conséquences pour tout utilisateur de cette API :
   `telecharger_documents` (paramètre `force`), `envoyer_evenement_document`
   (`personne_id` + `evenement_id` local + `fichier` ; réutilise
   `send_event_and_document` : porte vie privée, `filae_has_image`, cadence 10 s,
-  research_log). **Fenêtre de fraîcheur de 7 jours glissants** (règle de Michel) :
+  research_log), `marquer_source` (`personne_id` + `media_guid` + `titre` +
+  `evenement_id` local optionnel ; marque un média déjà présent comme source
+  inSource via `sync::marquer_source` : porte vie privée, appartenance du média
+  vérifiée, liaisons et description conservées, research_log ; forme de
+  `GET /tree/media/media?mediaGuid=…` capturée en réel le 31/12/2026 :
+  `tmp/sonde_media_filae.json` — `mediaId`, `mediaTypeId`, `personGuid`,
+  `linkedPersonGuid`, `title`, `description`, `isSource`, `events[].eventId`). **Fenêtre de fraîcheur de 7 jours glissants** (règle de Michel) :
   horodatages `parametres` `filae.vue.<id>` / `filae.docs.<id>`, seules les exécutions
   réussies marquées, option « Forcer » (bouton vue Filae ou paramètre `force`).
   Écritures MCP conditionnées par les **droits d'agent** (onglet « Agents »,

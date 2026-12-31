@@ -196,7 +196,10 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   jamais l'appel) : `filae_job_start` (écriture ; opérations
   `comparer_fiches`, `telecharger_documents` avec `force`,
   `envoyer_evenement_document` avec `personne_id` + `evenement_id` local +
-  `fichier`), `filae_job_cancel` (écriture). Le worker tourne en arrière-plan,
+  `fichier`, `marquer_source` avec `personne_id` + `media_guid` + `titre` +
+  `evenement_id` local optionnel — marque un média déjà présent chez Filae
+  comme source inSource, liaisons conservées), `filae_job_cancel` (écriture).
+  Le worker tourne en arrière-plan,
   un seul à la fois par site ; progression et résultat via
   `filae_job_status`.
 

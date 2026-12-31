@@ -264,7 +264,12 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   `telecharger_documents` (option `force` pour ignorer la fenêtre de 7 jours),
   `envoyer_evenement_document` (phase 3c : `personne_id` + `evenement_id`
   local + `fichier` ; réutilise `send_event_and_document` — porte vie privée,
-  unicité `filae_has_image`, cadence 10 s, audit `research_log`). 
+  unicité `filae_has_image`, cadence 10 s, audit `research_log`),
+  `marquer_source` (phase 3c : `personne_id` + `media_guid` + `titre`,
+  `evenement_id` local optionnel ; marque un média DÉJÀ présent chez Filae
+  comme source inSource via `sync::marquer_source` — porte vie privée,
+  appartenance du média vérifiée, liaisons et description conservées,
+  audit `research_log`). 
   `filae_job_status` (lecture) donne la progression et le message de résultat ;
   `filae_job_cancel` (écriture) annule un job en file. Garde-fous
   anti-chevauchement dans les deux sens : un job ne démarre pas pendant une

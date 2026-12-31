@@ -12,19 +12,22 @@ Usage :
   python scripts/rewrite_local_file_migration.py essai BASE.db COPIE.db
   python scripts/rewrite_local_file_migration.py appliquer BASE.db HASH_ATTENDU
 
-« appliquer » exige le SHA-256 attendu de la base (abandon sinon), fait une
-sauvegarde SQLite dans tmp/, écrit en transaction courte, ajoute une entrée
-research_log et vérifie que seules sources.local_file et research_log changent.
+« appliquer » exige le SHA-256 attendu de la base (abandon sinon, revérifié
+sous verrou), prend le verrou « un seul writer », fait une sauvegarde SQLite
+dans tmp/ via le socle, annonce l'opération dans le journal partagé, écrit en
+transaction courte, ajoute une entrée research_log et vérifie que seules
+sources.local_file et research_log changent.
+
+Socle (phase 0) : scripts/outils_communs.py — verrou, sauvegarde, journal,
+research_log.
 """
 from hash_utils import sha256
 import shutil
 import sqlite3
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-JOUR = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+import outils_communs as oc
 
 REGLES = [
     ("sources/", "travail/sources/"),
@@ -77,17 +80,14 @@ def appliquer_reecriture(conn):
 
 
 def journaliser(conn):
-    conn.execute(
-        "INSERT INTO research_log (searched_on, base, query, period, result, next_step) "
-        "VALUES (?,?,?,?,?,?)",
-        (JOUR, "Migration d'organisation 2026-12-25",
-         "Réécriture de sources.local_file (sources/ -> travail/sources/, "
-         "cache_web/ -> tmp/cache_web/, sauvegardes/2026-12-23_annesso/ et "
-         "sauvegardes/2026-12-24_storyboard_thais/ -> travail/...)",
-         None,
-         "Faite : chemins local_file alignés sur tmp/, travail/, tools/ ; "
-         "dossiers déplacés ; backslashes normalisés",
-         "Vérifier fichier_manquant=0 au prochain contrôle"))
+    oc.journaliser(
+        conn, "Migration d'organisation 2026-12-25",
+        "Réécriture de sources.local_file (sources/ -> travail/sources/, "
+        "cache_web/ -> tmp/cache_web/, sauvegardes/2026-12-23_annesso/ et "
+        "sauvegardes/2026-12-24_storyboard_thais/ -> travail/...)",
+        "Faite : chemins local_file alignés sur tmp/, travail/, tools/ ; "
+        "dossiers déplacés ; backslashes normalisés",
+        "Vérifier fichier_manquant=0 au prochain contrôle")
 
 
 def verifier(avant, apres):
@@ -136,29 +136,33 @@ def main():
         return 1 if problemes else 0
     if mode == "appliquer":
         attendu = sys.argv[3].strip()
-        reel = sha256(base)
-        if reel != attendu:
-            print(f"ABANDON : hash réel {reel} != attendu {attendu}")
-            return 1
-        horodatage = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
-        sauvegarde = ROOT / "tmp" / f"arbre_{horodatage}_avant-migration-local_file.db"
-        source = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
-        cible = sqlite3.connect(sauvegarde)
-        with cible:
-            source.backup(cible)
-        cible.close()
-        source.close()
-        print("sauvegarde:", sauvegarde, sha256(sauvegarde))
-        conn = sqlite3.connect(base)
-        try:
-            with conn:
-                stats = appliquer_reecriture(conn)
-                journaliser(conn)
-            avant = sqlite3.connect(f"file:{sauvegarde}?mode=ro", uri=True)
-            problemes = verifier(avant, conn)
-            avant.close()
-        finally:
-            conn.close()
+        with oc.verrou_ecriture(base):
+            reel = sha256(base)
+            if reel != attendu:
+                print(f"ABANDON : hash réel {reel} != attendu {attendu}")
+                return 1
+            sauvegarde = oc.sauvegarder(base, "migration-local_file")
+            print("sauvegarde:", sauvegarde, sha256(sauvegarde))
+            oc.annoncer_journal(
+                "rewrite_local_file_migration.py",
+                f"ANNONCE : réécriture local_file sur {base.name}"
+                " (hash vérifié sous verrou, accord de Michel)",
+                "en cours")
+            conn = sqlite3.connect(base)
+            try:
+                with conn:
+                    stats = appliquer_reecriture(conn)
+                    journaliser(conn)
+                avant = oc.ouvrir_lecture(sauvegarde)
+                problemes = verifier(avant, conn)
+                avant.close()
+            finally:
+                conn.close()
+        oc.annoncer_journal(
+            "rewrite_local_file_migration.py",
+            f"réécriture local_file sur {base.name}",
+            f"{stats['changees']} changées, {stats['inchangees']} inchangées ; "
+            f"problèmes : {problemes or 'aucun'}")
         print("appliqué:", stats)
         print("problèmes:", problemes or "aucun")
         print("nouveau hash:", sha256(base))

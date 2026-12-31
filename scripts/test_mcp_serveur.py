@@ -1,13 +1,15 @@
-"""Test du serveur MCP d'arbre-gpui (phase 1, lecture seule).
+"""Test du serveur MCP d'arbre-gpui (phases 1 et 2 : lecture + écriture approuvée).
 
 Usage : python scripts/test_mcp_serveur.py [port]
 Prérequis : l'application arbre-gpui tourne avec une base ouverte
 (le serveur écoute sur 127.0.0.1:8765 par défaut) et le fichier
 arbre-gpui.mcp-token existe à côté de la base.
 
-Séquence testée : 401 sans jeton, initialize, tools/list, puis appels
-d'outils en lecture seule sur la base réelle (base_stats, search_persons).
-Aucune écriture : tous les outils sont en READ_ONLY côté serveur.
+Séquence testée : 401 sans jeton, initialize, tools/list (7 outils de
+lecture + 3 outils d'écriture), puis appels d'outils en lecture seule sur
+la base réelle (base_stats, search_persons). Ce script n'appelle aucun
+outil d'écriture : ceux-ci exigent une approbation cliquée dans l'UI
+(voir scripts/test_mcp_ecriture.py pour le test réel d'écriture).
 """
 
 import json
@@ -88,7 +90,10 @@ def main() -> int:
     statut, _, corps = post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, session=session)
     outils = [o["name"] for o in corps.get("result", {}).get("tools", [])]
     print(f"3. tools/list          : HTTP {statut}, {len(outils)} outils : {', '.join(outils)}")
-    assert statut == 200 and len(outils) == 7
+    attendus_lecture = {"base_stats", "search_persons", "get_person", "search_full_text",
+                        "list_events_at_place", "get_source", "search_research_log"}
+    attendus_ecriture = {"enregistrer_lecture", "ajouter_affirmation", "journaliser_recherche"}
+    assert statut == 200 and attendus_lecture <= set(outils) and attendus_ecriture <= set(outils)
 
     statut, _, corps = post({
         "jsonrpc": "2.0", "id": 3, "method": "tools/call",

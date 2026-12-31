@@ -43,10 +43,11 @@ pub enum ViewMode {
     Map,
     Filae,
     Geneanet,
+    Agents,
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Family,
         Self::Ancestors,
         Self::Descendants,
@@ -61,6 +62,7 @@ impl ViewMode {
         Self::Map,
         Self::Filae,
         Self::Geneanet,
+        Self::Agents,
     ];
 
     pub fn is_tree(self) -> bool {
@@ -98,6 +100,7 @@ impl ViewMode {
             Self::Map => "carte",
             Self::Filae => "filae",
             Self::Geneanet => "geneanet",
+            Self::Agents => "agents",
         }
     }
 
@@ -121,6 +124,7 @@ impl ViewMode {
             Self::Map => "Carte",
             Self::Filae => "Filae",
             Self::Geneanet => "Geneanet",
+            Self::Agents => "Agents",
         }
     }
 }
@@ -375,6 +379,7 @@ impl GenealogyApp {
             ViewMode::Map => self.map_view(cx),
             ViewMode::Filae => self.filae_view(root, cx),
             ViewMode::Geneanet => self.geneanet_view(cx),
+            ViewMode::Agents => self.agents_view(cx),
         };
         let zoomable = self.view_is_zoomable();
         let content = if zoomable {

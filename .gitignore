@@ -41,4 +41,6 @@ dist/
 
 # Jeton du serveur MCP (phase 1), généré à côté de la base
 *.mcp-token
+# Droits d'écriture des agents (phase 2b), à côté de la base
+*.droits-agents.json
 *.verrou

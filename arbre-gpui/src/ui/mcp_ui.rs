@@ -1,10 +1,13 @@
-//! UI d'approbation des écritures MCP (phase 2) : poller qui surveille la
-//! file de demandes, modale Approuver / Refuser, transmission de la décision.
+//! UI d'autorisation des agents MCP (phases 2 et 2b) : poller qui surveille
+//! la file de demandes, modale « Autoriser l'agent », transmission de la
+//! décision.
 //!
-//! Le fil MCP dépose une demande dans `mcp::approbation` puis attend la
-//! décision (180 s max). Ce module la retire de la file, l'affiche en modale
-//! et renvoie la décision par le canal de la demande. Une demande dont
-//! l'appelant a abandonné (délai dépassé) est détectée via `is_closed()`.
+//! Phase 2b : un agent détenteur d'un droit permanent (mcp::droits) écrit
+//! sans modale. Un agent inconnu dépose une demande dans `mcp::approbation`
+//! puis attend la décision (180 s max). Ce module la retire de la file,
+//! l'affiche en modale et renvoie la décision par le canal de la demande.
+//! Une demande dont l'appelant a abandonné (délai dépassé) est détectée via
+//! `is_closed()`.
 
 use std::time::Duration;
 
@@ -37,8 +40,8 @@ impl GenealogyApp {
                             && let Some(demande) = approbation::prochaine()
                         {
                             app.set_status_info(format!(
-                                "Approbation MCP requise : {}",
-                                demande.outil
+                                "Autorisation demandée par l'agent « {} »",
+                                demande.agent
                             ));
                             app.mcp_demande = Some(demande);
                         }
@@ -59,17 +62,18 @@ impl GenealogyApp {
             let _ = demande.reponse.send(approuve);
             if approuve {
                 self.set_status_info(format!(
-                    "Demande MCP approuvée ({}) — écriture en cours…",
-                    demande.outil
+                    "Agent « {} » autorisé — droit révocable dans l'onglet Agents",
+                    demande.agent
                 ));
             } else {
-                self.set_status_info(format!("Demande MCP refusée ({})", demande.outil));
+                self.set_status_info(format!("Agent « {} » refusé", demande.agent));
             }
             cx.notify();
         }
     }
 
-    /// Modale d'approbation : résumé de l'opération et deux boutons.
+    /// Modale d'autorisation : agent demandeur, opération en attente et
+    /// portée du droit permanent accordé.
     pub(super) fn mcp_approbation_overlay(&self, cx: &mut Context<Self>) -> Div {
         let Some(demande) = &self.mcp_demande else {
             return div();
@@ -86,7 +90,7 @@ impl GenealogyApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(theme::section_title("Approbation MCP requise"))
+                    .child(theme::section_title("Autoriser un agent à écrire"))
                     .child(theme::pill(
                         format!("demande #{}", demande.id),
                         rgb(theme::ACCENT),
@@ -95,7 +99,12 @@ impl GenealogyApp {
             .child(
                 div()
                     .text_sm()
-                    .child(format!("Outil demandé : {}", demande.outil)),
+                    .child(format!("Agent demandeur : « {} »", demande.agent)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .child(format!("Opération en attente ({}) :", demande.outil)),
             )
             .child(
                 div()
@@ -110,8 +119,11 @@ impl GenealogyApp {
                     .text_xs()
                     .text_color(rgb(theme::MUTED))
                     .child(
-                        "Sans décision sous 180 s, l'écriture est refusée. \
-                         Verrou un-seul-writer, sauvegarde horodatée et research_log automatiques.",
+                        "En autorisant, cet agent pourra écrire sans nouvelle demande \
+                         (3 outils MCP : lectures, affirmations, journal). \
+                         Droit révocable à tout moment dans l'onglet « Agents ». \
+                         Chaque écriture reste verrouillée, sauvegardée et journalisée. \
+                         Sans décision sous 180 s, la demande est refusée.",
                     ),
             )
             .child(
@@ -125,7 +137,7 @@ impl GenealogyApp {
                         ),
                     )
                     .child(
-                        theme::button("mcp-approuver", "Approuver", true).on_click(
+                        theme::button("mcp-autoriser", "Autoriser", true).on_click(
                             cx.listener(|this, _, _, cx| this.mcp_decider(true, cx)),
                         ),
                     ),

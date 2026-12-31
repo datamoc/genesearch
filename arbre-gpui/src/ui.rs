@@ -1,3 +1,4 @@
+mod agents_ui;
 mod database;
 mod details;
 mod filae_ui;
@@ -63,6 +64,10 @@ pub struct GenealogyApp {
     status_message: Option<(SharedString, database::StatusMessage)>,
     /// Demande d'écriture MCP en attente de décision (phase 2).
     mcp_demande: Option<crate::mcp::approbation::Demande>,
+    /// Onglet Agents (phase 2b) : nom saisi et portées cochées.
+    agent_nom: Entity<InputState>,
+    agent_portee_mcp: bool,
+    agent_portee_scripts: bool,
     current_id: PersonId,
     history: Vec<PersonId>,
     history_index: usize,
@@ -130,6 +135,9 @@ impl GenealogyApp {
     ) -> Self {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Rechercher un nom ou un n°  (Ctrl + F)")
+        });
+        let agent_nom = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Nom de l'agent (client MCP, script Python…)")
         });
         let search_subscription = cx.subscribe_in(
             &search,
@@ -227,6 +235,9 @@ impl GenealogyApp {
             root_picker_query: String::new(),
             status_message: None,
             mcp_demande: None,
+            agent_nom,
+            agent_portee_mcp: true,
+            agent_portee_scripts: true,
             current_id: resolved_id,
             history,
             history_index: 0,

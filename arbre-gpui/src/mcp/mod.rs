@@ -9,6 +9,7 @@
 
 pub mod approbation;
 pub mod auth;
+pub mod droits;
 pub mod ecriture;
 pub mod http;
 mod preparation;

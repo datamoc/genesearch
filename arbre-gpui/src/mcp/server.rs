@@ -1,5 +1,7 @@
-//! Handler MCP (`ServerHandler` rmcp) : déclare les outils de lecture seule
-//! et dispatche les appels vers `tools`. Aucun outil n'écrit dans la base.
+//! Handler MCP (`ServerHandler` rmcp) : déclare les outils de lecture et
+//! d'écriture, et dispatche les appels vers `tools` / `ecriture`. Les outils
+//! d'écriture exigent un droit permanent de l'agent (phase 2b, `droits.rs`),
+//! accordé une fois dans l'UI puis révocable dans l'onglet « Agents ».
 
 use std::{future::Future, path::PathBuf, sync::Arc};
 
@@ -13,7 +15,7 @@ use rmcp::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::mcp::{approbation, ecriture, tools};
+use crate::mcp::{approbation, droits, ecriture, tools};
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
 /// à chaque appel d'outil).
@@ -104,10 +106,10 @@ fn definitions() -> Vec<Tool> {
                 &["texte"],
             ),
         ),
-        // ---- Outils d'écriture (phase 2) : approbation UI requise ----
+        // ---- Outils d'écriture (phases 2/2b) : droit permanent par agent ----
         Tool::new(
             "enregistrer_lecture",
-            "ÉCRITURE — enregistre une lecture d'acte (source, vue, transcription, personnes/événements liés). Requiert une approbation dans l'application.",
+            "ÉCRITURE — enregistre une lecture d'acte (source, vue, transcription, personnes/événements liés). Exige un droit d'écriture de l'agent (accord unique dans l'application, révocable dans l'onglet Agents).",
             schema(
                 json!({
                     "source_id": { "type": "integer" },
@@ -132,7 +134,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "ajouter_affirmation",
-            "ÉCRITURE — ajoute une affirmation (claim) ; la certitude A exige une lecture liée (lecture_id). Approbation UI requise.",
+            "ÉCRITURE — ajoute une affirmation (claim) ; la certitude A exige une lecture liée (lecture_id). Exige un droit d'écriture de l'agent (accord unique, révocable dans l'onglet Agents).",
             schema(
                 json!({
                     "sujet_type": { "type": "string", "enum": ["person", "event", "relation"] },
@@ -147,7 +149,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "journaliser_recherche",
-            "ÉCRITURE — ajoute une entrée au journal de recherche (research_log). Approbation UI requise.",
+            "ÉCRITURE — ajoute une entrée au journal de recherche (research_log). Exige un droit d'écriture de l'agent (accord unique, révocable dans l'onglet Agents).",
             schema(
                 json!({
                     "requete": { "type": "string", "maxLength": 500 },
@@ -182,13 +184,16 @@ fn resultat_succes(valeur: &Value) -> CallToolResult {
     CallToolResult::success(texte.into_contents())
 }
 
-/// Chemin des outils d'écriture (phase 2) : validation des paramètres,
-/// approbation explicite dans l'UI de l'application, puis exécution
-/// sécurisée (verrou, sauvegarde, transaction, research_log).
+/// Chemin des outils d'écriture (phases 2 et 2b) : validation des paramètres,
+/// puis soit exécution directe si l'agent détient un droit permanent
+/// (révocable dans l'onglet « Agents »), soit demande d'autorisation de
+/// l'agent dans l'UI (une seule fois), puis exécution sécurisée (verrou,
+/// sauvegarde, transaction, research_log).
 async fn reponse_ecriture(
     db_path: &std::path::Path,
     nom: &str,
     args: &Option<JsonObject>,
+    agent: &str,
 ) -> CallToolResult {
     let operation = match ecriture::preparer(nom, args) {
         Ok(operation) => operation,
@@ -198,16 +203,34 @@ async fn reponse_ecriture(
             );
         }
     };
-    match approbation::demander(nom, operation.resume()).await {
-        Ok(true) => match ecriture::executer(db_path, &operation) {
+    // Droit permanent déjà accordé à cet agent pour cet outil : pas de modale.
+    if droits::est_autorise(db_path, agent, &droits::portee_mcp(nom)) {
+        droits::marquer_utilisation(db_path, agent);
+        return match ecriture::executer(db_path, &operation) {
             Ok(valeur) => resultat_succes(&valeur),
             Err(erreur) => {
                 CallToolResult::error(format!("écriture échouée : {erreur:#}").into_contents())
             }
-        },
+        };
+    }
+    // Agent sans droit : l'UI demande une autorisation unique (3 outils MCP).
+    match approbation::demander(agent, nom, operation.resume()).await {
+        Ok(true) => {
+            if let Err(erreur) = droits::accorder(db_path, agent, &droits::PORTEES_MCP) {
+                return CallToolResult::error(
+                    format!("droit non enregistrable : {erreur:#}").into_contents(),
+                );
+            }
+            match ecriture::executer(db_path, &operation) {
+                Ok(valeur) => resultat_succes(&valeur),
+                Err(erreur) => {
+                    CallToolResult::error(format!("écriture échouée : {erreur:#}").into_contents())
+                }
+            }
+        }
         _ => CallToolResult::error(
             String::from(
-                "écriture refusée ou approbation expirée (180 s sans décision dans l'application)",
+                "écriture refusée : l'agent n'a pas été autorisé (décision refusée ou 180 s sans décision dans l'application)",
             )
             .into_contents(),
         ),
@@ -220,8 +243,11 @@ impl ServerHandler for ArbreMcp {
             ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
         config.server_info = Implementation::new("arbre-gpui", env!("CARGO_PKG_VERSION"));
         config.instructions = Some(
-            "Outils de lecture seule sur la base généalogique SQLite d'arbre-gpui. \
-             La base est ouverte en READ_ONLY à chaque appel."
+            "Outils sur la base généalogique SQLite d'arbre-gpui. \
+             Lecture : base ouverte en READ_ONLY à chaque appel. \
+             Écriture : exige un droit permanent de l'agent, accordé une fois \
+             dans l'application (onglet Agents pour gérer et révoquer) ; \
+             chaque écriture reste journalisée (research_log) et sauvegardée."
                 .into(),
         );
         config
@@ -240,14 +266,21 @@ impl ServerHandler for ArbreMcp {
     fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<CallToolResponse, McpError>> + MaybeSendFuture + '_ {
         let db_path = self.db_path.clone();
         let nom = request.name.to_string();
         let args = request.arguments.clone();
+        // Nom déclaré de l'agent (clientInfo.name du handshake initialize).
+        let agent = context
+            .peer
+            .peer_info()
+            .map(|info| info.client_info.name.clone())
+            .filter(|nom| !nom.trim().is_empty())
+            .unwrap_or_else(|| "client-mcp-sans-nom".to_string());
         async move {
             let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
-                reponse_ecriture(&db_path, &nom, &args).await
+                reponse_ecriture(&db_path, &nom, &args, &agent).await
             } else {
                 match dispatch(&db_path, &nom, &args) {
                     Ok(valeur) => resultat_succes(&valeur),

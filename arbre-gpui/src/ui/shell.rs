@@ -50,7 +50,7 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
-const NAVIGATION: [(&str, &[ViewMode]); 4] = [
+const NAVIGATION: [(&str, &[ViewMode]); 5] = [
     (
         "ARBRE",
         &[
@@ -76,6 +76,7 @@ const NAVIGATION: [(&str, &[ViewMode]); 4] = [
         ],
     ),
     ("EN LIGNE", &[ViewMode::Filae, ViewMode::Geneanet]),
+    ("OUTILS", &[ViewMode::Agents]),
 ];
 
 impl GenealogyApp {

@@ -164,6 +164,7 @@ dependencies = [
  "keyring",
  "rmcp",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2",
  "tokio",

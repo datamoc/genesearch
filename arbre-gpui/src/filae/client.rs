@@ -394,6 +394,29 @@ impl Client {
         self.json(response)
     }
 
+    /// Métadonnées d'un média : POST /tree/media/media?filaeDocId={personne}
+    /// (`addMedia` du dialogue « Documents » de la fiche individuelle — corps
+    /// relevé dans le bundle ViewIndividualSheet le 31/12/2026,
+    /// scripts/filae-api.md §3.4) : mediaId, mediaGuid, title, description,
+    /// webAddress, isSource, events:[{eventId}], personGuid, mediaTypeId,
+    /// isProfilePhoto. Sert à marquer explicitement un média uploadé comme
+    /// source et à lui donner un titre lisible (l'upload seul garde le nom
+    /// de fichier comme titre).
+    pub fn add_media(&mut self, person_guid: &str, body: &Value) -> Outcome<Value> {
+        let bearer = self.bearer()?;
+        self.wait();
+        let response = self
+            .agent
+            .post(format!(
+                "{}/api2/tree/media/media?filaeDocId={person_guid}",
+                self.site
+            ))
+            .header("Authorization", bearer)
+            .send_json(body)
+            .map_err(network)?;
+        self.json(response)
+    }
+
     /// Downloads a binary document (an act image). The address must stay on
     /// the site — the bearer is never sent to another host — and one document
     /// is transferred every `document_pace`, the pace the user confirmed.

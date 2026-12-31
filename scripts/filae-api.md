@@ -143,7 +143,7 @@ Autres endpoints du viewer repérés dans le bundle (non testés) :
 |---|---|
 | `POST /api2/tree/event/event` | Écrire UN événement (date/lieu) — déjà implémenté (`filae::write_event`, création si absent, sauf mariage qui exige la famille). Corps préparé par `prepare_change` : `FilaeDocId`, `EventType`, `GedcomDate`, `PlaceName`, `Description`, `Tags`, `Participants`, + `EventGuid`/`FamilyGuid`/`GeonameId` si l'événement existe. |
 | `POST /api2/tree/media/content?filaeDocId={personne}&linkedEventId={événement}&isProfilePhoto={bool}` | **Upload d'une image de document** : `multipart/form-data`, champ **`files`** (le fichier). **`linkedEventId` = identifiant NUMÉRIQUE de l'événement** (champ `id` de `tree/event/by-person`) — un guid y est refusé (HTTP 400, erreur de validation .NET nommant le paramètre) ; validé en réel le 31/12/2026 (naissance de Simon PERQUIN #48, événement 5555147724). Réponse réelle : `{"items":[{"outputId":"<mediaGuid>","inputId":"<nom du fichier>","ok":true}],"ok":true}` ; le média créé lie l'événement par `events:[{"eventId":<id numérique>}]`. Implémenté (`Client::upload_media`, cadencé `wait_document`). Les erreurs 4xx expliquent leur refus dans le corps JSON — le client l'affiche désormais dans le message d'erreur. |
-| `POST /api2/tree/media/media` | `addMedia` — métadonnées d'un média (corps JSON inconnu, TODO). |
+| `POST /api2/tree/media/media?filaeDocId={personne}` | `addMedia` — métadonnées d'un média (titre, source, liaison événements). **Corps relevé dans le bundle `ViewIndividualSheet` le 31/12/2026** (dialogue « Documents » de la fiche individuelle) : `{mediaId, mediaGuid, title, description, webAddress, isSource, events:[{eventId:<id numérique>}], personGuid, mediaTypeId, isProfilePhoto}`. Le dialogue l'utilise après l'upload pour donner un titre lisible et cocher « source » ; implémenté (`Client::add_media`, helper `sync::mark_media_source`). `GET /tree/media/media?mediaGuid={guid}` renvoie le média complet ; `DELETE` sur le même endpoint supprime (`deleteMedia`). À noter : l'upload seul (`media/content`) met déjà `isSource: true` quand le média est lié à un événement (constaté en réel) — `addMedia` le pose explicitement et donne le titre. |
 | `POST /api2/searchResult/AddActToArchive` | Attacher un acte Filae **existant** à une personne. Corps découvert : `{filaeDocIdPerson, isSource, isForCensus, mergeMode, actId?, baseType?}`. |
 | `POST /api2/searchResult/RemoveActFromArchive` | Retirer un acte de l'archive d'une personne. |
 | `POST /api2/suggestions/confirm` / `POST /api2/suggestions/reject` | Valider / refuser une suggestion — endpoints découverts dans la carte du bundle, **corps inconnus** (TODO §8.1). |
@@ -153,8 +153,9 @@ Côté scripts Python (`tmp/`) : les uploads existants (`tmp/upload_via_top_btn.
 `tmp/fix_1837_real_upload.py`) passent par **l'automation UI** (CDP `DOM.setFileInputFiles` +
 clics sur « Photos ou fichiers », case « source », « Enregistrer », vérification dans « Docs »),
 pas par l'API directe. Le dialogue UI comporte un champ titre (`name="content"`) et une case
-« source » — le marquage `isSource` d'un média uploadé reste à brancher (corps d'`addMedia`
-inconnu). Les confirmations de suggestions des autres agents passaient aussi par l'UI.
+« source » — le marquage `isSource` se fait par `addMedia` (corps relevé le 31/12/2026,
+voir la ligne ci-dessus) ; l'upload lié à un événement le met déjà à vrai tout seul.
+Les confirmations de suggestions des autres agents passaient aussi par l'UI.
 
 ## 4. Structures de données clés
 
@@ -369,10 +370,19 @@ Conséquences pour tout utilisateur de cette API :
   corps JSON explicite) ; la réponse d'upload porte `outputId` (mediaGuid), `inputId`
   (nom du fichier) et `ok` ; le média créé lie l'événement par `events:[{"eventId":<id>}]` ;
   les erreurs 4xx expliquent leur refus dans le corps (le client Rust l'affiche désormais).
-  Reste inconnu : corps d'`addMedia`, marquage `isSource`, corps de confirm/reject.
+  Reste inconnu : corps de confirm/reject (`addMedia` résolu, voir §3.4).
 - 31/12/2026 (fin de matinée, accord de Michel) : **actes en plusieurs vues** — l'acte de
   mariage n° 1 du 07/01/1860 de Simon PERQUIN #48 span deux vues (198 + 197) ; les deux ont
   été uploadées liées au même événement (nbMedia:2). L'unicité côté envoi est assouplie de
   façon **opt-in** : paramètre `additional_page` sur `send_document` (défaut strict inchangé),
   qui saute le contrôle « l'événement a déjà un média » quand l'utilisateur assume une page
   supplémentaire d'un même acte. `RemoteEvent::event_guid()` retiré (plus utilisé).
+- 31/12/2026 (midi, à la demande de Michel) : **corps d'`addMedia` résolu** en lisant le
+  chunk lazy `ViewIndividualSheet-Ck3e8b_2.js` (téléchargé depuis /assets/) : POST
+  `/tree/media/media?filaeDocId={personGuid}` avec le formulaire complet du dialogue
+  (mediaId, mediaGuid, title, description, webAddress, isSource, events:[{eventId}],
+  personGuid, mediaTypeId, isProfilePhoto). Constats en réel : l'upload `media/content`
+  lié à un événement met déjà `isSource: true` (un upload non lié reste à false) ;
+  `GET /tree/media/media?mediaGuid=…` renvoie le média complet (200) ; un mauvais nom de
+  paramètre répond 403 « pas l'autorisation ». Implémenté : `Client::add_media` +
+  `sync::mark_media_source` (titre lisible + isSource explicite).

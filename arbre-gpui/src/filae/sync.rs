@@ -317,6 +317,43 @@ pub fn send_document(
     Ok(answer)
 }
 
+/// Marque un média uploadé comme source avec un titre lisible, via `add_media`
+/// (POST /tree/media/media — scripts/filae-api.md §3.4, corps relevé dans le
+/// bundle ViewIndividualSheet le 31/12/2026). `media_id`, `media_type_id` et
+/// `event_id` reprennent les valeurs du média chez Filae (GET
+/// /tree/media/media?mediaGuid=…) ; `event_id` relie le média à l'événement
+/// (forme numérique). L'upload seul laisse déjà isSource à vrai quand le média
+/// est lié à un événement — cet appel le pose explicitement et donne un titre.
+pub fn mark_media_source(
+    client: &mut Client,
+    person_guid: &str,
+    media_id: i64,
+    media_guid: &str,
+    title: &str,
+    event_id: Option<i64>,
+    media_type_id: i64,
+) -> Result<Value> {
+    let events = match event_id {
+        Some(id) => serde_json::json!([{ "eventId": id }]),
+        None => serde_json::json!([]),
+    };
+    let body = serde_json::json!({
+        "mediaId": media_id,
+        "mediaGuid": media_guid,
+        "title": title,
+        "description": "",
+        "webAddress": "",
+        "isSource": true,
+        "events": events,
+        "personGuid": person_guid,
+        "mediaTypeId": media_type_id,
+        "isProfilePhoto": false,
+    });
+    client
+        .add_media(person_guid, &body)
+        .map_err(|failure| anyhow!(failure.to_string()))
+}
+
 /// Envoie la valeur d'un événement PUIS son document à Filae quand Filae ne
 /// les a pas : 1. prépare et écrit l'événement (création si absent),
 /// 2. relit la fiche pour obtenir le guid de l'événement,
@@ -1286,6 +1323,43 @@ mod tests {
         assert!(upload.contains("name=\"files\"; filename=\"acte de d_c_s.jpg\""));
         assert!(upload.contains("Content-Type: image/jpeg"));
         assert!(upload.contains("JPEGDATA-123"));
+    }
+
+    #[test]
+    fn mark_media_source_posts_metadata() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("POST /api2/tree/media/media") {
+                return json_body(r#"{"ok":true}"#);
+            }
+            (404, String::new(), Vec::new())
+        });
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        let answer = mark_media_source(
+            &mut client,
+            ID,
+            42,
+            "MED-1",
+            "Acte de naissance - X",
+            Some(101),
+            1,
+        )
+        .unwrap();
+        assert_eq!(answer["ok"], true);
+        let seen = seen.lock().unwrap();
+        let call = seen
+            .iter()
+            .find(|r| r.starts_with("POST /api2/tree/media/media"))
+            .expect("appel addMedia");
+        assert!(call.contains(&format!("filaeDocId={ID}")));
+        // send_json pretty-imprime : espace après les deux-points.
+        assert!(call.contains("\"isSource\": true"));
+        assert!(call.contains("\"mediaGuid\": \"MED-1\""));
+        assert!(call.contains("\"eventId\": 101"));
+        assert!(call.contains("\"title\": \"Acte de naissance - X\""));
     }
 
     #[test]

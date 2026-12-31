@@ -16,17 +16,20 @@ fichier .ged) sont ignorées.
 
 Usage (pattern du projet, cf. rewrite_local_file_migration.py) :
   python scripts/rattrapage_media_filae.py essai BASE.db COPIE.db
-  python scripts/rattrapage_media_filae.py appliquer BASE.db HASH_ATTENDU
+  python scripts/rattrapage_media_filae.py appliquer BASE.db
 
-« appliquer » exige le SHA-256 attendu de la base (abandon sinon, revérifié
-sous verrou), prend le verrou « un seul writer », fait une sauvegarde SQLite
-dans tmp/ via le socle, annonce l'opération dans le journal partagé, écrit en
-une transaction, ajoute UNE entrée research_log et vérifie que seules media,
+« appliquer » exige le droit d'écriture standing de l'agent (portée « scripts »,
+fichier <stem>.droits-agents.json à côté de la base, accordé/révoqué dans
+l'onglet « Agents » d'arbre-gpui ; nom d'agent : variable d'environnement
+ARBRE_AGENT ou nom du script), vérifié AVANT le verrou « un seul writer »
+(échec rapide), puis prend le verrou, fait une sauvegarde SQLite dans tmp/ via
+le socle, annonce l'opération dans le journal partagé, écrit en une
+transaction, ajoute UNE entrée research_log et vérifie que seules media,
 media_people, parametres et research_log changent (intégrité + clés étrangères
 contrôlées).
 
-Socle (phase 0) : scripts/outils_communs.py — verrou, sauvegarde, journal,
-research_log. Porte vie privée (règle du 31/12/2026) appliquée aux liens
+Socle (phase 0) : scripts/outils_communs.py — droits d'écriture, verrou,
+sauvegarde, journal, research_log. Porte vie privée (règle du 31/12/2026) appliquée aux liens
 media_people : une personne écartée par peut_etre_echangee ne reçoit pas de
 lien (comptés dans « liens_ecartes_vie_privee ») ; la ligne media est créée
 quand même (l'image existe déjà localement, et son sha256 sert l'unicité).
@@ -181,11 +184,14 @@ def verifier(avant, apres):
 
 
 def main():
-    if len(sys.argv) < 4:
+    if len(sys.argv) < 3:
         print(__doc__)
         return 2
     mode, base = sys.argv[1], Path(sys.argv[2])
     if mode == "essai":
+        if len(sys.argv) < 4:
+            print(__doc__)
+            return 2
         import shutil
         copie = Path(sys.argv[3])
         shutil.copyfile(base, copie)
@@ -201,21 +207,18 @@ def main():
         for identifiant, label, raison in ignores[:10]:
             print(f"  ignoré #{identifiant} {label[:60]} : {raison}")
         print("problèmes:", problemes or "aucun")
-        print("sha256 copie:", sha256(copie))
         return 1 if problemes else 0
     if mode == "appliquer":
-        attendu = sys.argv[3].strip().lower()  # PowerShell donne des MAJUSCULES
+        agent = oc.nom_agent_defaut()
+        agent = oc.exiger_droit_ecriture(base, agent)  # échec rapide, AVANT le verrou
         with oc.verrou_ecriture(base):
-            reel = sha256(base).lower()
-            if reel != attendu:
-                print(f"ABANDON : hash réel {reel} != attendu {attendu}")
-                return 1
             sauvegarde = oc.sauvegarder(base, "rattrapage-media")
-            print("sauvegarde:", sauvegarde, sha256(sauvegarde))
+            print("sauvegarde:", sauvegarde)
             oc.annoncer_journal(
                 "rattrapage_media_filae.py",
                 f"ANNONCE : rattrapage médias Filae sur {base.name}"
-                " (hash vérifié sous verrou, accord de Michel)",
+                f" (droit d'écriture de l'agent « {agent} », révocable dans"
+                " l'onglet Agents d'arbre-gpui)",
                 "en cours")
             conn = sqlite3.connect(base)
             try:
@@ -227,6 +230,7 @@ def main():
                 avant.close()
             finally:
                 conn.close()
+        oc.marquer_utilisation(base, agent)  # best effort, après écriture réussie
         oc.annoncer_journal(
             "rattrapage_media_filae.py",
             f"rattrapage médias Filae sur {base.name}",
@@ -237,7 +241,6 @@ def main():
         for identifiant, label, raison in ignores[:10]:
             print(f"  ignoré #{identifiant} {label[:60]} : {raison}")
         print("problèmes:", problemes or "aucun")
-        print("nouveau hash:", sha256(base))
         return 1 if problemes else 0
     print(__doc__)
     return 2

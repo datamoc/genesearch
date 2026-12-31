@@ -36,6 +36,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from hash_utils import sha256  # ré-exporté pour les scripts
+from droits_agents import (  # ré-exportés pour les scripts
+    accorder_droit, droit_accorde, exiger_droit_ecriture, liste_agents,
+    marquer_utilisation, nom_agent_defaut, revoquer_droit,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 JOURNAL = ROOT / "travail" / "filae_journal.md"

@@ -10,18 +10,20 @@ Les backslashes sont normalisés en '/'. Toute valeur commençant par
 
 Usage :
   python scripts/rewrite_local_file_migration.py essai BASE.db COPIE.db
-  python scripts/rewrite_local_file_migration.py appliquer BASE.db HASH_ATTENDU
+  python scripts/rewrite_local_file_migration.py appliquer BASE.db
 
-« appliquer » exige le SHA-256 attendu de la base (abandon sinon, revérifié
-sous verrou), prend le verrou « un seul writer », fait une sauvegarde SQLite
-dans tmp/ via le socle, annonce l'opération dans le journal partagé, écrit en
-transaction courte, ajoute une entrée research_log et vérifie que seules
+« appliquer » exige le droit d'écriture standing de l'agent (portée « scripts »,
+fichier <stem>.droits-agents.json à côté de la base, accordé/révoqué dans
+l'onglet « Agents » d'arbre-gpui ; nom d'agent : variable d'environnement
+ARBRE_AGENT ou nom du script), vérifié AVANT le verrou « un seul writer »
+(échec rapide), puis prend le verrou, fait une sauvegarde SQLite dans tmp/ via
+le socle, annonce l'opération dans le journal partagé, écrit en transaction
+courte, ajoute une entrée research_log et vérifie que seules
 sources.local_file et research_log changent.
 
-Socle (phase 0) : scripts/outils_communs.py — verrou, sauvegarde, journal,
-research_log.
+Socle (phase 0) : scripts/outils_communs.py — droits d'écriture, verrou,
+sauvegarde, journal, research_log.
 """
-from hash_utils import sha256
 import shutil
 import sqlite3
 import sys
@@ -115,11 +117,14 @@ def verifier(avant, apres):
 
 
 def main():
-    if len(sys.argv) < 4:
+    if len(sys.argv) < 3:
         print(__doc__)
         return 2
     mode, base = sys.argv[1], Path(sys.argv[2])
     if mode == "essai":
+        if len(sys.argv) < 4:
+            print(__doc__)
+            return 2
         copie = Path(sys.argv[3])
         shutil.copyfile(base, copie)
         conn = sqlite3.connect(copie)
@@ -132,21 +137,18 @@ def main():
         conn.close()
         print("essai:", stats)
         print("problèmes:", problemes or "aucun")
-        print("sha256 copie:", sha256(copie))
         return 1 if problemes else 0
     if mode == "appliquer":
-        attendu = sys.argv[3].strip().lower()  # PowerShell donne des MAJUSCULES
+        agent = oc.nom_agent_defaut()
+        agent = oc.exiger_droit_ecriture(base, agent)  # échec rapide, AVANT le verrou
         with oc.verrou_ecriture(base):
-            reel = sha256(base).lower()
-            if reel != attendu:
-                print(f"ABANDON : hash réel {reel} != attendu {attendu}")
-                return 1
             sauvegarde = oc.sauvegarder(base, "migration-local_file")
-            print("sauvegarde:", sauvegarde, sha256(sauvegarde))
+            print("sauvegarde:", sauvegarde)
             oc.annoncer_journal(
                 "rewrite_local_file_migration.py",
                 f"ANNONCE : réécriture local_file sur {base.name}"
-                " (hash vérifié sous verrou, accord de Michel)",
+                f" (droit d'écriture de l'agent « {agent} », révocable dans"
+                " l'onglet Agents d'arbre-gpui)",
                 "en cours")
             conn = sqlite3.connect(base)
             try:
@@ -158,6 +160,7 @@ def main():
                 avant.close()
             finally:
                 conn.close()
+        oc.marquer_utilisation(base, agent)  # best effort, après écriture réussie
         oc.annoncer_journal(
             "rewrite_local_file_migration.py",
             f"réécriture local_file sur {base.name}",
@@ -165,7 +168,6 @@ def main():
             f"problèmes : {problemes or 'aucun'}")
         print("appliqué:", stats)
         print("problèmes:", problemes or "aucun")
-        print("nouveau hash:", sha256(base))
         return 1 if problemes else 0
     print(__doc__)
     return 2

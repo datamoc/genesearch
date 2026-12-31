@@ -168,3 +168,83 @@ fn linked_persons_borne_par_la_limite() {
     let valeur = linked_persons(&base.base, &args).unwrap();
     assert_eq!(valeur["personnes"].as_array().unwrap().len(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// compare_person (phase 3b) : les garde-fous, sans jamais toucher le réseau
+// ---------------------------------------------------------------------------
+
+/// Client de test : coffre en mémoire vide, URLs factices. `resume()`
+/// retourne Ok(false) sans aucun accès réseau (aucun jeton).
+fn client_sans_session() -> Client {
+    Client::with(
+        "https://exemple.invalid",
+        "https://exemple.invalid",
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+        Box::new(crate::connectors::MemoryVault::new()),
+    )
+}
+
+fn args_personne(id: i64) -> Option<JsonObject> {
+    serde_json::json!({"personne_id": id}).as_object().cloned()
+}
+
+#[test]
+fn compare_person_exige_un_identifiant() {
+    let base = BaseJetable::nouvelle();
+    let erreur = compare_person_avec_client(&base.base, &None, &mut client_sans_session())
+        .unwrap_err();
+    assert!(format!("{erreur:#}").contains("personne_id"));
+}
+
+#[test]
+fn compare_person_refuse_si_synchronisation_en_cours() {
+    for statut in ["RUNNING", "QUEUED"] {
+        let base = BaseJetable::nouvelle();
+        base.parametre("connecteur.filae.statut", statut);
+        base.parametre("filae.personne.1", "guid-jean");
+        let erreur = compare_person_avec_client(
+            &base.base,
+            &args_personne(1),
+            &mut client_sans_session(),
+        )
+        .unwrap_err();
+        let message = format!("{erreur:#}");
+        assert!(
+            message.contains("synchronisation Filae en cours"),
+            "statut {statut} : {message}"
+        );
+    }
+}
+
+#[test]
+fn compare_person_refuse_si_personne_non_liee() {
+    let base = BaseJetable::nouvelle();
+    let erreur = compare_person_avec_client(
+        &base.base,
+        &args_personne(42),
+        &mut client_sans_session(),
+    )
+    .unwrap_err();
+    assert!(format!("{erreur:#}").contains("non liée à Filae"));
+}
+
+#[test]
+fn compare_person_refuse_sans_session_sans_reseau() {
+    // Personne liée, synchro idle, mais coffre vide : resume() rend Ok(false)
+    // SANS accès réseau — le refus doit être propre et immédiat.
+    let base = BaseJetable::nouvelle();
+    base.personne(1, "Jean NOIRJEAN");
+    base.parametre("filae.personne.1", "guid-jean");
+    let erreur = compare_person_avec_client(
+        &base.base,
+        &args_personne(1),
+        &mut client_sans_session(),
+    )
+    .unwrap_err();
+    let message = format!("{erreur:#}");
+    assert!(
+        message.contains("session Filae absente ou expirée"),
+        "{message}"
+    );
+}

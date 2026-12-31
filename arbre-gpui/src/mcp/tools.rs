@@ -55,7 +55,7 @@ fn text_arg(args: &Option<JsonObject>, key: &str) -> Result<String> {
     clean_text(raw)
 }
 
-fn id_arg(args: &Option<JsonObject>, key: &str) -> Result<i64> {
+pub(crate) fn id_arg(args: &Option<JsonObject>, key: &str) -> Result<i64> {
     args.as_ref()
         .and_then(|args| args.get(key))
         .and_then(Value::as_i64)

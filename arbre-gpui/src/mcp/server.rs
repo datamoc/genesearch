@@ -117,6 +117,11 @@ fn definitions() -> Vec<Tool> {
             "Personnes liées à Filae (GUID distant) avec leur nom local. Lecture locale (parametres).",
             schema(json!({ "limite": schema_limite() }), &[]),
         ),
+        Tool::new(
+            "filae_compare_person",
+            "Compare une personne liée avec sa fiche Filae distante (réseau, session reprise du coffre Windows). Refuse si une synchronisation tourne dans l'application ou si la session est absente.",
+            schema(json!({ "personne_id": { "type": "integer" } }), &["personne_id"]),
+        ),
         // ---- Outils d'écriture (phases 2/2b) : droit permanent par agent ----
         Tool::new(
             "enregistrer_lecture",
@@ -185,6 +190,7 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "search_research_log" => tools::search_research_log(db_path, args),
         "filae_sync_state" => filae_tools::sync_state(db_path, args),
         "filae_linked_persons" => filae_tools::linked_persons(db_path, args),
+        "filae_compare_person" => filae_tools::compare_person(db_path, args),
         autre => return Err(format!("outil inconnu : {autre}")),
     };
     resultat.map_err(|erreur| format!("{erreur:#}"))

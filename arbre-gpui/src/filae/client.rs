@@ -337,13 +337,15 @@ impl Client {
     /// Envoie une image de document pour une personne :
     /// POST /api2/tree/media/content (multipart/form-data, champ `files`)
     /// avec les paramètres de requête filaeDocId, linkedEventId et
-    /// isProfilePhoto — scripts/filae-api.md §3.4.
+    /// isProfilePhoto — scripts/filae-api.md §3.4. `linked_event_id` est
+    /// l'identifiant NUMÉRIQUE de l'événement (un guid est refusé en 400,
+    /// validé en réel le 31/12/2026).
     /// C'est un transfert de document (un envoi) : cadencé par `wait_document`.
     /// Retourne la réponse de Filae (`items[0].inputId` identifie le média).
     pub fn upload_media(
         &mut self,
         person_guid: &str,
-        linked_event_id: Option<&str>,
+        linked_event_id: Option<i64>,
         is_profile_photo: bool,
         filename: &str,
         content_type: &str,
@@ -424,13 +426,20 @@ impl Client {
     }
 
     fn json(&mut self, mut response: Response<Body>) -> Outcome<Value> {
-        self.check(&response)?;
+        // Corps lu avant le statut : les erreurs 4xx de Filae expliquent leur
+        // refus dans le corps, et ce texte aide au diagnostic.
+        let anti_theft = response
+            .headers()
+            .get("x-anti-theft-level")
+            .is_some_and(|level| level != "0");
+        let status = response.status().as_u16();
         let text = response
             .body_mut()
             .with_config()
             .limit(MAX_BODY)
             .read_to_string()
             .map_err(network)?;
+        self.check_status(status, anti_theft, &text)?;
         if text.trim_start().starts_with('<') {
             return Err(self.stop("Filae a répondu par une page de contrôle."));
         }
@@ -439,20 +448,31 @@ impl Client {
     }
 
     fn check(&mut self, response: &Response<Body>) -> Outcome<()> {
-        let warned = response
+        let anti_theft = response
             .headers()
             .get("x-anti-theft-level")
             .is_some_and(|level| level != "0");
-        if warned {
+        self.check_status(response.status().as_u16(), anti_theft, "")
+    }
+
+    fn check_status(&mut self, status: u16, anti_theft: bool, corps: &str) -> Outcome<()> {
+        if anti_theft {
             return Err(self.stop("Filae signale une utilisation inhabituelle du compte."));
         }
-        match response.status().as_u16() {
+        match status {
             401 => {
                 self.access = None;
                 Err(Failure::SignedOut)
             }
             403 | 429 => Err(self.stop("Filae a refusé la demande.")),
-            status @ 400.. => Err(Failure::Other(format!("Erreur {status} de Filae."))),
+            status @ 400.. => {
+                let extrait: String = corps.trim().chars().take(300).collect();
+                if extrait.is_empty() {
+                    Err(Failure::Other(format!("Erreur {status} de Filae.")))
+                } else {
+                    Err(Failure::Other(format!("Erreur {status} de Filae : {extrait}")))
+                }
+            }
             _ => Ok(()),
         }
     }

@@ -62,6 +62,13 @@ impl RemoteEvent {
     pub fn event_guid(&self) -> Option<&str> {
         self.raw["eventGuid"].as_str()
     }
+
+    /// The numeric Filae event id (`id`) — the form `linkedEventId` expects
+    /// on media upload (validated live on 2026-12-31: a guid is refused with
+    /// HTTP 400, see scripts/filae-api.md §3.4).
+    pub fn event_id(&self) -> Option<i64> {
+        self.raw["id"].as_i64()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -142,7 +142,7 @@ Autres endpoints du viewer repérés dans le bundle (non testés) :
 | Endpoint | Rôle |
 |---|---|
 | `POST /api2/tree/event/event` | Écrire UN événement (date/lieu) — déjà implémenté (`filae::write_event`, création si absent, sauf mariage qui exige la famille). Corps préparé par `prepare_change` : `FilaeDocId`, `EventType`, `GedcomDate`, `PlaceName`, `Description`, `Tags`, `Participants`, + `EventGuid`/`FamilyGuid`/`GeonameId` si l'événement existe. |
-| `POST /api2/tree/media/content?filaeDocId={personne}&linkedEventId={événement}&isProfilePhoto={bool}` | **Upload d'une image de document** : `multipart/form-data`, champ **`files`** (le fichier), réponse `{"items":[{"inputId":…}]}`. Implémenté (`Client::upload_media`, cadencé `wait_document` car c'est un envoi de document). Identifié dans le bundle JS (fonction d'upload du dialogue « Photos ou fichiers »). |
+| `POST /api2/tree/media/content?filaeDocId={personne}&linkedEventId={événement}&isProfilePhoto={bool}` | **Upload d'une image de document** : `multipart/form-data`, champ **`files`** (le fichier). **`linkedEventId` = identifiant NUMÉRIQUE de l'événement** (champ `id` de `tree/event/by-person`) — un guid y est refusé (HTTP 400, erreur de validation .NET nommant le paramètre) ; validé en réel le 31/12/2026 (naissance de Simon PERQUIN #48, événement 5555147724). Réponse réelle : `{"items":[{"outputId":"<mediaGuid>","inputId":"<nom du fichier>","ok":true}],"ok":true}` ; le média créé lie l'événement par `events:[{"eventId":<id numérique>}]`. Implémenté (`Client::upload_media`, cadencé `wait_document`). Les erreurs 4xx expliquent leur refus dans le corps JSON — le client l'affiche désormais dans le message d'erreur. |
 | `POST /api2/tree/media/media` | `addMedia` — métadonnées d'un média (corps JSON inconnu, TODO). |
 | `POST /api2/searchResult/AddActToArchive` | Attacher un acte Filae **existant** à une personne. Corps découvert : `{filaeDocIdPerson, isSource, isForCensus, mergeMode, actId?, baseType?}`. |
 | `POST /api2/searchResult/RemoveActFromArchive` | Retirer un acte de l'archive d'une personne. |
@@ -362,3 +362,11 @@ Conséquences pour tout utilisateur de cette API :
   `isSource` d'un média uploadé, la forme de `media.events` et les corps de
   confirm/reject. **Aucun envoi réel n'a été fait** : tout test réel exigera ton feu
   vert, le journal et la cadence.
+- 31/12/2026 (matin, **validation en réel** avec l'accord de Michel, journal 10:25-10:50) :
+  envoi complet réussi sur la naissance de Simon PERQUIN #48 — valeur 21 SEP → 21 AUG 1834
+  (`tree/event/event`) puis image de l'acte n° 38 du 21/08/1834 uploadée liée à l'événement.
+  Leçons : `linkedEventId` exige l'**id numérique** de l'événement (un guid → HTTP 400 avec
+  corps JSON explicite) ; la réponse d'upload porte `outputId` (mediaGuid), `inputId`
+  (nom du fichier) et `ok` ; le média créé lie l'événement par `events:[{"eventId":<id>}]` ;
+  les erreurs 4xx expliquent leur refus dans le corps (le client Rust l'affiche désormais).
+  Reste inconnu : corps d'`addMedia`, marquage `isSource`, corps de confirm/reject.

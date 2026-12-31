@@ -276,7 +276,7 @@ pub fn send_document(
     person: PersonId,
     remote_id: &str,
     file_path: &Path,
-    linked_event_id: Option<&str>,
+    linked_event_id: Option<i64>,
 ) -> Result<Value> {
     ensure!(
         may_be_sent(tree, person),
@@ -330,9 +330,9 @@ pub fn send_event_and_document(
         .events
         .iter()
         .find(|event| event.kind == line.kind && words(&event.date, &event.place) == change.after)
-        .and_then(|event| event.event_guid().map(str::to_string))
+        .and_then(|event| event.event_id())
         .context("Événement introuvable sur Filae après l'envoi.")?;
-    send_document(client, db_path, tree, person, remote_id, file_path, Some(&event_id))
+    send_document(client, db_path, tree, person, remote_id, file_path, Some(event_id))
 }
 
 /// The documents attached to one person: `tree/media/by-person`, paged.
@@ -427,15 +427,17 @@ struct ResolvedImage {
 /// Filae une image qu'il a déjà. Liste les médias de la personne et retourne
 /// true si l'un porte le même acte (`acteId`), la même page (`pageId`,
 /// dernier segment de `fileName`) ou est lié au même événement (`event_id`,
-/// forme défensive à valider sur capture réelle). Sans aucune identité
-/// fournie, toute image déjà présente chez Filae bloque l'envoi (prudent).
+/// identifiant NUMÉRIQUE — forme validée sur capture réelle le 31/12/2026 :
+/// les médias lient leurs événements par `eventId` numérique ; la comparaison
+/// par guid reste défensive). Sans aucune identité fournie, toute image déjà
+/// présente chez Filae bloque l'envoi (prudent).
 /// **À appeler impérativement avant tout envoi d'image.**
 pub fn filae_has_image(
     client: &mut Client,
     person_guid: &str,
     act_id: Option<&str>,
     page_id: Option<&str>,
-    event_id: Option<&str>,
+    event_id: Option<i64>,
 ) -> Result<bool, Failure> {
     let items = list_media(client, person_guid)?;
     if act_id.is_none() && page_id.is_none() && event_id.is_none() {
@@ -459,14 +461,15 @@ pub fn filae_has_image(
             }
         }
         if let Some(event_id) = event_id {
+            let guid = event_id.to_string();
             let linked = item["events"]
                 .as_array()
                 .map(|events| {
                     events.iter().any(|entry| {
-                        entry["id"].as_str() == Some(event_id)
-                            || entry["eventGuid"].as_str() == Some(event_id)
-                            || entry["eventId"].as_str() == Some(event_id)
-                            || entry.as_str() == Some(event_id)
+                        entry["id"].as_i64() == Some(event_id)
+                            || entry["eventId"].as_i64() == Some(event_id)
+                            || entry["eventGuid"].as_str() == Some(guid.as_str())
+                            || entry.as_str() == Some(guid.as_str())
                     })
                 })
                 .unwrap_or(false);
@@ -1257,7 +1260,7 @@ mod tests {
         });
         let mut client = signed_in_client(&address, Duration::ZERO);
         let answer = client
-            .upload_media(ID, Some("EVT-1"), false, "acte de décès.jpg", "image/jpeg", b"JPEGDATA-123")
+            .upload_media(ID, Some(101), false, "acte de décès.jpg", "image/jpeg", b"JPEGDATA-123")
             .unwrap();
         assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
         let seen = seen.lock().unwrap();
@@ -1267,7 +1270,7 @@ mod tests {
             .expect("requête d'upload");
         assert!(upload.contains(&format!("filaeDocId={ID}")));
         assert!(upload.contains("isProfilePhoto=false"));
-        assert!(upload.contains("linkedEventId=EVT-1"));
+        assert!(upload.contains("linkedEventId=101"));
         assert!(upload.contains("multipart/form-data; boundary="));
         assert!(upload.contains("name=\"files\"; filename=\"acte de d_c_s.jpg\""));
         assert!(upload.contains("Content-Type: image/jpeg"));
@@ -1301,25 +1304,25 @@ mod tests {
         assert!(send_document(&mut client, &database, &tree, 2, OTHER, &file, None).is_err());
         assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
 
-        // Unicité : Filae a déjà une image liée à EVT-1 → rien n'est envoyé.
+        // Unicité : Filae a déjà une image liée à l'événement 101 → rien n'est envoyé.
         *media_json.lock().unwrap() =
-            r#"[{"mediaGuid":"M-1","title":"Acte","events":[{"id":"EVT-1"}]}]"#.to_string();
-        let error = send_document(&mut client, &database, &tree, 1, ID, &file, Some("EVT-1"))
+            r#"[{"mediaGuid":"M-1","title":"Acte","events":[{"eventId":101}]}]"#.to_string();
+        let error = send_document(&mut client, &database, &tree, 1, ID, &file, Some(101))
             .unwrap_err();
         assert!(error.to_string().contains("déjà une image"));
         assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
 
-        // Chemin nominal : aucune image chez Filae → upload lié à EVT-2.
+        // Chemin nominal : aucune image chez Filae → upload lié à l'événement 102.
         *media_json.lock().unwrap() = "[]".to_string();
         let answer =
-            send_document(&mut client, &database, &tree, 1, ID, &file, Some("EVT-2")).unwrap();
+            send_document(&mut client, &database, &tree, 1, ID, &file, Some(102)).unwrap();
         assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
         let seen = seen.lock().unwrap();
         let upload = seen
             .iter()
             .find(|r| r.starts_with("POST /api2/tree/media/content"))
             .expect("upload");
-        assert!(upload.contains("linkedEventId=EVT-2"));
+        assert!(upload.contains("linkedEventId=102"));
         assert!(upload.contains("filename=\"acte.jpg\""));
         drop(seen);
         let logged: i64 = Connection::open(&database)
@@ -1355,7 +1358,7 @@ mod tests {
                 } else {
                     json_body(
                         r#"[{"type":"DEAT","dateText":"15 OCT 1814","relation":"Sujet",
-                             "eventGuid":"EVT-1","place":{"FullName":"Bourg, France"}}]"#,
+                             "id":101,"eventGuid":"EVT-1","place":{"FullName":"Bourg, France"}}]"#,
                     )
                 };
             }
@@ -1403,7 +1406,7 @@ mod tests {
             .expect("envoi du document");
         assert!(event_pos < upload_pos, "l'événement part avant le document");
         let upload = &seen[upload_pos];
-        assert!(upload.contains("linkedEventId=EVT-1"));
+        assert!(upload.contains("linkedEventId=101"));
         // Le corps de l'événement créé porte la date et le lieu locaux.
         let event = &seen[event_pos];
         assert!(event.contains("15 OCT 1814") && event.contains("Bourg, France"));

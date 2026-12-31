@@ -483,10 +483,7 @@ impl GenealogyApp {
                 );
             }
             SendTarget::Line(line) => {
-                let event_id = line
-                    .remote
-                    .as_ref()
-                    .and_then(|event| event.event_guid().map(str::to_string));
+                let event_id = line.remote.as_ref().and_then(|event| event.event_id());
                 self.filae_run(
                     "Envoi du document…",
                     cx,
@@ -500,7 +497,7 @@ impl GenealogyApp {
                             person,
                             &remote_id,
                             &path,
-                            event_id.as_deref(),
+                            event_id,
                         )
                         .map_err(|error| Failure::Other(format!("{error:#}")))
                     },

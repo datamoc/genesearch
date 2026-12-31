@@ -117,6 +117,21 @@ l'acte du registre, il faut naviguer dans le viewer (previousPageId/nextPageId).
 L'URL du viewer web se construit depuis les champs du média (§4.6) :
 `/viewer?filaeDocId={linkedPersonGuid}&idActe={acteId}&baseType={baseTypeId}&withImage=true`.
 
+Constats du 31/12/2026 (matin, sur la suggestion ARCHIVE de Simon PERQUIN #48) :
+- `documentPageDetails` renvoie aussi **`zones`** : les lignes indexées de la page, chacune avec
+  son `acteId`, son `filaeDocId` (personne dans l'acte), nom/prénom et boîte englobante.
+- **Une suggestion ARCHIVE ne pointe pas forcément vers l'acte du registre** : son
+  `sourceActGuid`/`pageGuid` peuvent désigner une **ligne de table décennale** (l'`acteId` de la
+  suggestion est celui de la zone de la table). Télécharger « l'acte suggéré » par `pageGuid`
+  donne donc la page de table — à vérifier visuellement avant tout usage comme preuve ou envoi.
+- Recherche de personnes par nom dans les suggestions :
+  `GET /api2/suggestions/tree/persons?LastNameOrSosa={nom}&FirstName={prénom}&Status={statut}&...&treeGuid={gedcomId}`.
+  `Status=None` = suggestions en attente seulement ; `Status=Accepted` retrouve les personnes
+  déjà traitées (utile pour retrouver un `filaeDocId` connu) ; toute autre valeur → HTTP 400.
+- archives57.com est derrière **Anubis** (anti-bot « Making sure you're not a bot ») : les images
+  des registres AD Moselle ne se téléchargent que par le navigateur de l'utilisateur ; ne jamais
+  contourner (règle du skill).
+
 Autres endpoints du viewer repérés dans le bundle (non testés) :
 `/api2/searchResult/resolveViewToken` (GET), `/api2/searchResult/guestViewerDetails` (GET),
 `/api2/searchResult/pagePreviewImage` (GET), `/api2/searchResult/ActDetails` (POST),

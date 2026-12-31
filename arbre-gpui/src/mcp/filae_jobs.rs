@@ -38,7 +38,7 @@ use serde_json::{Value, json};
 use crate::connectors::{JobId, JobSnapshot, Site, SyncStatus, jobs, load_path};
 use crate::filae::sync;
 use crate::filae::{Client, SyncProgress};
-use crate::mcp::filae_operations;
+use crate::mcp::{fichier_preuve, filae_operations};
 use crate::mcp::tools;
 
 /// Outils de jobs exposés — ce sont des outils d'ÉCRITURE (droits d'agent).
@@ -87,22 +87,15 @@ impl DemandeJob {
     }
 }
 
-/// Lit le paramètre `fichier` : chemin borné (500 caractères) pointant sur un
-/// fichier existant — vérifié dès la préparation pour échouer avant la modale.
+/// Lit le paramètre `fichier`, sans toucher au disque : son existence et son
+/// emplacement ne sont vérifiés qu'une fois l'agent autorisé (`executer`).
 fn lire_fichier(args: &Option<JsonObject>) -> Result<String> {
     let brut = args
         .as_ref()
         .and_then(|a| a.get("fichier"))
         .and_then(Value::as_str)
         .with_context(|| "paramètre texte requis : fichier")?;
-    let chemin = brut.trim();
-    if chemin.is_empty() || chemin.chars().count() > 500 {
-        bail!("paramètre fichier vide ou trop long (max 500 caractères)");
-    }
-    if !Path::new(chemin).is_file() {
-        bail!("fichier introuvable : {chemin}");
-    }
-    Ok(chemin.to_string())
+    fichier_preuve::verifier_syntaxe(brut)
 }
 
 /// Valide les paramètres d'un outil de job. Aucun effet de bord.
@@ -200,6 +193,9 @@ pub fn executer(db_path: &Path, demande: &DemandeJob) -> Result<Value> {
     match &demande.params {
         Params::Annulation { job_id } => annuler(*job_id),
         params => {
+            if let Params::Envoi { fichier, .. } = params {
+                fichier_preuve::resoudre(db_path, fichier)?;
+            }
             let job_id = enfiler(params)?;
             demarrer_worker(db_path.to_path_buf());
             let (operation, force) = match params {

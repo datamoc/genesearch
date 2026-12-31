@@ -202,18 +202,17 @@ fn preparer_envoi_exige_ses_parametres() {
         )
         .is_err()
     );
-    // Fichier inexistant : refus dès la préparation (avant la modale).
-    assert!(
-        preparer(
-            "filae_job_start",
-            &args(json!({
-                "operation": "envoyer_evenement_document",
-                "personne_id": 1, "evenement_id": 10,
-                "fichier": "C:/inexistant/acte.jpg"
-            }))
-        )
-        .is_err()
-    );
+    // Fichier hors de travail/ : refus à l'exécution, sans mise en file.
+    let demande = preparer(
+        "filae_job_start",
+        &args(json!({
+            "operation": "envoyer_evenement_document",
+            "personne_id": 1, "evenement_id": 10,
+            "fichier": "C:/inexistant/acte.jpg"
+        })),
+    )
+    .unwrap();
+    assert!(executer(Path::new("inutilise.db"), &demande).is_err());
 }
 
 #[test]

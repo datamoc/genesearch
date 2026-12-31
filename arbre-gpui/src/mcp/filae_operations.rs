@@ -8,10 +8,11 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::filae::sync::{self, send_event_and_document};
-use crate::filae::{Client, compare, load_links, read_sheet};
+use crate::filae::{Client, compare, load_links, may_be_sent, read_sheet};
+use crate::mcp::fichier_preuve;
 use crate::model::Tree;
 
 /// Envoie la valeur d'un événement local PUIS son document à Filae, via
@@ -25,11 +26,17 @@ pub fn envoyer_evenement_document(
     evenement_id: i64,
     fichier: &str,
 ) -> Result<String> {
+    // Revérifié ici : le fichier a pu changer pendant l'attente en file.
+    let chemin = fichier_preuve::resoudre(db_path, fichier)?;
     let liens = load_links(db_path)?;
     let Some(remote_id) = liens.get(&personne_id) else {
         bail!("personne #{personne_id} non liée à Filae");
     };
     let tree = Tree::load(db_path).context("chargement de l'arbre local")?;
+    ensure!(
+        may_be_sent(&tree, personne_id),
+        "personne #{personne_id} : elle ne doit pas quitter la base (porte vie privée)"
+    );
     let fiche = read_sheet(client, remote_id)
         .map_err(|erreur| anyhow!("lecture de la fiche Filae : {erreur}"))?;
     let lignes = compare(&tree, personne_id, &fiche);
@@ -48,10 +55,10 @@ pub fn envoyer_evenement_document(
         personne_id,
         remote_id,
         ligne,
-        Path::new(fichier),
+        &chemin,
     )?;
     let input_id = reponse["items"][0]["inputId"].as_str().unwrap_or("?");
-    let nom_fichier = Path::new(fichier)
+    let nom_fichier = chemin
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| fichier.to_string());

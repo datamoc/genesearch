@@ -11,6 +11,7 @@ pub mod approbation;
 pub mod auth;
 pub mod droits;
 pub mod ecriture;
+pub mod fichier_preuve;
 pub mod filae;
 pub mod filae_jobs;
 pub mod filae_operations;

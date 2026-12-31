@@ -693,6 +693,11 @@ pub fn send_event_and_document(
     line: &Line,
     file_path: &Path,
 ) -> Result<Value> {
+    // Avant tout échange : `write_event` envoie déjà des données à Filae.
+    ensure!(
+        may_be_sent(tree, person),
+        "Cette personne ne doit pas quitter la base (porte vie privée)."
+    );
     let sheet = read_sheet(client, remote_id).map_err(|failure| anyhow!(failure.to_string()))?;
     let change = prepare_change(&sheet, line)?;
     write_event(client, &change).map_err(|failure| anyhow!(failure.to_string()))?;
@@ -2020,6 +2025,36 @@ mod tests {
             .count()
             >= 2);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn send_event_and_document_refuses_a_private_person_before_any_request() {
+        let (listener, address) = bind();
+        let (_, seen) = serve(listener, |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            json_body("[]")
+        });
+        let (folder, database) = sample("sendprivate");
+        let tree = Tree::load(&database).unwrap();
+        let file = folder.join("acte.jpg");
+        std::fs::write(&file, b"\xff\xd8image").unwrap();
+        let mut client = signed_in_client(&address, Duration::ZERO);
+        let line = Line {
+            kind: "naissance",
+            local: Some(LocalEvent {
+                id: 12,
+                date: "1950".to_string(),
+                place: "Bourg, France".to_string(),
+            }),
+            remote: None,
+        };
+        // Personne 2 « Luc RECENT », né en 1950 : potentiellement vivant.
+        let erreur =
+            send_event_and_document(&mut client, &database, &tree, 2, ID, &line, &file).unwrap_err();
+        assert!(erreur.to_string().contains("porte vie privée"));
+        assert!(!seen.lock().unwrap().iter().any(|request| request.contains("/api2/")));
     }
 
     #[test]

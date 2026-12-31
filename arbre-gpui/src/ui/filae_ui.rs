@@ -498,6 +498,7 @@ impl GenealogyApp {
                             &remote_id,
                             &path,
                             event_id,
+                            false,
                         )
                         .map_err(|error| Failure::Other(format!("{error:#}")))
                     },

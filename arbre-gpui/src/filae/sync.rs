@@ -268,6 +268,11 @@ fn log_research(db_path: &Path, query: &str, result: &str) -> Result<()> {
 /// événement. Applique la porte vie privée puis la règle d'unicité (ne jamais
 /// envoyer une image que Filae a déjà — `filae_has_image`), puis l'upload
 /// cadencé (`wait_document`) et une ligne `research_log`.
+/// `additional_page` assouplit l'unicité côté événement : vrai quand il
+/// s'agit d'une PAGE SUPPLÉMENTAIRE d'un acte dont une première page est déjà
+/// chez Filae (actes de plusieurs vues — décision de Michel du 31/12/2026 :
+/// deux pages d'un même acte peuvent coexister sur le même événement). Le
+/// défaut strict reste la règle pour tout le reste.
 /// Retourne la réponse de Filae (`items[0].inputId` identifie le média).
 pub fn send_document(
     client: &mut Client,
@@ -277,14 +282,20 @@ pub fn send_document(
     remote_id: &str,
     file_path: &Path,
     linked_event_id: Option<i64>,
+    additional_page: bool,
 ) -> Result<Value> {
     ensure!(
         may_be_sent(tree, person),
         "Cette personne ne doit pas quitter la base (porte vie privée)."
     );
-    if filae_has_image(client, remote_id, None, None, linked_event_id)
-        .map_err(|failure| anyhow!(failure.to_string()))?
-    {
+    let blocked = if additional_page && linked_event_id.is_some() {
+        // Page supplémentaire d'un même acte : l'utilisateur l'assume.
+        false
+    } else {
+        filae_has_image(client, remote_id, None, None, linked_event_id)
+            .map_err(|failure| anyhow!(failure.to_string()))?
+    };
+    if blocked {
         bail!("Filae a déjà une image pour cette personne ou cet événement : rien n'est envoyé.");
     }
     let bytes = std::fs::read(file_path)
@@ -332,7 +343,7 @@ pub fn send_event_and_document(
         .find(|event| event.kind == line.kind && words(&event.date, &event.place) == change.after)
         .and_then(|event| event.event_id())
         .context("Événement introuvable sur Filae après l'envoi.")?;
-    send_document(client, db_path, tree, person, remote_id, file_path, Some(event_id))
+    send_document(client, db_path, tree, person, remote_id, file_path, Some(event_id), false)
 }
 
 /// The documents attached to one person: `tree/media/by-person`, paged.
@@ -1301,13 +1312,13 @@ mod tests {
         let mut client = signed_in_client(&address, Duration::ZERO);
 
         // Porte vie privée : Luc RÉCENT (né 1950) ne part jamais.
-        assert!(send_document(&mut client, &database, &tree, 2, OTHER, &file, None).is_err());
+        assert!(send_document(&mut client, &database, &tree, 2, OTHER, &file, None, false).is_err());
         assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
 
         // Unicité : Filae a déjà une image liée à l'événement 101 → rien n'est envoyé.
         *media_json.lock().unwrap() =
             r#"[{"mediaGuid":"M-1","title":"Acte","events":[{"eventId":101}]}]"#.to_string();
-        let error = send_document(&mut client, &database, &tree, 1, ID, &file, Some(101))
+        let error = send_document(&mut client, &database, &tree, 1, ID, &file, Some(101), false)
             .unwrap_err();
         assert!(error.to_string().contains("déjà une image"));
         assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
@@ -1315,16 +1326,16 @@ mod tests {
         // Chemin nominal : aucune image chez Filae → upload lié à l'événement 102.
         *media_json.lock().unwrap() = "[]".to_string();
         let answer =
-            send_document(&mut client, &database, &tree, 1, ID, &file, Some(102)).unwrap();
+            send_document(&mut client, &database, &tree, 1, ID, &file, Some(102), false).unwrap();
         assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
-        let seen = seen.lock().unwrap();
-        let upload = seen
+        let requests = seen.lock().unwrap();
+        let upload = requests
             .iter()
             .find(|r| r.starts_with("POST /api2/tree/media/content"))
             .expect("upload");
         assert!(upload.contains("linkedEventId=102"));
         assert!(upload.contains("filename=\"acte.jpg\""));
-        drop(seen);
+        drop(requests);
         let logged: i64 = Connection::open(&database)
             .unwrap()
             .query_row(
@@ -1334,6 +1345,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(logged, 1);
+
+        // Page supplémentaire d'un même acte (décision de Michel du 31/12/2026) :
+        // l'événement a déjà un média lié, mais additional_page l'autorise.
+        *media_json.lock().unwrap() =
+            r#"[{"mediaGuid":"M-1","title":"Acte p.1","events":[{"eventId":101}]}]"#.to_string();
+        let answer =
+            send_document(&mut client, &database, &tree, 1, ID, &file, Some(101), true).unwrap();
+        assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("POST /api2/tree/media/content"))
+            .count()
+            >= 2);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -370,3 +370,9 @@ Conséquences pour tout utilisateur de cette API :
   (nom du fichier) et `ok` ; le média créé lie l'événement par `events:[{"eventId":<id>}]` ;
   les erreurs 4xx expliquent leur refus dans le corps (le client Rust l'affiche désormais).
   Reste inconnu : corps d'`addMedia`, marquage `isSource`, corps de confirm/reject.
+- 31/12/2026 (fin de matinée, accord de Michel) : **actes en plusieurs vues** — l'acte de
+  mariage n° 1 du 07/01/1860 de Simon PERQUIN #48 span deux vues (198 + 197) ; les deux ont
+  été uploadées liées au même événement (nbMedia:2). L'unicité côté envoi est assouplie de
+  façon **opt-in** : paramètre `additional_page` sur `send_document` (défaut strict inchangé),
+  qui saute le contrôle « l'événement a déjà un média » quand l'utilisateur assume une page
+  supplémentaire d'un même acte. `RemoteEvent::event_guid()` retiré (plus utilisé).

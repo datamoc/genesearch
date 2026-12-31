@@ -6,8 +6,8 @@ L’application utilise ces fichiers uniquement localement. Elle n’envoie ni l
 
 - Fichiers : `FR.zip`, `FR.txt` et `readme.txt`.
 - Source officielle : <https://download.geonames.org/export/dump/FR.zip>
-- Taille de l’archive téléchargée : 7 315 552 octets ; `FR.txt` extrait : 25 440 463 octets.
-- Date du fichier serveur : 24 décembre 2026.
+- Taille de l’archive téléchargée : 7 316 912 octets ; `FR.txt` extrait : 25 445 502 octets.
+- Date du fichier serveur : 31 décembre 2026.
 - Auteur : **GeoNames**, <https://www.geonames.org/>.
 - Licence : **Creative Commons Attribution 4.0 International (CC BY 4.0)**, <https://creativecommons.org/licenses/by/4.0/>.
 - Les données sont fournies « telles quelles », sans garantie d’exactitude, d’actualité ou d’exhaustivité.

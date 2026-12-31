@@ -231,7 +231,7 @@ cargo run -- --check
 
 Le contrôle indique les totaux de toutes les lignes, puis les sous-ensembles réellement analysés : événements rattachés à une personne et relations parent/conjoint aux extrémités valides. Chaque couverture distingue A/B/C, niveau non reconnu et sans preuve courante. Il affiche aussi les alertes de cohérence, les géodonnées hors ligne et les correspondances de lieux. Ces compteurs sont des instantanés et dépendent du contenu de la base au moment de l’exécution.
 
-## Serveur MCP (phase 1 : lecture seule)
+## Serveur MCP (phases 1 et 2 : lecture + écriture approuvée)
 
 Quand l’application tourne avec une base ouverte, un serveur **MCP** (Model Context
 Protocol) démarre en tâche de fond sur `http://127.0.0.1:8765/mcp` (port modifiable par
@@ -264,8 +264,33 @@ Exemple de configuration client (fichier `mcp.json` de type « streamable HTTP �
 ```
 
 Le jeton se lit dans le fichier `arbre-gpui.mcp-token` à côté de `arbre.db`.
-Phase 2 (prévue) : outils d’écriture conditionnés à une approbation dans l’UI +
-sauvegarde ; phase 3 : opérations du connecteur.
+
+### Phase 2 : outils d’écriture conditionnés à une approbation dans l’UI
+
+Trois outils d’écriture sont exposés en plus des outils de lecture :
+`enregistrer_lecture` (source + lecture + cibles person/events),
+`ajouter_affirmation` (claim, certitude A/B/C — la certitude **A** « acte lu »
+est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
+`research_log`).
+
+Le flux d’une écriture est le suivant :
+
+1. **Préparation sans effet de bord** : les paramètres sont validés et bornés
+   (textes bornés, listes ≤ 50 identifiants, exactement une source…) ; aucun
+   accès à la base n’a lieu à cette étape.
+2. **Approbation explicite** : une modale « Approbation MCP requise » s’ouvre
+   dans l’application avec le résumé de l’opération ; l’appel MCP reste en
+   attente jusqu’au clic **Approuver** / **Refuser** (180 s max, au-delà
+   l’écriture est abandonnée). Rien n’est écrit sans décision de
+   l’utilisateur devant l’écran.
+3. **Exécution sécurisée** : verrou Windows « un seul writer » sur la base
+   (miroir du verrou Python du socle, refus si un autre processus écrit),
+   **sauvegarde horodatée** dans `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db`,
+   transaction unique, validation explicite des références (le schéma n’a pas
+   de contraintes de clé étrangère), puis entrée `research_log` traçant
+   l’écriture MCP approuvée. Le chemin de la sauvegarde est retourné au client.
+
+Phase 3 (prévue) : opérations du connecteur.
 
 ## Tests et vérifications
 
@@ -294,7 +319,7 @@ Aucune vue partagée n’est fournie ; les captures et exports peuvent contenir 
 - `src/workshop.rs` : modèle d’atelier qualité (lieux ambigus/non localisés, doublons conservateurs, estimation de vie graphique non certaine) ;
 - `src/enrich.rs` : socle d’enrichissements contextuels optionnels (désactivé par défaut, cache JSON local, garde-fou zéro nom, météo à 3 niveaux) ;
 - `src/model.rs` : chargement SQLite en lecture seule, `parametres.racine_person_id`, relations, recherche et preuves ;
-- `src/mcp/` : serveur MCP phase 1 (lecture seule) — `auth.rs` (jeton), `tools.rs` (outils), `server.rs` (handler rmcp), `http.rs` (axum + transport) ;
+- `src/mcp/` : serveur MCP — `auth.rs` (jeton), `tools.rs` (outils de lecture), `server.rs` (handler rmcp), `http.rs` (axum + transport), `preparation.rs` + `ecriture.rs` (outils d’écriture validés puis exécutés sous verrou avec sauvegarde), `approbation.rs` (file de demandes d’approbation UI), `verrou.rs` (verrou Windows un seul writer) ;
 - `src/view_model.rs` : branches, placement par sous-arbres, indice de preuves, alertes de cohérence, frise, statistiques, fratries, chemins et parenté ;
 - `src/records.rs` : actes lus, année, type et images locales ;
 - `src/geo.rs` : géodonnées locales et correspondances de lieux ;

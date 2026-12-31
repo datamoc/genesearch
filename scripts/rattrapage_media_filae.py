@@ -204,9 +204,9 @@ def main():
         print("sha256 copie:", sha256(copie))
         return 1 if problemes else 0
     if mode == "appliquer":
-        attendu = sys.argv[3].strip()
+        attendu = sys.argv[3].strip().lower()  # PowerShell donne des MAJUSCULES
         with oc.verrou_ecriture(base):
-            reel = sha256(base)
+            reel = sha256(base).lower()
             if reel != attendu:
                 print(f"ABANDON : hash réel {reel} != attendu {attendu}")
                 return 1

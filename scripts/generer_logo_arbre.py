@@ -7,9 +7,11 @@ chacune en deux rameaux — 1 + 3 + 6 = 10 segments. Chaque fourche évoque une
 génération : la métaphore de l'arbre généalogique.
 
 Une seule définition de géométrie produit :
-- `arbre-gpui/assets/logo.svg`   (source vectorielle, relue par les humains ;
-  aussi affichée dans l'application, en-tête de la barre latérale)
+- `arbre-gpui/assets/logo.svg`   (source vectorielle, relue par les humains)
 - `arbre-gpui/assets/logo-256.png` (aperçu)
+- `arbre-gpui/assets/logo-ui.png`  (96 px, embarqué dans l'application via
+  `include_bytes!` — GPUI ne sait peindre un SVG qu'en masque monochrome
+  teinté par la couleur du texte : l'image PNG garde les couleurs du logo)
 - `arbre-gpui/assets/logo.ico`   (icône Windows multi-tailles, entrées PNG)
 
 Les couleurs reprennent la charte de l'application (theme.rs) : fond prune
@@ -147,6 +149,10 @@ def main():
     apercu = dessiner(256, badge=True)
     apercu.save(Sortie / "logo-256.png")
 
+    # Version embarquée dans l'application (barre latérale, 30 px logiques :
+    # 96 px source reste net jusqu'à 300 % de mise à l'échelle Windows).
+    dessiner(96, badge=True).save(Sortie / "logo-ui.png")
+
     tailles = [16, 24, 32, 48, 64, 128, 256]
     images = [(t, dessiner(t, badge=True)) for t in tailles]
     ecrire_ico(Sortie / "logo.ico", images)
@@ -161,7 +167,7 @@ def main():
         x += t * 2 + 10
     planche.save(Sortie / "logo-controle.png")
 
-    print(f"écrit : {Sortie}/logo.svg, logo-256.png, logo.ico, logo-controle.png")
+    print(f"écrit : {Sortie}/logo.svg, logo-256.png, logo-ui.png, logo.ico, logo-controle.png")
     print(f"tailles ICO : {tailles}")
     print(f"segments : {len(SEGMENTS)}")
 

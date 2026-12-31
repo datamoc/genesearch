@@ -64,6 +64,11 @@ CREATE TABLE IF NOT EXISTS evidence (
   notes       TEXT
 );
 
+-- Parcours de l'arbre : parents, enfants et preuves d'un lien sans relire toute la table.
+CREATE INDEX IF NOT EXISTS idx_relations_enfant ON relations(person_b, kind, person_a);
+CREATE INDEX IF NOT EXISTS idx_relations_parent ON relations(person_a, kind, person_b);
+CREATE INDEX IF NOT EXISTS idx_evidence_relation ON evidence(relation_id, certainty);
+
 -- Toutes les recherches, y compris celles qui n'ont rien donné.
 -- Enrichi en v0.10.0 : question_id, operator, repository, scope, query_literal,
 -- spellings, filters, page_range, method, outcome, cost, resume_instructions.

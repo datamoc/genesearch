@@ -2,17 +2,19 @@
 
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
 
-use gpui::{ClipboardItem, Context, Div, Entity, Window, div, prelude::*, px, rgb};
+use gpui::{
+    ClipboardItem, Context, Div, Entity, PathPromptOptions, Window, div, prelude::*, px, rgb,
+};
 use gpui_component::input::{Input, InputState};
 
 use super::{GenealogyApp, theme};
 use crate::{
-    filae::{self, Change, Client, Failure, Line, Sheet},
-    model::PersonId,
+    filae::{self, BatchReport, Change, Client, Failure, Line, Sheet},
+    model::{PersonId, Tree},
 };
 
 const GENEANET: &str = "https://www.geneanet.org/";
@@ -20,6 +22,15 @@ const GENEANET: &str = "https://www.geneanet.org/";
 struct Pending {
     line: Line,
     change: Change,
+}
+
+/// Ce que vise un envoi de document : le changement en attente (la valeur de
+/// l’événement puis le document lié) ou une ligne dont l’événement existe déjà
+/// sur Filae (le document seul, lié à cet événement).
+#[derive(Clone)]
+enum SendTarget {
+    Pending,
+    Line(Line),
 }
 
 pub(super) struct FilaeUi {
@@ -32,6 +43,8 @@ pub(super) struct FilaeUi {
     busy: Option<&'static str>,
     links: HashMap<PersonId, String>,
     sheet: Option<(PersonId, Sheet)>,
+    /// Dernier résumé de synchronisation affiché sous les boutons.
+    last_sync: Option<String>,
     pending: Option<Pending>,
     message: Option<(String, bool)>,
 }
@@ -55,6 +68,7 @@ impl FilaeUi {
             busy: None,
             links: database.map(links).unwrap_or_default(),
             sheet: None,
+            last_sync: None,
             pending: None,
             message: None,
         }
@@ -69,6 +83,17 @@ impl FilaeUi {
 
 fn links(database: &Path) -> HashMap<PersonId, String> {
     filae::load_links(database).unwrap_or_default()
+}
+
+/// Dossier d'arrivée des documents téléchargés : `travail/sources/filae`
+/// à côté de la base, comme les autres sources locales.
+fn filae_documents_folder(database: &Path) -> PathBuf {
+    database
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("travail")
+        .join("sources")
+        .join("filae")
 }
 
 impl GenealogyApp {
@@ -329,6 +354,168 @@ impl GenealogyApp {
         cx.notify();
     }
 
+    /// Compare toutes les fiches reliées avec la base ; rien n'est écrit sur Filae.
+    fn filae_sync_tree(&mut self, cx: &mut Context<Self>) {
+        let Some(database) = self.database_path.clone() else {
+            return;
+        };
+        self.filae_run(
+            "Comparaison des fiches reliées…",
+            cx,
+            move |client| {
+                filae::sync::sync_tree(client, &database)
+                    .map_err(|error| Failure::Other(format!("{error:#}")))
+            },
+            move |app, report: BatchReport, _| {
+                let summary = format!(
+                    "{} fiches lues, {} en échec, {} différentes, {} écartées (vie privée).",
+                    report.read(),
+                    report.failed(),
+                    report.differing(),
+                    report.skipped
+                );
+                app.filae.last_sync = Some(summary.clone());
+                if let Some(database) = &app.database_path {
+                    app.disk_state = crate::services::disk_state(database);
+                }
+                app.filae_tell(summary, false);
+            },
+        );
+    }
+
+    /// Télécharge les documents des fiches reliées, un toutes les 10 secondes.
+    fn filae_sync_documents(&mut self, cx: &mut Context<Self>) {
+        let Some(database) = self.database_path.clone() else {
+            return;
+        };
+        let folder = filae_documents_folder(&database);
+        self.filae_run(
+            "Téléchargement des documents (1 toutes les 10 s)…",
+            cx,
+            move |client| {
+                filae::sync::sync_documents(client, &database, &folder)
+                    .map_err(|error| Failure::Other(format!("{error:#}")))
+            },
+            move |app, report: filae::sync::SyncReport, _| {
+                let summary = format!(
+                    "{} téléchargés, {} déjà en base, {} sans image, {} personnes écartées, {} échecs.",
+                    report.downloaded,
+                    report.already,
+                    report.sans_image,
+                    report.skipped,
+                    report.failed
+                );
+                app.filae.last_sync = Some(summary.clone());
+                if let Some(database) = &app.database_path {
+                    app.disk_state = crate::services::disk_state(database);
+                }
+                app.filae_tell(summary, report.failed > 0);
+            },
+        );
+    }
+
+    /// Choisit un document local puis l'envoie à Filae.
+    fn filae_pick_document(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        target: SendTarget,
+    ) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choisir le document à envoyer à Filae".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |app, _, cx| {
+                app.filae_send_document(path, target, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Envoie le document choisi : avec la valeur de l'événement quand un
+    /// changement est en attente, seul lié à l'événement distant sinon.
+    fn filae_send_document(&mut self, path: PathBuf, target: SendTarget, cx: &mut Context<Self>) {
+        let Some(database) = self.database_path.clone() else {
+            return;
+        };
+        let person = self.current_id;
+        let Some(remote_id) = self.filae.links.get(&person).cloned() else {
+            return;
+        };
+        match target {
+            SendTarget::Pending => {
+                let Some(pending) = self.filae.pending.take() else {
+                    return;
+                };
+                let line = pending.line.clone();
+                self.filae_run(
+                    "Envoi de l’événement et du document…",
+                    cx,
+                    move |client| {
+                        let tree = Tree::load(&database)
+                            .map_err(|error| Failure::Other(format!("{error:#}")))?;
+                        filae::sync::send_event_and_document(
+                            client, &database, &tree, person, &remote_id, &line, &path,
+                        )
+                        .map_err(|error| Failure::Other(format!("{error:#}")))
+                    },
+                    move |app, answer, cx| {
+                        let input = answer["items"][0]["inputId"].as_str().unwrap_or("?");
+                        if let Some(database) = &app.database_path {
+                            app.disk_state = crate::services::disk_state(database);
+                        }
+                        app.filae_tell(
+                            format!("Événement et document envoyés (média {input})."),
+                            false,
+                        );
+                        // Relit la fiche : Filae a le dernier mot.
+                        app.filae_read(cx);
+                    },
+                );
+            }
+            SendTarget::Line(line) => {
+                let event_id = line
+                    .remote
+                    .as_ref()
+                    .and_then(|event| event.event_guid().map(str::to_string));
+                self.filae_run(
+                    "Envoi du document…",
+                    cx,
+                    move |client| {
+                        let tree = Tree::load(&database)
+                            .map_err(|error| Failure::Other(format!("{error:#}")))?;
+                        filae::sync::send_document(
+                            client,
+                            &database,
+                            &tree,
+                            person,
+                            &remote_id,
+                            &path,
+                            event_id.as_deref(),
+                        )
+                        .map_err(|error| Failure::Other(format!("{error:#}")))
+                    },
+                    move |app, answer, _| {
+                        let input = answer["items"][0]["inputId"].as_str().unwrap_or("?");
+                        if let Some(database) = &app.database_path {
+                            app.disk_state = crate::services::disk_state(database);
+                        }
+                        app.filae_tell(format!("Document envoyé (média {input})."), false);
+                    },
+                );
+            }
+        }
+    }
+
     pub(super) fn filae_view(&self, person: PersonId, cx: &mut Context<Self>) -> Div {
         let state = &self.filae;
         let name = self
@@ -373,6 +560,7 @@ impl GenealogyApp {
                 view.child(self.filae_sign_in_card(cx))
             })
             .child(self.filae_link_card(link, cx))
+            .when(state.signed_in, |view| view.child(self.filae_sync_card(cx)))
             .children(
                 state
                     .pending
@@ -446,6 +634,42 @@ impl GenealogyApp {
             })
     }
 
+    fn filae_sync_card(&self, cx: &mut Context<Self>) -> Div {
+        let ready = self.filae.busy.is_none() && self.database_path.is_some();
+        theme::card()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(theme::section_title("Synchronisation"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .when(ready, |row| {
+                        row.child(
+                            theme::button("filae-sync-tree", "Comparer les fiches reliées", false)
+                                .on_click(cx.listener(|this, _, _, cx| this.filae_sync_tree(cx))),
+                        )
+                        .child(
+                            theme::button("filae-sync-docs", "Télécharger les documents", false)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.filae_sync_documents(cx)),
+                                ),
+                        )
+                    }),
+            )
+            .children(
+                self.filae
+                    .last_sync
+                    .as_ref()
+                    .map(|summary| div().text_sm().child(summary.clone())),
+            )
+            .child(theme::hint(
+                "Les documents sont téléchargés dans travail/sources/filae, à raison d’un toutes les 10 secondes. Une image déjà en base n’est pas retéléchargée ; les personnes nées depuis 1900 ou peut-être vivantes sont écartées.",
+            ))
+    }
+
     fn filae_lines(&self, person: PersonId, sheet: &Sheet, cx: &mut Context<Self>) -> Div {
         let idle = self.filae.busy.is_none();
         let rows = filae::compare(&self.tree, person, sheet)
@@ -466,7 +690,7 @@ impl GenealogyApp {
                     filae::words(&event.date, &event.place)
                 });
                 let differs = !line.agrees();
-                let (to_site, to_base) = (line.clone(), line.clone());
+                let (to_site, to_base, to_doc) = (line.clone(), line.clone(), line.clone());
                 theme::card()
                     .p_3()
                     .flex()
@@ -492,6 +716,18 @@ impl GenealogyApp {
                             theme::button(format!("filae-take-{index}"), "Filae → base", false)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.filae_copy_here(&to_base, window, cx);
+                                })),
+                        )
+                    })
+                    .when(idle && line.remote.is_some(), |row| {
+                        row.child(
+                            theme::button(format!("filae-doc-{index}"), "Document → Filae", false)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.filae_pick_document(
+                                        window,
+                                        cx,
+                                        SendTarget::Line(to_doc.clone()),
+                                    );
                                 })),
                         )
                     })
@@ -626,6 +862,12 @@ fn filae_pending_card(pending: &Pending, cx: &mut Context<GenealogyApp>) -> Div 
                 .child(
                     theme::button("filae-confirm", "Envoyer à Filae", true)
                         .on_click(cx.listener(|this, _, _, cx| this.filae_send(cx))),
+                )
+                .child(
+                    theme::button("filae-confirm-doc", "Envoyer avec un document…", false)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.filae_pick_document(window, cx, SendTarget::Pending);
+                        })),
                 )
                 .child(
                     theme::button("filae-cancel", "Annuler", false).on_click(cx.listener(

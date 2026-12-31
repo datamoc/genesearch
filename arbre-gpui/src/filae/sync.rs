@@ -672,8 +672,18 @@ fn store_document(
 ) -> Result<()> {
     validate_database(db_path)?;
     let filename = file_name(document);
-    std::fs::write(folder.join(&filename), bytes)
-        .with_context(|| format!("Impossible d’écrire {filename}"))?;
+    let db_dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let absolute = folder.join(&filename);
+    std::fs::write(&absolute, bytes)
+        .with_context(|| format!("Impossible d’écrire {}", absolute.display()))?;
+    // Chemin stocké dans la base : relatif au dossier de la base quand le
+    // dossier d'arrivée y est contenu (convention des lignes existantes,
+    // ex. travail/sources/filae/…), séparateurs '/'.
+    let stored = folder
+        .strip_prefix(db_dir)
+        .map(|rel| rel.join(&filename))
+        .unwrap_or_else(|_| absolute.clone());
+    let stored_text = stored.to_string_lossy().replace('\\', "/");
     let mut connection = Connection::open(db_path)
         .with_context(|| format!("Impossible d’ouvrir {} en écriture", db_path.display()))?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -692,7 +702,7 @@ fn store_document(
             format!("Filae, document de {person_name}"),
             document.image_url,
             reference,
-            filename,
+            stored_text,
             today_iso()
         ],
     )?;
@@ -702,8 +712,8 @@ fn store_document(
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             source,
+            stored_text,
             filename,
-            document.title,
             sha256,
             mime_type(&filename)
         ],

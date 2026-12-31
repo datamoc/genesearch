@@ -167,3 +167,66 @@ python scripts/test_mcp_client.py
 Les tests utilisent un faux serveur stdio local. Ils ne contactent aucun site
 généalogique et vérifient notamment le double opt-in, le refus des écritures et
 le refus des arguments sensibles.
+
+## Serveur MCP local arbre-gpui (premier partie, dépôt genesearch)
+
+Cette section décrit un serveur **local, développé dans le dépôt**, à ne pas
+confondre avec les serveurs tiers ci-dessus. L'application **arbre-gpui**
+(Rust/GPUI) démarre un serveur MCP sur `http://127.0.0.1:8765/mcp` dès qu'une
+base est ouverte (port modifiable par `ARBRE_MCP_PORT`). Il s'arrête avec
+l'application.
+
+**Modèle de confiance.** Loopback uniquement ; authentification par jeton
+Bearer (32 octets aléatoires, hexadécimal) dans `arbre-gpui.mcp-token` à côté
+de la base (aussi dans le coffre Windows), comparaison à temps constant, 401
+sans jeton ; filtrage anti-DNS-rebinding côté transport. Les lectures ouvrent
+la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées bornées.
+
+**Outils (16 au 31/12/2026).**
+- Lecture base : `base_stats`, `search_persons`, `get_person`,
+  `search_full_text`, `list_events_at_place`, `get_source`,
+  `search_research_log`.
+- Écriture base (droit d'agent requis) : `enregistrer_lecture`,
+  `ajouter_affirmation` (certitude A refusée sans lecture liée),
+  `journaliser_recherche`.
+- Filae lecture : `filae_sync_state`, `filae_linked_persons`,
+  `filae_compare_person` (réseau, session du coffre ; refus si synchro en
+  cours ou session absente), `filae_job_status`.
+- Jobs Filae asynchrones (règle du 31/12/2026 : une action longue ne bloque
+  jamais l'appel) : `filae_job_start` (écriture ; opérations
+  `comparer_fiches`, `telecharger_documents` avec `force`,
+  `envoyer_evenement_document` avec `personne_id` + `evenement_id` local +
+  `fichier`), `filae_job_cancel` (écriture). Le worker tourne en arrière-plan,
+  un seul à la fois par site ; progression et résultat via
+  `filae_job_status`.
+
+**Droits d'écriture par agent (phase 2b).** Chaque agent s'identifie par son
+nom déclaré (`clientInfo.name` MCP ; variable `ARBRE_AGENT` ou nom du script
+pour Python). Sans droit, un outil d'écriture est refusé net ; avec l'accord de
+l'utilisateur, une modale « Autoriser un agent à écrire » dans l'application
+accorde une fois les portées MCP, révocables à tout moment dans l'onglet
+« Agents » (fichier `<base>.droits-agents.json`, format partagé avec
+`scripts/droits_agents.py`, portée « scripts » pour les scripts Python).
+Limites documentées : les noms d'agents sont **déclarés par les agents
+eux-mêmes** — n'autoriser que des agents lancés soi-même ; le serveur sert la
+base ouverte au démarrage (changer de base ne re-cible pas le serveur) ;
+l'annulation d'un job ne vaut que pour les jobs en file, pas ceux en cours.
+
+**Garde-fous des écritures.** Verrou « un seul writer » (fichier `.verrou`,
+miroir Python/Rust), sauvegarde horodatée dans `tmp/` avant toute écriture,
+transaction unique, validation explicite des références (le schéma n'a pas de
+clés étrangères), ligne `research_log` par opération. Pour Filae : porte vie
+privée (`may_be_sent`), unicité des images dans les deux sens
+(`filae_has_image` avant tout envoi), cadence 10 s par document, et **fenêtre
+de fraîcheur de 7 jours glissants** (`filae.vue.<id>` / `filae.docs.<id>` dans
+`parametres`) : une personne synchronisée récemment n'est pas resynchronisée,
+sauf option « Forcer » (bouton de la vue Filae ou paramètre `force` des jobs).
+Anti-chevauchement : un job MCP ne démarre pas pendant une synchro de
+l'application, et inversement.
+
+**Configuration client** : voir `mcp.servers.example.json` (entrée
+`arbre-gpui`, transport Streamable HTTP, en-tête `Authorization: Bearer …` :
+coller le contenu d'`arbre-gpui.mcp-token`). Tests réels :
+`python scripts/test_mcp_serveur.py`, `python scripts/test_mcp_ecriture.py`
+(modale requise), `python scripts/test_mcp_filae.py` (session Filae requise
+pour `filae_compare_person`).

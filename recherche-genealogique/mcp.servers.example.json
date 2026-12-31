@@ -1,6 +1,18 @@
 {
   "protocolVersion": "2025-03-26",
   "servers": {
+    "arbre-gpui": {
+      "enabled": false,
+      "description": "Serveur MCP LOCAL premier partie de l'application arbre-gpui (dépôt genesearch). Démarre avec l'application quand une base est ouverte, sur 127.0.0.1:8765. Lecture de la base, écriture conditionnée par les droits d'agent (onglet « Agents »), connecteur Filae et jobs asynchrones. Activer seulement avec l'accord de l'utilisateur ; coller le jeton du fichier arbre-gpui.mcp-token à côté de la base. Détails : references/mcp.md.",
+      "url": "http://127.0.0.1:8765/mcp",
+      "transport": "streamable-http",
+      "headers": {
+        "Authorization": "Bearer COLLER_ICI_LE_CONTENU_DU_FICHIER_arbre-gpui.mcp-token"
+      },
+      "read_only": false,
+      "allow_calls": false,
+      "note": "allow_calls reste false par défaut : les outils d'écriture exigent en plus le droit de l'agent, accordé dans l'onglet Agents d'arbre-gpui. Ne jamais envoyer de données de vivants ni de documents sans accord explicite."
+    },
     "wikitree-public": {
       "enabled": false,
       "description": "Exemple à adapter après revue du code et des conditions du serveur Genealogy-MCP/wikitree-mcp. Profils publics uniquement ; ne pas y envoyer de données familiales privées.",

@@ -423,3 +423,19 @@ Conséquences pour tout utilisateur de cette API :
   `GET /tree/media/media?mediaGuid=…` renvoie le média complet (200) ; un mauvais nom de
   paramètre répond 403 « pas l'autorisation ». Implémenté : `Client::add_media` +
   `sync::mark_media_source` (titre lisible + isSource explicite).
+- 31/12/2026 (soir, phases 3a→3d, règles de Michel) : **couche outils MCP au-dessus du
+  connecteur** — l'application arbre-gpui expose `http://127.0.0.1:8765/mcp` (jeton
+  Bearer, loopback). Outils Filae : `filae_sync_state`, `filae_linked_persons`,
+  `filae_compare_person` (lecture distante d'une fiche, refus si synchro en cours ou
+  session absente), et **jobs asynchrones** `filae_job_start` / `filae_job_status` /
+  `filae_job_cancel` (un seul worker par site, progression live, anti-chevauchement
+  dans les deux sens avec la vue). Opérations de job : `comparer_fiches`,
+  `telecharger_documents` (paramètre `force`), `envoyer_evenement_document`
+  (`personne_id` + `evenement_id` local + `fichier` ; réutilise
+  `send_event_and_document` : porte vie privée, `filae_has_image`, cadence 10 s,
+  research_log). **Fenêtre de fraîcheur de 7 jours glissants** (règle de Michel) :
+  horodatages `parametres` `filae.vue.<id>` / `filae.docs.<id>`, seules les exécutions
+  réussies marquées, option « Forcer » (bouton vue Filae ou paramètre `force`).
+  Écritures MCP conditionnées par les **droits d'agent** (onglet « Agents »,
+  `<base>.droits-agents.json`, portées `mcp:*` et `scripts`). Détails :
+  `arbre-gpui/README.md` et `recherche-genealogique/references/mcp.md`.

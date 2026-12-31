@@ -359,8 +359,39 @@ impl BatchReport {
     }
 }
 
+/// Progression d'un lot de synchronisation, rapportée pendant l'exécution :
+/// la vue l'affiche en direct et la persiste pour survivre à un redémarrage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncProgress {
+    /// Numéro (1-based) de la personne en cours, sur le total des reliées.
+    pub person_index: usize,
+    pub persons_total: usize,
+    /// Documents transférés depuis le début du lot (0 pendant une comparaison).
+    pub documents_done: usize,
+    /// Libellé de l'élément en cours (personne ou document).
+    pub current: String,
+}
+
+impl SyncProgress {
+    /// Le texte affiché pendant le lot.
+    pub fn display(&self) -> String {
+        if self.documents_done > 0 {
+            format!(
+                "{} · {} document(s) · personne {}/{}",
+                self.current, self.documents_done, self.person_index, self.persons_total
+            )
+        } else {
+            format!(
+                "{} · personne {}/{}",
+                self.current, self.person_index, self.persons_total
+            )
+        }
+    }
+}
+
 /// Compares every linked person with their sheet, one request per person.
 /// `read` fetches one sheet: the site client in the app, a fake in tests.
+/// `progress` is called at the start of each person (1-based index, name).
 /// Persons the privacy gate refuses are skipped, a person missing from the
 /// base or a sheet that cannot be read is reported, and neither stops the lot.
 #[allow(dead_code)]
@@ -368,6 +399,7 @@ pub fn compare_linked(
     tree: &Tree,
     links: &HashMap<PersonId, String>,
     mut read: impl FnMut(&str) -> Result<Sheet, Failure>,
+    progress: &mut dyn FnMut(&SyncProgress),
 ) -> BatchReport {
     let mut report = BatchReport::default();
     let mut linked: Vec<(PersonId, String)> = links
@@ -375,8 +407,19 @@ pub fn compare_linked(
         .map(|(person, remote)| (*person, remote.clone()))
         .collect();
     linked.sort_by_key(|(person, _)| *person);
-    for (person, remote_id) in linked {
-        let Some(local) = tree.person(person) else {
+    let total = linked.len();
+    for (index, (person, remote_id)) in linked.into_iter().enumerate() {
+        let local = tree.person(person);
+        let name = local
+            .map(|person| person.full_name.clone())
+            .unwrap_or_else(|| remote_id.clone());
+        progress(&SyncProgress {
+            person_index: index + 1,
+            persons_total: total,
+            documents_done: 0,
+            current: name.clone(),
+        });
+        if local.is_none() {
             report.entries.push(BatchEntry {
                 person,
                 name: String::new(),
@@ -385,12 +428,11 @@ pub fn compare_linked(
                 error: Some("Personne absente de la base.".to_string()),
             });
             continue;
-        };
+        }
         if !may_be_sent(tree, person) {
             report.skipped += 1;
             continue;
         }
-        let name = local.full_name.clone();
         match read(&remote_id) {
             Ok(sheet) => {
                 let lines = compare(tree, person, &sheet);
@@ -846,14 +888,19 @@ mod tests {
             (9, ID.to_string()),
         ]);
         let mut asked = Vec::new();
-        let report = compare_linked(&tree, &links, |id| {
-            asked.push(id.to_string());
-            if id == OTHER {
-                Err(Failure::SignedOut)
-            } else {
-                Ok(remote_sheet())
-            }
-        });
+        let report = compare_linked(
+            &tree,
+            &links,
+            |id| {
+                asked.push(id.to_string());
+                if id == OTHER {
+                    Err(Failure::SignedOut)
+                } else {
+                    Ok(remote_sheet())
+                }
+            },
+            &mut |_| {},
+        );
         // The private person and the unknown one are never asked for.
         assert_eq!(asked, vec![ID.to_string(), OTHER.to_string()]);
         assert_eq!(report.skipped, 1);

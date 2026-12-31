@@ -3,7 +3,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use gpui::{
@@ -45,6 +48,9 @@ pub(super) struct FilaeUi {
     sheet: Option<(PersonId, Sheet)>,
     /// Dernier résumé de synchronisation affiché sous les boutons.
     last_sync: Option<String>,
+    /// Progression du lot en cours, ou dernière progression persistée d'un lot
+    /// interrompu (rechargée depuis la base à l'ouverture).
+    progress: Option<String>,
     pending: Option<Pending>,
     message: Option<(String, bool)>,
 }
@@ -69,6 +75,7 @@ impl FilaeUi {
             links: database.map(links).unwrap_or_default(),
             sheet: None,
             last_sync: None,
+            progress: database.and_then(filae::sync::load_progress),
             pending: None,
             message: None,
         }
@@ -78,6 +85,7 @@ impl FilaeUi {
     pub fn database_loaded(&mut self, database: &Path) {
         self.links = links(database);
         self.pending = None;
+        self.progress = filae::sync::load_progress(database);
     }
 }
 
@@ -135,6 +143,91 @@ impl GenealogyApp {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Comme `filae_run`, mais le job rapporte sa progression : un sondeur
+    /// recopie toutes les 500 ms le dernier texte partagé dans
+    /// `filae.progress`, que la carte Synchronisation affiche en direct.
+    fn filae_run_tracked<T: Send + 'static>(
+        &mut self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        job: impl FnOnce(
+                &mut Client,
+                &mut dyn FnMut(&filae::SyncProgress),
+            ) -> Result<T, Failure>
+            + Send
+            + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        if self.filae.busy.is_some() {
+            return;
+        }
+        self.filae.busy = Some(label);
+        self.filae.message = None;
+        let client = Arc::clone(&self.filae.client);
+        let live = Arc::new(Mutex::new(String::new()));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        let live_job = Arc::clone(&live);
+        let finished_job = Arc::clone(&finished);
+        cx.spawn(async move |this, cx| {
+            let (result, signed_in) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut client = client.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut report = |p: &filae::SyncProgress| {
+                        *live_job.lock().unwrap_or_else(PoisonError::into_inner) = p.display();
+                    };
+                    let result = job(&mut client, &mut report);
+                    finished_job.store(true, Ordering::SeqCst);
+                    (result, client.signed_in())
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.filae.busy = None;
+                app.filae.signed_in = signed_in;
+                match result {
+                    Ok(value) => done(app, value, cx),
+                    Err(error) => app.filae_tell(error.to_string(), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+
+        let live_poll = Arc::clone(&live);
+        let finished_poll = Arc::clone(&finished);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                if finished_poll.load(Ordering::SeqCst) {
+                    break;
+                }
+                let text = live_poll
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let keep = this
+                    .update(cx, |app, cx| {
+                        if app.filae.busy.is_none() {
+                            return false;
+                        }
+                        app.filae.progress = Some(text);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.notify();
     }
 
@@ -359,11 +452,17 @@ impl GenealogyApp {
         let Some(database) = self.database_path.clone() else {
             return;
         };
-        self.filae_run(
+        self.filae_run_tracked(
             "Comparaison des fiches reliées…",
             cx,
-            move |client| {
-                filae::sync::sync_tree(client, &database)
+            move |client, progress| {
+                let mut persist = |p: &filae::SyncProgress| {
+                    // Best effort : une écriture de progression ne doit jamais
+                    // interrompre un long lot.
+                    let _ = filae::sync::save_progress(&database, &p.display());
+                    progress(p);
+                };
+                filae::sync::sync_tree(client, &database, &mut persist)
                     .map_err(|error| Failure::Other(format!("{error:#}")))
             },
             move |app, report: BatchReport, _| {
@@ -375,7 +474,9 @@ impl GenealogyApp {
                     report.skipped
                 );
                 app.filae.last_sync = Some(summary.clone());
+                app.filae.progress = None;
                 if let Some(database) = &app.database_path {
+                    let _ = filae::sync::clear_progress(database);
                     app.disk_state = crate::services::disk_state(database);
                 }
                 app.filae_tell(summary, false);
@@ -389,11 +490,17 @@ impl GenealogyApp {
             return;
         };
         let folder = filae_documents_folder(&database);
-        self.filae_run(
+        self.filae_run_tracked(
             "Téléchargement des documents (1 toutes les 10 s)…",
             cx,
-            move |client| {
-                filae::sync::sync_documents(client, &database, &folder)
+            move |client, progress| {
+                let mut persist = |p: &filae::SyncProgress| {
+                    // Best effort : une écriture de progression ne doit jamais
+                    // interrompre un long lot.
+                    let _ = filae::sync::save_progress(&database, &p.display());
+                    progress(p);
+                };
+                filae::sync::sync_documents(client, &database, &folder, &mut persist)
                     .map_err(|error| Failure::Other(format!("{error:#}")))
             },
             move |app, report: filae::sync::SyncReport, _| {
@@ -406,7 +513,9 @@ impl GenealogyApp {
                     report.failed
                 );
                 app.filae.last_sync = Some(summary.clone());
+                app.filae.progress = None;
                 if let Some(database) = &app.database_path {
+                    let _ = filae::sync::clear_progress(database);
                     app.disk_state = crate::services::disk_state(database);
                 }
                 app.filae_tell(summary, report.failed > 0);
@@ -657,6 +766,22 @@ impl GenealogyApp {
                         )
                     }),
             )
+            .children(self.filae.progress.as_ref().map(|text| {
+                if self.filae.busy.is_some() {
+                    // Lot en cours : la progression vive, rafraîchie par le sondeur.
+                    div().text_sm().text_color(rgb(theme::ACCENT)).child(text.clone())
+                } else {
+                    // Lot interrompu (erreur ou fermeture) : la progression
+                    // persistée invite à relancer — les documents déjà traités
+                    // sont ignorés par l'unicité.
+                    div()
+                        .text_sm()
+                        .text_color(rgb(theme::WARNING))
+                        .child(format!(
+                            "Dernière progression (interrompue) : {text} — relancez pour reprendre, les documents déjà traités sont ignorés."
+                        ))
+                }
+            }))
             .children(
                 self.filae
                     .last_sync

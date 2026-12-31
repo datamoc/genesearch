@@ -48,8 +48,8 @@ use crate::{
 };
 
 use super::{
-    BatchReport, Client, Failure, Line, compare_linked, load_links, log_change, may_be_sent,
-    prepare_change, read_sheet, words, write_event,
+    BatchReport, Client, Failure, Line, SyncProgress, compare_linked, load_links, log_change,
+    may_be_sent, prepare_change, read_sheet, words, write_event,
 };
 
 /// One document attached to a person of the online tree, as captured from a
@@ -94,7 +94,12 @@ pub struct SyncReport {
 /// Compares every linked person with their sheet and records the run in the
 /// site's sync state. A session that Filae stops (warning, captcha, refusal)
 /// ends the run as FAILED; per-person read failures are reported, not fatal.
-pub fn sync_tree(client: &mut Client, db_path: &Path) -> Result<BatchReport> {
+/// `progress` is called at the start of each person.
+pub fn sync_tree(
+    client: &mut Client,
+    db_path: &Path,
+    progress: &mut dyn FnMut(&SyncProgress),
+) -> Result<BatchReport> {
     let tree = Tree::load(db_path)?;
     let links = load_links(db_path)?;
     let mut session = load_path(db_path, Site::Filae)?;
@@ -123,7 +128,7 @@ pub fn sync_tree(client: &mut Client, db_path: &Path) -> Result<BatchReport> {
                 Err(failure)
             }
         }
-    });
+    }, progress);
 
     match stopped {
         Some(message) => {
@@ -153,8 +158,14 @@ pub fn sync_tree(client: &mut Client, db_path: &Path) -> Result<BatchReport> {
 /// `DOCUMENT_PACE`. Each image is written under `folder`, recorded in
 /// `sources`/`media`/`media_people` and journaled in `research_log`; a
 /// document whose `filae.media.<remote_id>` parameter exists is skipped.
+/// `progress` is called at the start of each person and after each document.
 /// The sync state machine is left to `sync_tree` (one state per site).
-pub fn sync_documents(client: &mut Client, db_path: &Path, folder: &Path) -> Result<SyncReport> {
+pub fn sync_documents(
+    client: &mut Client,
+    db_path: &Path,
+    folder: &Path,
+    progress: &mut dyn FnMut(&SyncProgress),
+) -> Result<SyncReport> {
     let tree = Tree::load(db_path)?;
     let links = load_links(db_path)?;
     std::fs::create_dir_all(folder)
@@ -165,8 +176,19 @@ pub fn sync_documents(client: &mut Client, db_path: &Path, folder: &Path) -> Res
         .map(|(person, id)| (*person, id.clone()))
         .collect();
     linked.sort_by_key(|(person, _)| *person);
-    for (person, remote_id) in linked {
-        let Some(local) = tree.person(person) else {
+    let total = linked.len();
+    for (index, (person, remote_id)) in linked.into_iter().enumerate() {
+        let local = tree.person(person);
+        let name = local
+            .map(|person| person.full_name.clone())
+            .unwrap_or_else(|| remote_id.clone());
+        progress(&SyncProgress {
+            person_index: index + 1,
+            persons_total: total,
+            documents_done: report.downloaded,
+            current: name,
+        });
+        let Some(local) = local else {
             report.failed += 1;
             continue;
         };
@@ -178,74 +200,124 @@ pub fn sync_documents(client: &mut Client, db_path: &Path, folder: &Path) -> Res
             list_media(client, &remote_id).map_err(|failure| anyhow!(failure.to_string()))?;
         report.persons += 1;
         for item in &items {
-            let Some(document) = document_of(item) else {
-                report.failed += 1;
-                continue;
-            };
-            if synced_media_id(db_path, &document.remote_id)?.is_some() {
-                report.already += 1;
-                continue;
-            }
-            // Full resolution through the viewer chain when the media is an
-            // act ; otherwise the URL the site gives ; otherwise no image.
-            // The transfer itself is paced by get_bytes/get_act_image.
-            // A stopped session aborts the run ; any other per-document
-            // error is counted and the run goes on.
-            let resolved = match resolve_iip_image(client, &document) {
-                Ok(resolved) => resolved,
-                Err(failure) if is_fatal(&failure) => return Err(anyhow!(failure.to_string())),
-                Err(_) => {
+            let current: String;
+            'document: {
+                let Some(document) = document_of(item) else {
                     report.failed += 1;
-                    continue;
-                }
-            };
-            // Unicité, couche 2 : page ou acte déjà connu — ne pas télécharger.
-            if let Some(resolved) = &resolved {
-                if identity_known(db_path, &document, resolved)? {
+                    current = "document illisible".to_string();
+                    break 'document;
+                };
+                current = document.title.clone();
+                if synced_media_id(db_path, &document.remote_id)?.is_some() {
                     report.already += 1;
-                    continue;
+                    break 'document;
                 }
-            }
-            let transferred = match &resolved {
-                Some(resolved) => client.get_act_image(&resolved.image),
-                None => match &document.image_url {
-                    Some(url) => client.get_bytes(url),
-                    None => {
-                        // No image at all (a « Releve » index record).
-                        report.sans_image += 1;
-                        continue;
+                // Full resolution through the viewer chain when the media is an
+                // act ; otherwise the URL the site gives ; otherwise no image.
+                // The transfer itself is paced by get_bytes/get_act_image.
+                // A stopped session aborts the run ; any other per-document
+                // error is counted and the run goes on.
+                let resolved = match resolve_iip_image(client, &document) {
+                    Ok(resolved) => resolved,
+                    Err(failure) if is_fatal(&failure) => {
+                        return Err(anyhow!(failure.to_string()));
                     }
-                },
-            };
-            let bytes = match transferred {
-                Ok(bytes) => bytes,
-                Err(failure) if is_fatal(&failure) => return Err(anyhow!(failure.to_string())),
-                Err(_) => {
-                    report.failed += 1;
-                    continue;
+                    Err(_) => {
+                        report.failed += 1;
+                        break 'document;
+                    }
+                };
+                // Unicité, couche 2 : page ou acte déjà connu — ne pas télécharger.
+                if let Some(resolved) = &resolved {
+                    if identity_known(db_path, &document, resolved)? {
+                        report.already += 1;
+                        break 'document;
+                    }
                 }
-            };
-            // Unicité, couche 3 : contenu déjà en base — ne pas stocker de
-            // doublon (le transfert a eu lieu : voir la limite documentée).
-            let sha256 = hex(&Sha256::digest(&bytes));
-            if content_known(db_path, &sha256)? {
-                report.already += 1;
-                continue;
+                let transferred = match &resolved {
+                    Some(resolved) => client.get_act_image(&resolved.image),
+                    None => match &document.image_url {
+                        Some(url) => client.get_bytes(url),
+                        None => {
+                            // No image at all (a « Releve » index record).
+                            report.sans_image += 1;
+                            break 'document;
+                        }
+                    },
+                };
+                let bytes = match transferred {
+                    Ok(bytes) => bytes,
+                    Err(failure) if is_fatal(&failure) => {
+                        return Err(anyhow!(failure.to_string()));
+                    }
+                    Err(_) => {
+                        report.failed += 1;
+                        break 'document;
+                    }
+                };
+                // Unicité, couche 3 : contenu déjà en base — ne pas stocker de
+                // doublon (le transfert a eu lieu : voir la limite documentée).
+                let sha256 = hex(&Sha256::digest(&bytes));
+                if content_known(db_path, &sha256)? {
+                    report.already += 1;
+                    break 'document;
+                }
+                store_document(
+                    db_path,
+                    folder,
+                    person,
+                    &local.full_name,
+                    &document,
+                    &bytes,
+                    &sha256,
+                    resolved.as_ref(),
+                )?;
+                report.downloaded += 1;
             }
-            store_document(
-                db_path,
-                folder,
-                person,
-                &local.full_name,
-                &document,
-                &bytes,
-                &sha256,
-                resolved.as_ref(),
-            )?;
-            report.downloaded += 1;
+            progress(&SyncProgress {
+                person_index: index + 1,
+                persons_total: total,
+                documents_done: report.downloaded,
+                current,
+            });
         }
     }
     Ok(report)
+}
+
+/// Clé `parametres` où la progression courante est persistée : elle survit à
+/// un redémarrage de l'application, et une synchro interrompue se voit ainsi.
+pub const PROGRESS_KEY: &str = "connecteur.filae.progress";
+
+/// La progression persistée, si une synchro a été interrompue.
+pub fn load_progress(db_path: &Path) -> Option<String> {
+    let connection = open_readonly(db_path).ok()?;
+    param_value(&connection, PROGRESS_KEY).ok()?
+}
+
+/// Persiste la progression courante (l'appelant ignore l'erreur : une écriture
+/// de progression ne doit jamais interrompre un long lot).
+pub fn save_progress(db_path: &Path, text: &str) -> Result<()> {
+    validate_database(db_path)?;
+    let connection = Connection::open(db_path)
+        .with_context(|| format!("Impossible d’ouvrir {} en écriture", db_path.display()))?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.execute(
+        "INSERT INTO parametres (cle, valeur) VALUES (?1, ?2)
+         ON CONFLICT(cle) DO UPDATE SET valeur = excluded.valeur",
+        params![PROGRESS_KEY, text],
+    )?;
+    Ok(())
+}
+
+/// Efface la progression persistée (à la fin d'un lot réussi).
+pub fn clear_progress(db_path: &Path) -> Result<()> {
+    validate_database(db_path)?;
+    let connection = Connection::open(db_path)
+        .with_context(|| format!("Impossible d’ouvrir {} en écriture", db_path.display()))?;
+    connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    connection.execute("DELETE FROM parametres WHERE cle = ?1", params![PROGRESS_KEY])?;
+    Ok(())
 }
 
 /// Une ligne research_log autonome (hors transaction de stockage).
@@ -1080,7 +1152,7 @@ mod tests {
         let documents = folder.join("documents");
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_documents(&mut client, &database, &documents).unwrap();
+        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
         assert_eq!(
             report,
             SyncReport {
@@ -1124,7 +1196,7 @@ mod tests {
 
         // A second run downloads nothing: both images are known, the « Releve »
         // still has no image.
-        let again = sync_documents(&mut client, &database, &documents).unwrap();
+        let again = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
         assert_eq!(again.downloaded, 0);
         assert_eq!(again.already, 2);
         assert_eq!(again.sans_image, 1);
@@ -1154,6 +1226,87 @@ mod tests {
         );
         drop(seen);
         drop(connection);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn documents_report_progress_as_they_are_processed() {
+        let (listener, address) = bind();
+        let base = address.clone();
+        let (_, _seen) = serve(listener, move |request| {
+            if request.starts_with("POST /connect/token") {
+                return token_server(request);
+            }
+            if request.starts_with("GET /api2/tree/media/by-person") {
+                return json_body(&format!(
+                    r#"[{{"mediaGuid":"{DOC_A}","title":"Acte A","mediaUrl":"{base}/geneadoc/a.jpg"}},
+                       {{"mediaGuid":"{DOC_B}","title":"Acte B","mediaUrl":"{base}/geneadoc/b.jpg"}}]"#
+                ));
+            }
+            // Two different images, or the content-unicity layer would dedupe.
+            if request.starts_with("GET /geneadoc/a.jpg") {
+                return (
+                    200,
+                    "content-type: image/jpeg\r\n".to_string(),
+                    b"\xff\xd8\xffimage-A".to_vec(),
+                );
+            }
+            if request.starts_with("GET /geneadoc/b.jpg") {
+                return (
+                    200,
+                    "content-type: image/jpeg\r\n".to_string(),
+                    b"\xff\xd8\xffimage-B".to_vec(),
+                );
+            }
+            (404, String::new(), Vec::new())
+        });
+        let (folder, database) = sample("progress");
+        save_link(&database, 1, ID).unwrap();
+        save_link(&database, 2, OTHER).unwrap();
+        let documents = folder.join("documents");
+        let mut client = signed_in_client(&address, Duration::ZERO);
+
+        let mut calls: Vec<SyncProgress> = Vec::new();
+        let report = sync_documents(&mut client, &database, &documents, &mut |p| {
+            calls.push(p.clone());
+        })
+        .unwrap();
+        assert_eq!(report.downloaded, 2);
+        assert_eq!(report.skipped, 1); // Luc RECENT, né en 1950 : vie privée
+
+        // Person 1 start, one call per document, then person 2 start (skipped
+        // by the privacy gate, so no document call for her).
+        assert_eq!(
+            calls,
+            vec![
+                SyncProgress {
+                    person_index: 1,
+                    persons_total: 2,
+                    documents_done: 0,
+                    current: "Anne ANCIENNE".to_string(),
+                },
+                SyncProgress {
+                    person_index: 1,
+                    persons_total: 2,
+                    documents_done: 1,
+                    current: "Acte A".to_string(),
+                },
+                SyncProgress {
+                    person_index: 1,
+                    persons_total: 2,
+                    documents_done: 2,
+                    current: "Acte B".to_string(),
+                },
+                SyncProgress {
+                    person_index: 2,
+                    persons_total: 2,
+                    documents_done: 2,
+                    current: "Luc RECENT".to_string(),
+                },
+            ]
+        );
+        assert_eq!(calls[0].display(), "Anne ANCIENNE · personne 1/2");
+        assert_eq!(calls[1].display(), "Acte A · 1 document(s) · personne 1/2");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1193,7 +1346,7 @@ mod tests {
         let documents = folder.join("documents");
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_documents(&mut client, &database, &documents).unwrap();
+        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
         assert_eq!(report.downloaded, 0);
         assert_eq!(report.already, 1);
         let seen = seen.lock().unwrap();
@@ -1242,7 +1395,7 @@ mod tests {
         let documents = folder.join("documents");
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_documents(&mut client, &database, &documents).unwrap();
+        let report = sync_documents(&mut client, &database, &documents, &mut |_| {}).unwrap();
         assert_eq!(report.downloaded, 0);
         assert_eq!(report.already, 1);
         // Rien n'a été écrit ni stocké en double.
@@ -1629,7 +1782,7 @@ mod tests {
         save_link(&database, 2, OTHER).unwrap();
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        let report = sync_tree(&mut client, &database).unwrap();
+        let report = sync_tree(&mut client, &database, &mut |_| {}).unwrap();
         assert_eq!(report.read(), 1);
         assert_eq!(report.skipped, 1); // Luc RÉCENT, né en 1950
         assert_eq!(report.differing(), 0); // naissance et décès concordent
@@ -1660,7 +1813,7 @@ mod tests {
         save_link(&database, 1, ID).unwrap();
         let mut client = signed_in_client(&address, Duration::ZERO);
 
-        assert!(sync_tree(&mut client, &database).is_err());
+        assert!(sync_tree(&mut client, &database, &mut |_| {}).is_err());
         let session = load_path(&database, Site::Filae).unwrap();
         assert_eq!(session.status, SyncStatus::Failed);
         assert!(session.last_error.is_some());

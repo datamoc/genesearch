@@ -38,3 +38,7 @@ __pycache__/
 /recherche-genealogique/.env
 /recherche-genealogique/*.mcp-local.json
 dist/
+
+# Jeton du serveur MCP (phase 1), généré à côté de la base
+*.mcp-token
+*.verrou

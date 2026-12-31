@@ -23,9 +23,12 @@ Tests : `python scripts/test_outils_communs.py` (10 tests, base jetable).
 
 ## Règles pour tout script qui écrit ou échange avec Filae
 
-1. **Accord explicite de Michel avant chaque écriture** — pour les scripts,
-   matérialisé par le pattern `essai` / `appliquer BASE.db HASH_ATTENDU`
-   (le hash de la base doit être fourni, revérifié **sous verrou**).
+1. **Accord explicite de Michel avant toute écriture** — depuis la phase 2b
+   (31/12/2026), matérialisé par un **droit permanent par agent** : le script
+   appelle `exiger_droit_ecriture(base, agent)` (échec rapide **avant** le
+   verrou) ; le droit (portée « scripts ») s'accorde et se révoque dans
+   l'onglet « Agents » d'arbre-gpui. Pattern `essai` / `appliquer BASE.db`
+   (le mode `essai` travaille sur une copie, sans droit requis).
 2. Verrou `verrou_ecriture` pendant toute l'écriture.
 3. `sauvegarder` avant d'écrire ; `journaliser` dans la même transaction ;
    `annoncer_journal` avant et après.
@@ -47,6 +50,8 @@ Tests : `python scripts/test_outils_communs.py` (10 tests, base jetable).
 | `outils_communs.py` | Socle commun (ci-dessus) — phase 0. |
 | `test_outils_communs.py` | Tests du socle. |
 | `hash_utils.py` | SHA-256 de fichier (streamé). |
+| `droits_agents.py` | Droits d'écriture permanents par agent (phase 2b) — fichier `<stem>.droits-agents.json` à côté de la base, format partagé avec le connecteur Rust ; remplace le hash SHA-256 à chaque écriture. Tests : `python scripts/test_droits_agents.py` (24 tests). |
+| `test_droits_agents.py` | Tests du module de droits. |
 | `chrome_cdp.py` | Aide CDP limitée à une page Chrome visible (lecture/évaluation). |
 | `filae_api.py` | Client API Filae via la session Chrome déjà connectée (lecture seule). |
 

@@ -231,7 +231,7 @@ cargo run -- --check
 
 Le contrôle indique les totaux de toutes les lignes, puis les sous-ensembles réellement analysés : événements rattachés à une personne et relations parent/conjoint aux extrémités valides. Chaque couverture distingue A/B/C, niveau non reconnu et sans preuve courante. Il affiche aussi les alertes de cohérence, les géodonnées hors ligne et les correspondances de lieux. Ces compteurs sont des instantanés et dépendent du contenu de la base au moment de l’exécution.
 
-## Serveur MCP (phases 1 et 2 : lecture + écriture approuvée)
+## Serveur MCP (phases 1, 2 et 2b : lecture + écriture à droits permanents)
 
 Quand l’application tourne avec une base ouverte, un serveur **MCP** (Model Context
 Protocol) démarre en tâche de fond sur `http://127.0.0.1:8765/mcp` (port modifiable par
@@ -265,7 +265,7 @@ Exemple de configuration client (fichier `mcp.json` de type « streamable HTTP �
 
 Le jeton se lit dans le fichier `arbre-gpui.mcp-token` à côté de `arbre.db`.
 
-### Phase 2 : outils d’écriture conditionnés à une approbation dans l’UI
+### Phases 2/2b : outils d’écriture avec droits permanents par agent
 
 Trois outils d’écriture sont exposés en plus des outils de lecture :
 `enregistrer_lecture` (source + lecture + cibles person/events),
@@ -278,17 +278,29 @@ Le flux d’une écriture est le suivant :
 1. **Préparation sans effet de bord** : les paramètres sont validés et bornés
    (textes bornés, listes ≤ 50 identifiants, exactement une source…) ; aucun
    accès à la base n’a lieu à cette étape.
-2. **Approbation explicite** : une modale « Approbation MCP requise » s’ouvre
-   dans l’application avec le résumé de l’opération ; l’appel MCP reste en
-   attente jusqu’au clic **Approuver** / **Refuser** (180 s max, au-delà
-   l’écriture est abandonnée). Rien n’est écrit sans décision de
-   l’utilisateur devant l’écran.
-3. **Exécution sécurisée** : verrou Windows « un seul writer » sur la base
-   (miroir du verrou Python du socle, refus si un autre processus écrit),
-   **sauvegarde horodatée** dans `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db`,
-   transaction unique, validation explicite des références (le schéma n’a pas
-   de contraintes de clé étrangère), puis entrée `research_log` traçant
-   l’écriture MCP approuvée. Le chemin de la sauvegarde est retourné au client.
+2. **Droit de l’agent** : l’agent est identifié par son `clientInfo.name`
+   (handshake MCP). S’il détient un **droit permanent** pour l’outil,
+   l’écriture s’exécute directement. Sinon, une modale « Autoriser un agent à
+   écrire » s’ouvre une **seule fois** : l’utilisateur autorise l’agent (3
+   outils MCP) ou refuse ; sans décision sous 180 s, la demande est refusée.
+3. **Exécution sécurisée** (dans tous les cas) : verrou Windows « un seul
+   writer » sur la base (miroir du verrou Python du socle, refus si un autre
+   processus écrit), **sauvegarde horodatée** dans
+   `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db`, transaction unique,
+   validation explicite des références (le schéma n’a pas de contraintes de
+   clé étrangère), puis entrée `research_log` traçant l’écriture. Le chemin de
+   la sauvegarde est retourné au client.
+
+**Gestion des droits — onglet « Agents »** : les droits sont stockés dans
+`<stem>.droits-agents.json` à côté de la base (format JSON partagé avec les
+scripts Python, voir `scripts/droits_agents.py`). L’onglet liste chaque agent
+(nom, portées, date d’octroi, dernière utilisation) avec un bouton **Révoquer**
+à effet immédiat, et permet d’autoriser un agent par son nom (portées « Outils
+MCP » et/ou « Scripts Python »). Les scripts Python writers exigent la portée
+« scripts » (nom d’agent : variable `ARBRE_AGENT` ou nom du script) — c’est le
+remplacement du hash SHA-256 demandé à chaque écriture. Limites : les noms
+d’agents sont **déclarés par les agents eux-mêmes** ; n’autorisez que des
+agents que vous avez vous-mêmes lancés, et révoquez tout agent inconnu.
 
 Phase 3 (prévue) : opérations du connecteur.
 
@@ -319,7 +331,8 @@ Aucune vue partagée n’est fournie ; les captures et exports peuvent contenir 
 - `src/workshop.rs` : modèle d’atelier qualité (lieux ambigus/non localisés, doublons conservateurs, estimation de vie graphique non certaine) ;
 - `src/enrich.rs` : socle d’enrichissements contextuels optionnels (désactivé par défaut, cache JSON local, garde-fou zéro nom, météo à 3 niveaux) ;
 - `src/model.rs` : chargement SQLite en lecture seule, `parametres.racine_person_id`, relations, recherche et preuves ;
-- `src/mcp/` : serveur MCP — `auth.rs` (jeton), `tools.rs` (outils de lecture), `server.rs` (handler rmcp), `http.rs` (axum + transport), `preparation.rs` + `ecriture.rs` (outils d’écriture validés puis exécutés sous verrou avec sauvegarde), `approbation.rs` (file de demandes d’approbation UI), `verrou.rs` (verrou Windows un seul writer) ;
+- `src/mcp/` : serveur MCP — `auth.rs` (jeton), `tools.rs` (outils de lecture), `server.rs` (handler rmcp), `http.rs` (axum + transport), `preparation.rs` + `ecriture.rs` (outils d’écriture validés puis exécutés sous verrou avec sauvegarde), `droits.rs` (droits permanents par agent, phase 2b), `approbation.rs` (file de demandes d’autorisation UI), `verrou.rs` (verrou Windows un seul writer) ;
+- `src/ui/agents_ui.rs` : onglet « Agents » (autorisation et révocation des droits d’écriture) ;
 - `src/view_model.rs` : branches, placement par sous-arbres, indice de preuves, alertes de cohérence, frise, statistiques, fratries, chemins et parenté ;
 - `src/records.rs` : actes lus, année, type et images locales ;
 - `src/geo.rs` : géodonnées locales et correspondances de lieux ;

@@ -103,6 +103,12 @@ pub struct GenealogyApp {
     /// Computed on first use, and again after a reload.
     statistics: OnceCell<crate::view_model::Statistics>,
     map_data: OnceCell<views::MapData>,
+    /// Pays GeoNames en cours de téléchargement à la demande (codes ISO).
+    geo_downloading: Option<String>,
+    /// Note du dernier téléchargement à la demande (affichée sur la carte).
+    geo_download_note: Option<String>,
+    /// Pays déjà tentés dans cette session (pas de boucle sur échec).
+    geo_attempted: HashSet<String>,
     /// Last ancestor fan drawn.
     fan: RefCell<Option<Rc<views::FanData>>>,
     _search_subscription: Subscription,
@@ -192,13 +198,16 @@ impl GenealogyApp {
             .unwrap_or(4)
             .clamp(2, 12);
 
-        Self {
+        let mut app = Self {
             focus,
             details_open: true,
             content_width: 800.,
             open_notes: HashSet::new(),
             statistics: OnceCell::new(),
             map_data: OnceCell::new(),
+            geo_downloading: None,
+            geo_download_note: None,
+            geo_attempted: HashSet::new(),
             fan: RefCell::default(),
             tree,
             database_path,
@@ -249,7 +258,89 @@ impl GenealogyApp {
             _search_subscription: search_subscription,
             _root_search_subscription: root_search_subscription,
             _activation_subscription: activation_subscription,
+        };
+        app.geo_scan_countries(cx);
+        app
+    }
+
+    /// Télécharge à la demande les dumps GeoNames des pays mentionnés dans
+    /// les lieux de la base qui ne localisent pas (règle du 31/12/2026) :
+    /// GET seuls vers download.geonames.org, aucune donnée personnelle ne
+    /// sort. Les fichiers atterrissent dans data/ et seront rechargés sans
+    /// réseau aux prochains démarrages. Tâche de fond ; la carte est
+    /// invalidée puis recalculée à la fin.
+    pub(crate) fn geo_scan_countries(&mut self, cx: &mut Context<Self>) {
+        if self.geo_downloading.is_some() || self.geo.error().is_some() {
+            return;
         }
+        let Some(data_dir) = crate::geo::data_dir() else {
+            return;
+        };
+        let mut codes: Vec<&'static str> = Vec::new();
+        for place in crate::view_model::raw_place_counts(&self.tree).keys() {
+            if !matches!(self.geo.locate(place), crate::geo::GeoMatch::NotFound { .. }) {
+                continue;
+            }
+            let Some(code) = crate::geo::country_hint(place) else {
+                continue;
+            };
+            if self.geo_attempted.contains(code)
+                || codes.contains(&code)
+                || data_dir.join(format!("{code}.txt")).exists()
+            {
+                continue;
+            }
+            codes.push(code);
+        }
+        if codes.is_empty() {
+            return;
+        }
+        for code in &codes {
+            self.geo_attempted.insert((*code).to_string());
+        }
+        self.geo_downloading = Some(codes.join(", "));
+        self.geo_download_note = None;
+        cx.spawn(async move |this, cx| {
+            let outcomes = cx
+                .background_executor()
+                .spawn(async move {
+                    codes
+                        .iter()
+                        .map(|code| (*code, crate::geo::download_country(&data_dir, code)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                let mut added = Vec::new();
+                let mut failed = Vec::new();
+                for (code, result) in outcomes {
+                    match result {
+                        Ok(_) => added.push(code),
+                        Err(error) => failed.push(format!("{code} : {error:#}")),
+                    }
+                }
+                if !added.is_empty() {
+                    app.geo = crate::geo::GeoData::load_default()
+                        .unwrap_or_else(|error| crate::geo::GeoData::unavailable(error.to_string()));
+                    // La carte est recalculée avec les nouvelles localités.
+                    app.map_data = OnceCell::new();
+                }
+                app.geo_downloading = None;
+                app.geo_download_note = Some(if failed.is_empty() {
+                    format!("GeoNames : {} ajouté(s) à la carte.", added.join(", "))
+                } else if added.is_empty() {
+                    format!("GeoNames : téléchargement impossible ({}).", failed.join(" ; "))
+                } else {
+                    format!(
+                        "GeoNames : {} ajouté(s) ; échecs : {}.",
+                        added.join(", "),
+                        failed.join(" ; ")
+                    )
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn graph_zoom(&self, mode: views::ViewMode) -> f32 {

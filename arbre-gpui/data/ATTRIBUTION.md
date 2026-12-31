@@ -4,8 +4,9 @@ L’application utilise ces fichiers uniquement localement. Elle n’envoie ni l
 
 ## GeoNames — lieux et coordonnées
 
-- Fichiers : `FR.zip`, `FR.txt` et `readme.txt`.
-- Source officielle : <https://download.geonames.org/export/dump/FR.zip>
+- Fichiers : `FR.txt` au départ, puis les dumps pays `{CC}.txt` téléchargés à la demande (DE, CH, LU, BE…).
+- Source officielle : <https://download.geonames.org/export/dump/{CC}.zip> (FR.zip au départ).
+- Téléchargement à la demande (règle du 31/12/2026) : quand un lieu de la base ne localise pas et mentionne un pays reconnu, l'application télécharge le dump de ce pays en tâche de fond. Requêtes GET seules vers download.geonames.org : seul le code pays est demandé, aucune donnée personnelle (noms, lieux familiaux) n'est envoyée. Les fichiers sont mis en cache dans `data/` et rechargés sans réseau aux démarrages suivants.
 - Taille de l’archive téléchargée : 7 316 912 octets ; `FR.txt` extrait : 25 445 502 octets.
 - Date du fichier serveur : 31 décembre 2026.
 - Auteur : **GeoNames**, <https://www.geonames.org/>.

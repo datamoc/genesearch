@@ -282,7 +282,7 @@ impl GenealogyApp {
                 return;
             }
         };
-        self.install_tree(tree, &path, disk);
+        self.install_tree(tree, &path, disk, cx);
         let (history, index) = surviving_history(&self.history, self.history_index, |id| {
             self.tree.person(id).is_some()
         });
@@ -315,7 +315,13 @@ impl GenealogyApp {
     }
 
     /// Everything computed from the tree. The view state is left to the caller.
-    fn install_tree(&mut self, tree: Tree, path: &Path, disk: services::DiskState) {
+    fn install_tree(
+        &mut self,
+        tree: Tree,
+        path: &Path,
+        disk: services::DiskState,
+        cx: &mut Context<Self>,
+    ) {
         self.records = crate::records::Records::build(&tree, crate::database_folder(path));
         self.filae.database_loaded(path);
         self.proof_index = crate::view_model::ProofIndex::build(&tree);
@@ -329,6 +335,8 @@ impl GenealogyApp {
         self.tree = Arc::new(tree);
         self.disk_state = disk;
         self.database_changed = false;
+        // Pays GeoNames manquants pour les lieux de la nouvelle base.
+        self.geo_scan_countries(cx);
     }
 
     /// Called when the window comes back to the front.
@@ -380,7 +388,7 @@ impl GenealogyApp {
             }
         };
         let root = tree.default_racine().or_else(|| tree.first_person_id());
-        self.install_tree(tree, &path, disk);
+        self.install_tree(tree, &path, disk, cx);
         self.open_notes = HashSet::new();
         self.selected_place = None;
         self.map_period = None;

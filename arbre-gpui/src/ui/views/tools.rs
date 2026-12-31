@@ -1012,6 +1012,17 @@ impl GenealogyApp {
             .when_some(self.geo.error().map(str::to_string), |this, error| {
                 this.child(div().text_sm().text_color(rgb(theme::DANGER)).child(error))
             })
+            .when_some(self.geo_downloading.clone(), |this, codes| {
+                this.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(theme::ACCENT))
+                        .child(format!("Téléchargement GeoNames en cours : {codes}…")),
+                )
+            })
+            .when_some(self.geo_download_note.clone(), |this, note| {
+                this.child(div().text_sm().text_color(rgb(theme::MUTED)).child(note))
+            })
             .child(
                 div()
                     .relative()

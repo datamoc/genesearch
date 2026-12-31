@@ -1,6 +1,7 @@
 /target/
-# Données GeoNames, à télécharger (voir README.md)
-/data/FR.txt
+# Données GeoNames, à télécharger (voir README.md) — FR.txt au départ,
+# puis les pays téléchargés à la demande ({CC}.txt)
+/data/??.txt
 /data/FR.zip
 /data/readme.txt
 /assets/logo-controle.png

@@ -12,7 +12,7 @@ use crate::model::{
 
 /// Years accepted in a label: shelf marks also contain four-digit numbers.
 const YEARS: std::ops::RangeInclusive<i32> = 1500..=1950;
-const IMAGE_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "gif", "webp", "tif"];
+pub(crate) const IMAGE_EXTENSIONS: [&str; 6] = ["jpg", "jpeg", "png", "gif", "webp", "tif"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordKind {

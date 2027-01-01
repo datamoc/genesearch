@@ -182,7 +182,7 @@ de la base (aussi dans le coffre Windows), comparaison à temps constant, 401
 sans jeton ; filtrage anti-DNS-rebinding côté transport. Les lectures ouvrent
 la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées bornées.
 
-**Outils (37 au 01/01/2027).**
+**Outils (39 au 01/01/2027).**
 - Lecture base : `base_stats`, `search_persons`, `get_person`,
   `search_full_text`, `list_events_at_place`, `get_source`,
   `search_research_log`.
@@ -217,6 +217,13 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   `contrer_affirmation` (marque une affirmation « disputed » ou « rejected »
   avec `motif`, ajouté aux notes ; refuse les archives de détachement ;
   réversible par `annuler_ecriture`),
+  `rattacher_image` (`source_id`, `fichier` : lie une image à une source via
+  `sources.local_file`, chemin relatif au dossier de la base — c'est ce qui
+  fait apparaître l'acte sur le Mur des actes ; fichier image existant dans
+  le dossier de la base seulement, idempotent ; réversible),
+  `remplacer_lecture` (`lecture_id`, `remplace_id` : signale qu'une lecture
+  corrige une autre via `readings.supersedes`, refus des cycles et de
+  l'auto-référence ; réversible),
   `ajouter_relation` (parent ou époux ; refuse doublon, auto-lien, cycle),
   `creer_personne`, `modifier_personne`, `ajouter_evenement`,
   `modifier_evenement`. Destructifs, mais **réversibles par `annuler_ecriture`**

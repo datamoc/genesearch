@@ -27,11 +27,13 @@ use crate::mcp::graphe::Graphe;
 use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, tronque};
 use crate::model::{PersonId, Tree};
 
-pub const OUTILS_EDITION: [&str; 13] = [
+pub const OUTILS_EDITION: [&str; 15] = [
     "detacher_branche",
     "rattacher_branche",
     "valider_affirmation",
     "contrer_affirmation",
+    "rattacher_image",
+    "remplacer_lecture",
     "ajouter_relation",
     "creer_personne",
     "modifier_personne",
@@ -50,6 +52,8 @@ pub enum Edition {
     Rattacher { affirmation_id: i64 },
     Valider { affirmation_ids: Vec<i64> },
     Contrer { affirmation_id: i64, statut: String, motif: String },
+    RattacherImage { source_id: i64, fichier: String },
+    RemplacerLecture { lecture_id: i64, remplace_id: i64 },
     Relation { genre: String, a: i64, b: i64 },
     Personne { prenoms: String, nom: String, sexe: Option<String>, notes: Option<String> },
     Modifier { id: i64, prenoms: Option<String>, nom: Option<String>, sexe: Option<String>, notes: Option<String> },
@@ -127,6 +131,14 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
                 motif: texte(args, "motif", 500)?,
             })
         }
+        "rattacher_image" => Ok(Edition::RattacherImage {
+            source_id: entier(args, "source_id")?,
+            fichier: texte(args, "fichier", 500)?,
+        }),
+        "remplacer_lecture" => Ok(Edition::RemplacerLecture {
+            lecture_id: entier(args, "lecture_id")?,
+            remplace_id: entier(args, "remplace_id")?,
+        }),
         "ajouter_relation" => {
             let genre = match texte(args, "type", 20)?.as_str() {
                 "parent" => "parent",
@@ -197,6 +209,8 @@ impl Edition {
             Edition::Rattacher { .. } => "rattacher_branche",
             Edition::Valider { .. } => "valider_affirmation",
             Edition::Contrer { .. } => "contrer_affirmation",
+            Edition::RattacherImage { .. } => "rattacher_image",
+            Edition::RemplacerLecture { .. } => "remplacer_lecture",
             Edition::Relation { .. } => "ajouter_relation",
             Edition::Personne { .. } => "creer_personne",
             Edition::Modifier { .. } => "modifier_personne",
@@ -221,6 +235,8 @@ impl Edition {
                 | Edition::Fusion { .. }
                 | Edition::Valider { .. }
                 | Edition::Contrer { .. }
+                | Edition::RattacherImage { .. }
+                | Edition::RemplacerLecture { .. }
         )
     }
 
@@ -259,6 +275,12 @@ impl Edition {
                 "Contredire l'affirmation #{affirmation_id} (« {statut} ») — {}",
                 tronque(motif, 200)
             ),
+            Edition::RattacherImage { source_id, fichier } => {
+                format!("Lier l'image {} à la source #{source_id}", tronque(fichier, 200))
+            }
+            Edition::RemplacerLecture { lecture_id, remplace_id } => {
+                format!("Lecture #{lecture_id} remplace la lecture #{remplace_id}")
+            }
             Edition::Relation { genre, a, b } => format!("Ajouter une relation « {genre} » : #{a} → #{b}"),
             Edition::Personne { prenoms, nom, .. } => format!("Créer la personne « {prenoms} {nom} »"),
             Edition::Modifier { id, .. } => format!("Modifier la personne #{id}"),
@@ -282,22 +304,22 @@ impl Edition {
 pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
     executer_en_transaction(db, edition.outil(), |tx| {
         if !edition.est_annulable() {
-            return appliquer_en_protegeant(tx, edition);
+            return appliquer_en_protegeant(db, tx, edition);
         }
         annulation::suivre(tx)?;
-        let (mut resultat, journal) = appliquer_en_protegeant(tx, edition)?;
+        let (mut resultat, journal) = appliquer_en_protegeant(db, tx, edition)?;
         let id = annulation::enregistrer(tx, edition.outil())?;
         resultat["pour_annuler"] = json!({ "outil": "annuler_ecriture", "annulation_id": id });
         Ok((resultat, journal.map(|resume| format!("{resume} — annulable (#{id})"))))
     })
 }
 
-fn appliquer_en_protegeant(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<String>)> {
+fn appliquer_en_protegeant(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, Option<String>)> {
     if !edition.touche_la_vie_privee() {
-        return appliquer(tx, edition);
+        return appliquer(db, tx, edition);
     }
     let avant = protegees(tx)?;
-    let resultat = appliquer(tx, edition)?;
+    let resultat = appliquer(db, tx, edition)?;
     verifier_protection(&avant, &protegees(tx)?, edition)?;
     Ok(resultat)
 }
@@ -326,7 +348,7 @@ fn verifier_protection(avant: &BTreeSet<PersonId>, apres: &BTreeSet<PersonId>, e
     Ok(())
 }
 
-fn appliquer(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<String>)> {
+fn appliquer(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, Option<String>)> {
     match edition {
         Edition::Detacher { cible, motif } => detacher(tx, cible, motif),
         Edition::Rattacher { affirmation_id } => rattacher(tx, *affirmation_id),
@@ -345,6 +367,12 @@ fn appliquer(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<Strin
         }
         Edition::Contrer { affirmation_id, statut, motif } => {
             contrer(tx, *affirmation_id, statut, motif)
+        }
+        Edition::RattacherImage { source_id, fichier } => {
+            rattacher_image(db, tx, *source_id, fichier)
+        }
+        Edition::RemplacerLecture { lecture_id, remplace_id } => {
+            remplacer_lecture(tx, *lecture_id, *remplace_id)
         }
         Edition::Relation { genre, a, b } => relier(tx, genre, *a, *b),
         Edition::Personne { prenoms, nom, sexe, notes } => creer(tx, prenoms, nom, sexe, notes),
@@ -540,6 +568,104 @@ fn contrer(tx: &Transaction, id: i64, statut: &str, motif: &str) -> Result<(Valu
     Ok((
         json!({ "affirmation_id": id, "ancien_statut": actuel, "nouveau_statut": statut }),
         Some(format!("Affirmation #{id} : {actuel} → {statut} — {motif}")),
+    ))
+}
+
+/// Lie une image à une source en renseignant `sources.local_file` (chemins
+/// relatifs au dossier de la base, séparés par « ; ») : c'est ce que lit le
+/// Mur des actes. Le fichier doit être une image existante **dans le dossier
+/// de la base** — rien n'en sort (portabilité et vie privée). Idempotent :
+/// un fichier déjà lié ne change rien.
+fn rattacher_image(db: &Path, tx: &Transaction, source_id: i64, fichier: &str) -> Result<(Value, Option<String>)> {
+    verifier_existence(tx, "sources", source_id)?;
+    let dossier = std::fs::canonicalize(crate::database_folder(db))
+        .context("dossier de la base introuvable")?;
+    let candidat = Path::new(fichier);
+    let absolu = if candidat.is_absolute() {
+        candidat.to_path_buf()
+    } else {
+        crate::database_folder(db).join(candidat)
+    };
+    let image = std::fs::canonicalize(&absolu)
+        .with_context(|| format!("fichier image introuvable : {fichier}"))?;
+    if !image.starts_with(&dossier) {
+        bail!("fichier hors du dossier de la base : {fichier}");
+    }
+    if !image.is_file() {
+        bail!("pas un fichier : {fichier}");
+    }
+    let extension = image
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !crate::records::IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        bail!("extension « {extension} » non affichée par le Mur des actes (jpg, jpeg, png, gif, webp, tif)");
+    }
+    let relatif = image
+        .strip_prefix(&dossier)
+        .context("chemin interne incorrect")?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let actuel: Option<String> = tx.query_row(
+        "SELECT local_file FROM sources WHERE id = ?1",
+        [source_id],
+        |r| r.get(0),
+    )?;
+    if actuel
+        .as_deref()
+        .unwrap_or("")
+        .split(';')
+        .any(|p| p.trim() == relatif)
+    {
+        return Ok((json!({ "source_id": source_id, "local_file": actuel, "deja_lie": true }), None));
+    }
+    let nouveau = match actuel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(existant) => format!("{existant};{relatif}"),
+        None => relatif.clone(),
+    };
+    tx.execute(
+        "UPDATE sources SET local_file = ?2 WHERE id = ?1",
+        params![source_id, nouveau],
+    )?;
+    Ok((
+        json!({ "source_id": source_id, "local_file": nouveau, "fichier": relatif }),
+        Some(format!("Image {relatif} liée à la source #{source_id}")),
+    ))
+}
+
+/// Signale qu'une lecture corrige une autre : renseigne `readings.supersedes`,
+/// champ que la base connaissait déjà mais que le MCP ne remplissait pas.
+/// Refuse l'auto-référence et les cycles de remplacement.
+fn remplacer_lecture(tx: &Transaction, lecture_id: i64, remplace_id: i64) -> Result<(Value, Option<String>)> {
+    verifier_existence(tx, "readings", lecture_id)?;
+    verifier_existence(tx, "readings", remplace_id)?;
+    if lecture_id == remplace_id {
+        bail!("une lecture ne peut pas se remplacer elle-même");
+    }
+    let mut courant = Some(remplace_id);
+    let mut vus = BTreeSet::new();
+    while let Some(id) = courant {
+        if id == lecture_id {
+            bail!("remplacement en cycle : #{remplace_id} est déjà dans la chaîne de #{lecture_id}");
+        }
+        if !vus.insert(id) {
+            bail!("chaîne de remplacement cyclique existante autour de #{id}");
+        }
+        courant = tx
+            .query_row("SELECT supersedes FROM readings WHERE id = ?1", [id], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .optional()?
+            .flatten();
+    }
+    tx.execute(
+        "UPDATE readings SET supersedes = ?2 WHERE id = ?1",
+        params![lecture_id, remplace_id],
+    )?;
+    Ok((
+        json!({ "lecture_id": lecture_id, "remplace_id": remplace_id, "supersedes": remplace_id }),
+        Some(format!("Lecture #{lecture_id} signale qu'elle corrige la lecture #{remplace_id}")),
     ))
 }
 

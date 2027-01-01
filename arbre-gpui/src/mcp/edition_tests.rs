@@ -425,3 +425,61 @@ fn contrer_affirmation_change_le_statut_avec_motif_et_est_annulable() {
     let archive = detache["affirmation_id"].as_i64().unwrap();
     assert!(jouer(&base, "contrer_affirmation", json!({"affirmation_id": archive, "statut": "rejected", "motif": "x"})).is_err());
 }
+
+#[test]
+fn remplacer_lecture_renseigne_supersedes_sans_cycle_et_annulable() {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO sources (id, label) VALUES (1, 'Source TEST');
+             INSERT INTO readings (id, source_id, transcription) VALUES
+                (1, 1, 'mauvaise lecture'), (2, 1, 'bonne lecture');",
+        )
+        .unwrap();
+    let r = jouer(&base, "remplacer_lecture", json!({"lecture_id": 2, "remplace_id": 1})).unwrap();
+    assert_eq!(r["supersedes"], 1);
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM readings WHERE id = 2 AND supersedes = 1"), 1);
+    // Cycle : 1 ne peut pas remplacer 2, qui la remplace déjà.
+    assert!(jouer(&base, "remplacer_lecture", json!({"lecture_id": 1, "remplace_id": 2})).is_err());
+    // Auto-référence.
+    assert!(jouer(&base, "remplacer_lecture", json!({"lecture_id": 1, "remplace_id": 1})).is_err());
+    // Annulation : le champ redevient NULL.
+    jouer(&base, "annuler_ecriture", json!({"annulation_id": r["pour_annuler"]["annulation_id"]})).unwrap();
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM readings WHERE id = 2 AND supersedes IS NULL"), 1);
+}
+
+#[test]
+fn rattacher_image_lie_le_fichier_au_mur_des_actes() {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute("INSERT INTO sources (id, label) VALUES (1, 'Source TEST')", [])
+        .unwrap();
+    // Images factices dans le dossier de la base (temp_dir pour la base de test).
+    let dossier = base.0.parent().unwrap().to_path_buf();
+    let image = dossier.join("image-test-mcp.jpg");
+    std::fs::write(&image, b"\xff\xd8\xff").unwrap();
+    let note = dossier.join("note-test-mcp.txt");
+    std::fs::write(&note, b"texte").unwrap();
+    let premier = jouer(&base, "rattacher_image", json!({"source_id": 1, "fichier": "image-test-mcp.jpg"})).unwrap();
+    assert_eq!(premier["fichier"], "image-test-mcp.jpg");
+    assert_eq!(
+        compte(&base, "SELECT COUNT(*) FROM sources WHERE id = 1 AND local_file = 'image-test-mcp.jpg'"),
+        1
+    );
+    // Doublon : idempotent, sans nouvelle écriture.
+    let second = jouer(&base, "rattacher_image", json!({"source_id": 1, "fichier": "image-test-mcp.jpg"})).unwrap();
+    assert_eq!(second["deja_lie"], true);
+    // Hors du dossier de la base : refus.
+    let dehors = dossier.parent().unwrap().to_string_lossy().to_string();
+    assert!(jouer(&base, "rattacher_image", json!({"source_id": 1, "fichier": dehors})).is_err());
+    // Fichier absent, puis extension non image : refus.
+    assert!(jouer(&base, "rattacher_image", json!({"source_id": 1, "fichier": "absent.jpg"})).is_err());
+    assert!(jouer(&base, "rattacher_image", json!({"source_id": 1, "fichier": "note-test-mcp.txt"})).is_err());
+    // Annulation de la première écriture : local_file redevient NULL.
+    jouer(&base, "annuler_ecriture", json!({"annulation_id": premier["pour_annuler"]["annulation_id"]})).unwrap();
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM sources WHERE id = 1 AND local_file IS NULL"), 1);
+    let _ = std::fs::remove_file(&image);
+    let _ = std::fs::remove_file(&note);
+}

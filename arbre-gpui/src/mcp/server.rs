@@ -238,6 +238,28 @@ fn definitions() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "rattacher_image",
+            "ÉCRITURE — lie une image à une source en renseignant sources.local_file (chemin relatif au dossier de la base) : c'est ce qui fait apparaître l'acte sur le Mur des actes. Le fichier doit être une image (jpg, jpeg, png, gif, webp, tif) existant dans le dossier de la base ; idempotent. Réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "source_id": { "type": "integer" },
+                    "fichier": { "type": "string", "maxLength": 500 },
+                }),
+                &["source_id", "fichier"],
+            ),
+        ),
+        Tool::new(
+            "remplacer_lecture",
+            "ÉCRITURE — signale qu'une lecture corrige une autre en renseignant readings.supersedes (lecture_id corrige remplace_id). Refuse l'auto-référence et les cycles. Réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "lecture_id": { "type": "integer" },
+                    "remplace_id": { "type": "integer" },
+                }),
+                &["lecture_id", "remplace_id"],
+            ),
+        ),
+        Tool::new(
             "ajouter_relation",
             "ÉCRITURE — ajoute un lien : type « parent » (personne_a est le parent de personne_b) ou « époux ». Refuse doublons, auto-lien et cycles. Le lien créé n'a aucune preuve tant qu'une lecture et une affirmation ne sont pas ajoutées.",
             schema(

@@ -16,10 +16,13 @@ fn list_affirmations_filtre_et_compte() {
     Connection::open(&base.0)
         .unwrap()
         .execute_batch(
-            "INSERT INTO claims (id, subject_type, subject_id, proposition, status, certainty) VALUES
-                (1, 'person', 1, 'Filiation TEST', 'proposed', 'A'),
-                (2, 'relation', 3, 'Lien douteux', 'proposed', 'C'),
-                (3, 'person', 2, 'Déjà validée', 'supported', 'B');",
+            "INSERT INTO sources (id, label) VALUES (1, 'Source TEST'), (2, 'Autre source');
+             INSERT INTO readings (id, source_id, transcription) VALUES (1, 1, 'Acte lu'), (2, 2, 'Autre acte');
+             INSERT INTO claims (id, subject_type, subject_id, proposition, status, certainty, created_by) VALUES
+                (1, 'person', 1, 'Filiation TEST', 'proposed', 'A', 'MCP (approuvé dans arbre-gpui)'),
+                (2, 'relation', 3, 'Lien douteux', 'proposed', 'C', 'autre agent'),
+                (3, 'person', 2, 'Déjà validée', 'supported', 'B', 'MCP (approuvé dans arbre-gpui)');
+             INSERT INTO claim_readings (claim_id, reading_id, stance) VALUES (1, 1, 'supports'), (2, 2, 'supports');",
         )
         .unwrap();
     let tous = jouer(&base, list_affirmations, json!({})).unwrap();
@@ -32,6 +35,12 @@ fn list_affirmations_filtre_et_compte() {
     let relation = jouer(&base, list_affirmations, json!({"sujet_type": "relation"})).unwrap();
     assert_eq!(relation["total"], 1);
     assert_eq!(relation["affirmations"][0]["sujet_id"], 3);
+    // Filtres source et agent.
+    let source = jouer(&base, list_affirmations, json!({"source_id": 1})).unwrap();
+    assert_eq!(source["total"], 1);
+    assert_eq!(source["affirmations"][0]["id"], 1);
+    let agent = jouer(&base, list_affirmations, json!({"agent": "MCP (approuvé dans arbre-gpui)"})).unwrap();
+    assert_eq!(agent["total"], 2);
     assert!(jouer(&base, list_affirmations, json!({"statut": "invalide"})).is_err());
     assert!(jouer(&base, list_affirmations, json!({"certitude": "D"})).is_err());
 }
@@ -47,6 +56,10 @@ fn bilan_preuves_compte_les_liens_sans_a() {
     assert_eq!(bilan["liens_parent"]["liste"][0]["certitude_lien"], "C");
     assert_eq!(bilan["affirmations"]["proposed"], 0);
     assert_eq!(bilan["lectures"]["total"], 0);
+    // La table evidence est comptée à part des affirmations.
+    assert_eq!(bilan["evidence"]["total"], 4);
+    assert_eq!(bilan["evidence"]["A"], 3);
+    assert_eq!(bilan["evidence"]["C"], 1);
 }
 
 #[test]
@@ -68,9 +81,12 @@ fn verifier_identite_recoupe_les_deux_fiches() {
         .unwrap();
     let r = jouer(&base, verifier_identite, json!({"personne_a": 1, "personne_b": 6})).unwrap();
     // Naissance date + lieu, décès date et profession commune concordent ;
-    // décès lieu diverge (Metz vs Nancy).
-    assert_eq!(r["concordances"], 4);
-    assert_eq!(r["divergences"], 1);
+    // décès lieu diverge (Metz vs Nancy). Aucune conclusion n'est rendue.
+    assert_eq!(r["a_conclure"], false);
+    let indices = r["indices"].as_array().unwrap();
+    assert_eq!(indices.len(), 5);
+    assert_eq!(indices.iter().filter(|i| i["concordant"] == true).count(), 4);
+    assert!(indices.iter().any(|i| i["element"] == "décès lieu" && i["concordant"] == false));
     assert_eq!(r["personne_a"]["nom"], "Enfant TEST");
     assert!(jouer(&base, verifier_identite, json!({"personne_a": 1, "personne_b": 1})).is_err());
     assert!(jouer(&base, verifier_identite, json!({"personne_a": 1, "personne_b": 999})).is_err());

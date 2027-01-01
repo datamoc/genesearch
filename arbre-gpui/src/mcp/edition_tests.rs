@@ -483,3 +483,53 @@ fn rattacher_image_lie_le_fichier_au_mur_des_actes() {
     let _ = std::fs::remove_file(&image);
     let _ = std::fs::remove_file(&note);
 }
+
+#[test]
+fn valider_affirmation_essai_a_blanc_ne_ecrit_rien() {
+    let base = base_avec_claims();
+    let r = jouer(
+        &base,
+        "valider_affirmation",
+        json!({"affirmation_ids": [1, 10, 11, 12, 999], "essai": true}),
+    )
+    .unwrap();
+    assert_eq!(r["essai"], true);
+    let resultats = r["resultats"].as_array().unwrap();
+    assert_eq!(resultats.len(), 5);
+    assert_eq!(resultats[0]["eligible"], true); // 1 éligible
+    assert_eq!(resultats[1]["eligible"], false); // 10 certitude C
+    assert_eq!(resultats[2]["eligible"], false); // 11 sans lecture
+    assert_eq!(resultats[3]["eligible"], false); // 12 transcription vide
+    assert_eq!(resultats[4]["eligible"], false); // 999 introuvable
+    assert!(resultats[1]["raison"].as_str().unwrap().contains("certitude"));
+    // Aucune écriture : statut inchangé, pas de research_log, pas d'annulation.
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM claims WHERE id = 1 AND status = 'proposed'"), 1);
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM research_log"), 0);
+    assert!(r["pour_annuler"].is_null());
+}
+
+#[test]
+fn contrer_affirmation_lie_la_lecture_qui_contradit() {
+    let base = base_avec_claims();
+    let r = jouer(
+        &base,
+        "contrer_affirmation",
+        json!({"affirmation_id": 11, "statut": "rejected", "motif": "relecture du matin", "lecture_id": 1}),
+    )
+    .unwrap();
+    assert_eq!(r["nouveau_statut"], "rejected");
+    assert_eq!(r["lecture_id"], 1);
+    assert_eq!(
+        compte(&base, "SELECT COUNT(*) FROM claim_readings WHERE claim_id = 11 AND reading_id = 1 AND stance = 'contradicts'"),
+        1
+    );
+    // Sans lecture_id : aucune liaison « contradicts ».
+    jouer(&base, "contrer_affirmation", json!({
+        "affirmation_id": 12, "statut": "disputed", "motif": "x"
+    }))
+    .unwrap();
+    assert_eq!(
+        compte(&base, "SELECT COUNT(*) FROM claim_readings WHERE claim_id = 12 AND stance = 'contradicts'"),
+        0
+    );
+}

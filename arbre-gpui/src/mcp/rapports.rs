@@ -61,26 +61,32 @@ pub fn list_affirmations(db: &Path, args: &Option<JsonObject>) -> Result<Value> 
         }
     }
     let sujet_id = id_optionnel(args, "sujet_id")?;
+    let source_id = id_optionnel(args, "source_id")?;
+    let agent = texte_optionnel(args, "agent")?;
     let limite = limit_arg(args, "limite", 20)?;
     let conn = connect(db)?;
     let filtres = "WHERE (?1 IS NULL OR c.status = ?1)
         AND (?2 IS NULL OR c.certainty = ?2)
         AND (?3 IS NULL OR c.subject_type = ?3)
-        AND (?4 IS NULL OR c.subject_id = ?4)";
+        AND (?4 IS NULL OR c.subject_id = ?4)
+        AND (?5 IS NULL OR EXISTS (SELECT 1 FROM claim_readings cr
+                                    JOIN readings r ON r.id = cr.reading_id
+                                    WHERE cr.claim_id = c.id AND r.source_id = ?5))
+        AND (?6 IS NULL OR c.created_by = ?6)";
     let total: i64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM claims c {filtres}"),
-        params![statut.clone(), certitude.clone(), sujet_type.clone(), sujet_id],
+        params![statut.clone(), certitude.clone(), sujet_type.clone(), sujet_id, source_id, agent.clone()],
         |r| r.get(0),
     )?;
     let mut statement = conn.prepare(&format!(
         "SELECT c.id, c.subject_type, c.subject_id, c.proposition, c.status, c.certainty,
                 (SELECT COUNT(*) FROM claim_readings cr WHERE cr.claim_id = c.id)
          FROM claims c {filtres}
-         ORDER BY c.id DESC LIMIT ?5"
+         ORDER BY c.id DESC LIMIT ?7"
     ))?;
     let affirmations = statement
         .query_map(
-            params![statut, certitude, sujet_type, sujet_id, limite],
+            params![statut, certitude, sujet_type, sujet_id, source_id, agent, limite],
             |row| {
                 let proposition: String = row.get(3)?;
                 Ok(json!({
@@ -107,8 +113,9 @@ fn comptes(conn: &Connection, sql: &str) -> Result<HashMap<String, i64>> {
 }
 
 /// Tableau de bord de preuve : liens de filiation sans preuve A (même règle
-/// de niveau que le graphe : evidence + affirmations supported ou proposed
-/// liées à une lecture), affirmations par statut, lectures sans transcription.
+/// de niveau que le graphe, qui combine la table `evidence` et les
+/// affirmations), compteurs de la table `evidence` et des affirmations
+/// (par statut et par certitude), lectures sans transcription.
 pub fn bilan_preuves(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
     let limite = limit_arg(args, "limite", 20)?;
     let conn = connect(db)?;
@@ -140,6 +147,15 @@ pub fn bilan_preuves(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
         }
     }
     let par_statut = comptes(&conn, "SELECT status, COUNT(*) FROM claims GROUP BY status")?;
+    let evidence_total: i64 = conn.query_row("SELECT COUNT(*) FROM evidence", [], |r| r.get(0))?;
+    let evidence_par_certitude = comptes(
+        &conn,
+        "SELECT COALESCE(certainty, 'sans_certitude'), COUNT(*) FROM evidence GROUP BY 1",
+    )?;
+    let claims_par_certitude = comptes(
+        &conn,
+        "SELECT COALESCE(certainty, 'sans_certitude'), COUNT(*) FROM claims GROUP BY 1",
+    )?;
     let lectures_total: i64 =
         conn.query_row("SELECT COUNT(*) FROM readings", [], |r| r.get(0))?;
     let sans_transcription: i64 = conn.query_row(
@@ -149,19 +165,33 @@ pub fn bilan_preuves(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
     )?;
     Ok(json!({
         "liens_parent": { "total": total, "sans_preuve_A": sans_a, "liste": liste },
+        "evidence": {
+            "total": evidence_total,
+            "A": evidence_par_certitude.get("A").copied().unwrap_or(0),
+            "B": evidence_par_certitude.get("B").copied().unwrap_or(0),
+            "C": evidence_par_certitude.get("C").copied().unwrap_or(0),
+            "sans_certitude": evidence_par_certitude.get("sans_certitude").copied().unwrap_or(0),
+        },
         "affirmations": {
             "proposed": par_statut.get("proposed").copied().unwrap_or(0),
             "supported": par_statut.get("supported").copied().unwrap_or(0),
             "disputed": par_statut.get("disputed").copied().unwrap_or(0),
             "rejected": par_statut.get("rejected").copied().unwrap_or(0),
+            "par_certitude": {
+                "A": claims_par_certitude.get("A").copied().unwrap_or(0),
+                "B": claims_par_certitude.get("B").copied().unwrap_or(0),
+                "C": claims_par_certitude.get("C").copied().unwrap_or(0),
+                "sans_certitude": claims_par_certitude.get("sans_certitude").copied().unwrap_or(0),
+            },
         },
         "lectures": { "total": lectures_total, "sans_transcription": sans_transcription },
     }))
 }
 
 /// Recoupement factuel de deux personnes (anti-homonymes) : dates et lieux de
-/// naissance/décès, professions, conjoints et parents. Ne décide pas d'une
-/// fusion ; les indices ne portent que sur des valeurs connues des deux côtés.
+/// naissance/décès, professions, conjoints et parents. Donne les concordances
+/// et les écarts, sans conclure à la place du lecteur ; les indices ne portent
+/// que sur des valeurs connues des deux côtés.
 pub fn verifier_identite(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
     let a = id_arg(args, "personne_a")?;
     let b = id_arg(args, "personne_b")?;
@@ -172,14 +202,12 @@ pub fn verifier_identite(db: &Path, args: &Option<JsonObject>) -> Result<Value> 
     let fiche_a = fiche(&conn, a)?;
     let fiche_b = fiche(&conn, b)?;
     let indices = comparer(&fiche_a, &fiche_b);
-    let concordances = indices.iter().filter(|i| i["concordant"] == true).count();
     Ok(json!({
         "personne_a": fiche_a,
         "personne_b": fiche_b,
         "indices": indices,
-        "concordances": concordances,
-        "divergences": indices.len() - concordances,
-        "note": "Recoupement factuel, pas une décision : vérifie l'identité (règle 5) avant fusionner_personnes.",
+        "a_conclure": false,
+        "note": "Concordances et écarts listés dans « indices » ; la conclusion sur l'identité t'appartient (règle 5), avant fusionner_personnes.",
     }))
 }
 

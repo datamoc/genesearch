@@ -16,7 +16,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use rmcp::model::JsonObject;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use crate::filae::is_protected;
@@ -50,8 +50,8 @@ const PREFIXE_DETACHE: &str = "DÉTACHÉ :";
 pub enum Edition {
     Detacher { cible: Cible, motif: String },
     Rattacher { affirmation_id: i64 },
-    Valider { affirmation_ids: Vec<i64> },
-    Contrer { affirmation_id: i64, statut: String, motif: String },
+    Valider { affirmation_ids: Vec<i64>, essai: bool },
+    Contrer { affirmation_id: i64, statut: String, motif: String, lecture_id: Option<i64> },
     RattacherImage { source_id: i64, fichier: String },
     RemplacerLecture { lecture_id: i64, remplace_id: i64 },
     Relation { genre: String, a: i64, b: i64 },
@@ -118,7 +118,12 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
                 }
                 _ => bail!("valider_affirmation : exactement un de affirmation_id ou affirmation_ids"),
             };
-            Ok(Edition::Valider { affirmation_ids: ids })
+            let essai = args
+                .as_ref()
+                .and_then(|a| a.get("essai"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Ok(Edition::Valider { affirmation_ids: ids, essai })
         }
         "contrer_affirmation" => {
             let statut = texte(args, "statut", 20)?;
@@ -129,6 +134,7 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
                 affirmation_id: entier(args, "affirmation_id")?,
                 statut,
                 motif: texte(args, "motif", 500)?,
+                lecture_id: entier_optionnel(args, "lecture_id")?,
             })
         }
         "rattacher_image" => Ok(Edition::RattacherImage {
@@ -263,16 +269,18 @@ impl Edition {
                 format!("Détacher la filiation parent #{parent} → enfant #{enfant} — {}", tronque(motif, 200))
             }
             Edition::Rattacher { affirmation_id } => format!("Rattacher la branche archivée (affirmation #{affirmation_id})"),
-            Edition::Valider { affirmation_ids } => format!(
-                "Valider {} affirmation(s) : {} (proposed → supported, certitude inchangée)",
+            Edition::Valider { affirmation_ids, essai } => format!(
+                "{}Valider {} affirmation(s) : {} (proposed → supported, certitude inchangée)",
+                if *essai { "ESSAI À BLANC — " } else { "" },
                 affirmation_ids.len(),
                 tronque(
                     &affirmation_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", "),
                     200
                 )
             ),
-            Edition::Contrer { affirmation_id, statut, motif } => format!(
-                "Contredire l'affirmation #{affirmation_id} (« {statut} ») — {}",
+            Edition::Contrer { affirmation_id, statut, motif, lecture_id } => format!(
+                "Contredire l'affirmation #{affirmation_id} (« {statut} »){} — {}",
+                lecture_id.map(|l| format!(" avec la lecture #{l}")).unwrap_or_default(),
                 tronque(motif, 200)
             ),
             Edition::RattacherImage { source_id, fichier } => {
@@ -301,7 +309,12 @@ impl Edition {
 }
 
 /// Exécute l'édition approuvée (verrou, sauvegarde, transaction, journal).
+/// L'essai à blanc d'une validation par lot sort de ce chemin : lecture seule,
+/// aucun verrou, aucune sauvegarde, aucune écriture.
 pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
+    if let Edition::Valider { affirmation_ids, essai: true } = edition {
+        return executer_essai(db, affirmation_ids);
+    }
     executer_en_transaction(db, edition.outil(), |tx| {
         if !edition.est_annulable() {
             return appliquer_en_protegeant(db, tx, edition);
@@ -352,7 +365,7 @@ fn appliquer(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, O
     match edition {
         Edition::Detacher { cible, motif } => detacher(tx, cible, motif),
         Edition::Rattacher { affirmation_id } => rattacher(tx, *affirmation_id),
-        Edition::Valider { affirmation_ids } => {
+        Edition::Valider { affirmation_ids, .. } => {
             // Lot atomique : toute affirmation inéligible annule toute la transaction.
             let mut validees = Vec::new();
             for &id in affirmation_ids {
@@ -365,8 +378,8 @@ fn appliquer(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, O
                 Some(format!("Validation de {nombre} affirmation(s) : proposed → supported")),
             ))
         }
-        Edition::Contrer { affirmation_id, statut, motif } => {
-            contrer(tx, *affirmation_id, statut, motif)
+        Edition::Contrer { affirmation_id, statut, motif, lecture_id } => {
+            contrer(tx, *affirmation_id, statut, motif, *lecture_id)
         }
         Edition::RattacherImage { source_id, fichier } => {
             rattacher_image(db, tx, *source_id, fichier)
@@ -477,14 +490,22 @@ fn rattacher(tx: &Transaction, affirmation: i64) -> Result<(Value, Option<String
     ))
 }
 
-fn valider(tx: &Transaction, id: i64) -> Result<(Value, Option<String>)> {
-    // Même règle que `scripts/valider_affirmations.py` (décision du 01/01/2027) :
-    // statut « proposed », certitude A ou B, au moins une lecture « supports »
-    // avec transcription non vide, et aucune affirmation « disputed »/« rejected »
-    // sur le même sujet et la même lecture. La lettre et la proposition ne changent
-    // pas ; contrairement au script par lots, l'outil porte sur une affirmation à
-    // la fois et n'a pas de filtre par source.
-    let (statut, certitude, sujet_type, sujet_id): (String, Option<String>, String, i64) = tx
+/// Résultat du contrôle d'éligibilité d'une affirmation à une validation.
+struct Eligibilite {
+    statut: String,
+    certitude: Option<String>,
+    lecture: Option<i64>,
+    /// Explication du refus, absente si l'affirmation est éligible.
+    raison: Option<String>,
+}
+
+/// Même règle que `scripts/valider_affirmations.py` (décision du 01/01/2027) :
+/// statut « proposed », certitude A ou B, au moins une lecture « supports »
+/// avec transcription non vide, et aucune affirmation « disputed »/« rejected »
+/// sur le même sujet et la même lecture. Fonctionne en lecture comme en
+/// transaction : le dry-run et l'application partagent ce contrôle.
+fn eligibilite(conn: &Connection, id: i64) -> Result<Eligibilite> {
+    let (statut, certitude, sujet_type, sujet_id): (String, Option<String>, String, i64) = conn
         .query_row(
             "SELECT status, certainty, subject_type, subject_id FROM claims WHERE id = ?1",
             [id],
@@ -492,63 +513,106 @@ fn valider(tx: &Transaction, id: i64) -> Result<(Value, Option<String>)> {
         )
         .optional()?
         .with_context(|| format!("affirmation introuvable : #{id}"))?;
+    let mut raison = None;
     if statut != "proposed" {
-        bail!("affirmation #{id} : statut {statut}, seule une affirmation « proposed » peut être validée");
-    }
-    if !matches!(certitude.as_deref(), Some("A") | Some("B")) {
-        bail!(
-            "affirmation #{id} : certitude {} — seule A ou B peut être validée",
+        raison = Some(format!(
+            "statut {statut} — seule une affirmation « proposed » peut être validée"
+        ));
+    } else if !matches!(certitude.as_deref(), Some("A") | Some("B")) {
+        raison = Some(format!(
+            "certitude {} — seule A ou B peut être validée",
             certitude.as_deref().unwrap_or("absente")
-        );
+        ));
     }
-    let lecture: i64 = tx
-        .query_row(
-            "SELECT cr.reading_id FROM claim_readings cr
-             JOIN readings r ON r.id = cr.reading_id
-             WHERE cr.claim_id = ?1 AND cr.stance = 'supports'
-               AND trim(coalesce(r.transcription, '')) <> ''
-             ORDER BY cr.reading_id LIMIT 1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .with_context(|| format!("affirmation #{id} : aucune lecture « supports » avec transcription à l'appui"))?;
-    let conflit: Option<(i64, String)> = tx
-        .query_row(
-            "SELECT d.id, d.status FROM claims d
-             JOIN claim_readings dr ON dr.claim_id = d.id
-             WHERE d.subject_type = ?2 AND d.subject_id = ?3
-               AND d.status IN ('disputed', 'rejected')
-               AND dr.reading_id IN (
-                   SELECT cr.reading_id FROM claim_readings cr
-                   JOIN readings r ON r.id = cr.reading_id
-                   WHERE cr.claim_id = ?1 AND cr.stance = 'supports'
-                     AND trim(coalesce(r.transcription, '')) <> '')
-             LIMIT 1",
-            params![id, sujet_type, sujet_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    if let Some((autre, statut_autre)) = conflit {
-        bail!("affirmation #{id} : contredite par l'affirmation #{autre} (« {statut_autre} ») sur la même lecture");
+    let mut lecture = None;
+    if raison.is_none() {
+        lecture = conn
+            .query_row(
+                "SELECT cr.reading_id FROM claim_readings cr
+                 JOIN readings r ON r.id = cr.reading_id
+                 WHERE cr.claim_id = ?1 AND cr.stance = 'supports'
+                   AND trim(coalesce(r.transcription, '')) <> ''
+                 ORDER BY cr.reading_id LIMIT 1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if lecture.is_none() {
+            raison = Some("aucune lecture « supports » avec transcription à l'appui".to_string());
+        }
+    }
+    if raison.is_none() {
+        let conflit: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT d.id, d.status FROM claims d
+                 JOIN claim_readings dr ON dr.claim_id = d.id
+                 WHERE d.subject_type = ?2 AND d.subject_id = ?3
+                   AND d.status IN ('disputed', 'rejected')
+                   AND dr.reading_id IN (
+                       SELECT cr.reading_id FROM claim_readings cr
+                       JOIN readings r ON r.id = cr.reading_id
+                       WHERE cr.claim_id = ?1 AND cr.stance = 'supports'
+                         AND trim(coalesce(r.transcription, '')) <> '')
+                 LIMIT 1",
+                params![id, sujet_type, sujet_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((autre, statut_autre)) = conflit {
+            raison = Some(format!(
+                "contredite par l'affirmation #{autre} (« {statut_autre} ») sur la même lecture"
+            ));
+        }
+    }
+    Ok(Eligibilite { statut, certitude, lecture, raison })
+}
+
+/// Valide une affirmation éligible : proposed → supported, certitude et
+/// proposition inchangées. Toute raison de refus fait échouer l'écriture.
+fn valider(tx: &Transaction, id: i64) -> Result<(Value, Option<String>)> {
+    let e = eligibilite(tx, id)?;
+    if let Some(raison) = e.raison {
+        bail!("affirmation #{id} : {raison}");
     }
     tx.execute("UPDATE claims SET status = 'supported' WHERE id = ?1", [id])
         .context("validation de l'affirmation")?;
     Ok((
-        json!({ "affirmation_id": id, "ancien_statut": statut, "nouveau_statut": "supported",
-                "certitude": certitude, "lecture_id": lecture }),
+        json!({ "affirmation_id": id, "ancien_statut": e.statut, "nouveau_statut": "supported",
+                "certitude": e.certitude, "lecture_id": e.lecture }),
         Some(format!(
             "Validation de l'affirmation #{id} : proposed → supported (certitude {} inchangée)",
-            certitude.as_deref().unwrap_or("?")
+            e.certitude.as_deref().unwrap_or("?")
         )),
     ))
 }
 
+/// Essai à blanc d'une validation par lot : lecture seule, aucun verrou,
+/// aucune sauvegarde, aucune écriture. Rend l'éligibilité de chaque id,
+/// avec la raison du refus le cas échéant.
+fn executer_essai(db: &Path, ids: &[i64]) -> Result<Value> {
+    let conn = crate::mcp::tools::connect(db)?;
+    let mut resultats = Vec::new();
+    for &id in ids {
+        resultats.push(match eligibilite(&conn, id) {
+            Ok(e) => json!({
+                "affirmation_id": id, "eligible": e.raison.is_none(),
+                "raison": e.raison, "statut": e.statut, "certitude": e.certitude,
+            }),
+            Err(erreur) => json!({
+                "affirmation_id": id, "eligible": false,
+                "raison": format!("{erreur:#}"),
+            }),
+        });
+    }
+    Ok(json!({ "essai": true, "resultats": resultats }))
+}
+
 /// Marque une affirmation « disputed » ou « rejected » avec un motif
 /// (contradiction de source ou erreur d'identité). Le motif est ajouté aux
-/// notes. Les archives de détachement (« DÉTACHÉ : … ») sont protégées : leur
-/// sort se règle par rattacher_branche.
-fn contrer(tx: &Transaction, id: i64, statut: &str, motif: &str) -> Result<(Value, Option<String>)> {
+/// notes. `lecture_id` facultatif lie la lecture qui contredit
+/// (claim_readings, stance « contradicts »). Les archives de détachement
+/// (« DÉTACHÉ : … ») sont protégées : leur sort se règle par rattacher_branche.
+fn contrer(tx: &Transaction, id: i64, statut: &str, motif: &str, lecture_id: Option<i64>) -> Result<(Value, Option<String>)> {
     let (proposition, actuel): (String, String) = tx
         .query_row("SELECT proposition, status FROM claims WHERE id = ?1", [id], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -565,8 +629,16 @@ fn contrer(tx: &Transaction, id: i64, statut: &str, motif: &str) -> Result<(Valu
         "UPDATE claims SET status = ?2, notes = trim(coalesce(notes, '') || ' | ' || ?3) WHERE id = ?1",
         params![id, statut, motif],
     )?;
+    if let Some(lecture) = lecture_id {
+        verifier_existence(tx, "readings", lecture)?;
+        tx.execute(
+            "INSERT INTO claim_readings (claim_id, reading_id, stance, note) VALUES (?1, ?2, 'contradicts', ?3)",
+            params![id, lecture, motif],
+        )
+        .with_context(|| format!("liaison de la lecture {lecture} comme contradiction"))?;
+    }
     Ok((
-        json!({ "affirmation_id": id, "ancien_statut": actuel, "nouveau_statut": statut }),
+        json!({ "affirmation_id": id, "ancien_statut": actuel, "nouveau_statut": statut, "lecture_id": lecture_id }),
         Some(format!("Affirmation #{id} : {actuel} → {statut} — {motif}")),
     ))
 }

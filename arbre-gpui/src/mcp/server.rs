@@ -170,13 +170,15 @@ fn definitions() -> Vec<Tool> {
         // ---- Rapports de lecture ----
         Tool::new(
             "list_affirmations",
-            "Liste les affirmations (claims) avec filtres facultatifs : statut (proposed/supported/disputed/rejected), certitude (A/B/C), sujet_type (person/event/relation) et sujet_id. Rend total (avant limite) et les affirmations (proposition tronquée, nombre de lectures liées).",
+            "Liste les affirmations (claims) avec filtres facultatifs : statut (proposed/supported/disputed/rejected), certitude (A/B/C), sujet_type (person/event/relation), sujet_id, source_id (affirmations liées à une lecture de cette source) et agent (created_by). Rend total (avant limite) et les affirmations (proposition tronquée, nombre de lectures liées).",
             schema(
                 json!({
                     "statut": { "type": "string", "enum": ["proposed", "supported", "disputed", "rejected"] },
                     "certitude": { "type": "string", "enum": ["A", "B", "C"] },
                     "sujet_type": { "type": "string", "enum": ["person", "event", "relation"] },
                     "sujet_id": { "type": "integer" },
+                    "source_id": { "type": "integer" },
+                    "agent": { "type": "string", "maxLength": 200 },
                     "limite": schema_limite(),
                 }),
                 &[],
@@ -184,12 +186,12 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "bilan_preuves",
-            "Tableau de bord de preuve : liens de filiation sans preuve A (même règle de niveau que le graphe), affirmations par statut, lectures sans transcription. `limite` borne la liste des liens sans A.",
+            "Tableau de bord de preuve : liens de filiation sans preuve A (niveau combinant la table evidence et les affirmations), compteurs de la table evidence et des affirmations (par statut et par certitude), lectures sans transcription. `limite` borne la liste des liens sans A.",
             schema(json!({ "limite": schema_limite() }), &[]),
         ),
         Tool::new(
             "verifier_identite",
-            "Recoupement factuel de deux personnes (personne_a, personne_b) pour écarter les homonymes : dates et lieux de naissance/décès, professions, conjoints, parents ; indices concordants/divergents quand les deux côtés ont une valeur connue. Ne décide pas d'une fusion.",
+            "Recoupement factuel de deux personnes (personne_a, personne_b) pour écarter les homonymes : dates et lieux de naissance/décès, professions, conjoints, parents. Donne les concordances et les écarts (indices), sans conclure à la place du lecteur.",
             schema(
                 json!({ "personne_a": { "type": "integer" }, "personne_b": { "type": "integer" } }),
                 &["personne_a", "personne_b"],
@@ -216,23 +218,25 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "valider_affirmation",
-            "ÉCRITURE — valide une ou plusieurs affirmations « proposed » en les passant à « supported » (affirmation_id unique ou affirmation_ids, tableau de 1 à 100 ids ; exactement un des deux). Même règle que scripts/valider_affirmations.py : certitude A ou B, au moins une lecture « supports » avec transcription à l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et la même lecture. Lot atomique : toute affirmation inéligible annule tout. Certitude et proposition inchangées ; réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            "ÉCRITURE — valide une ou plusieurs affirmations « proposed » en les passant à « supported » (affirmation_id unique ou affirmation_ids, tableau de 1 à 100 ids ; exactement un des deux). Même règle que scripts/valider_affirmations.py : certitude A ou B, au moins une lecture « supports » avec transcription à l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et la même lecture. Lot atomique : toute affirmation inéligible annule tout. `essai: true` fait un essai à blanc en lecture seule (éligibilité de chaque id avec raison du refus, aucune écriture). Certitude et proposition inchangées ; réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
             schema(
                 json!({
                     "affirmation_id": { "type": "integer" },
                     "affirmation_ids": { "type": "array", "items": { "type": "integer" }, "maxItems": 100 },
+                    "essai": { "type": "boolean" },
                 }),
                 &[],
             ),
         ),
         Tool::new(
             "contrer_affirmation",
-            "ÉCRITURE — marque une affirmation « disputed » ou « rejected » avec un motif (contradiction de source ou erreur d'identité) ; le motif est ajouté aux notes. Refuse les archives de détachement. Réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            "ÉCRITURE — marque une affirmation « disputed » ou « rejected » avec un motif (contradiction de source ou erreur d'identité) ; le motif est ajouté aux notes. `lecture_id` facultatif lie la lecture qui contredit (claim_readings, stance « contradicts »). Refuse les archives de détachement. Réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
             schema(
                 json!({
                     "affirmation_id": { "type": "integer" },
                     "statut": { "type": "string", "enum": ["disputed", "rejected"] },
                     "motif": { "type": "string", "maxLength": 500 },
+                    "lecture_id": { "type": "integer" },
                 }),
                 &["affirmation_id", "statut", "motif"],
             ),

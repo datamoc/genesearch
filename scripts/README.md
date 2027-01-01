@@ -68,27 +68,13 @@ Tests : `python scripts/test_outils_communs.py` (10 tests, base jetable).
 |---|---|
 | `copier_base_audit.py` | Copie de cohérence (backup SQLite vérifié + empreintes) pour les contrôles longs — lecture seule sur la source. |
 
-### Inspections en lecture seule (extraits, synthèses, vérifications)
+### Inspections one-shot (déplacées)
 
-`analyse_dates_b_v14.py`, `classer_scripts_perso.py`,
-`compare_annesso_exports.py` (base synthétique de test, jamais arbre.db),
-`comparer_revue_c_only.py`, `comparer_skill_versions.py`,
-`extraire_article_html.py`, `extraire_preuves.py`,
-`extraire_preuves_recentes.py`, `extraire_preuves_relations.py`,
-`extraire_zip_ad12.py`, `inspecter_cache_registre.py`,
-`inspecter_marqueurs_preuves_A.py`, `inspecter_preuves_A_reserves.py`,
-`inspecter_preuves_a_transcription.py`,
-`inspecter_preuves_a_transcription_post.py`,
-`inspecter_schema_evidence.py`, `inspecter_structure_controle.py`,
-`inspecter_unions_evenements.py`, `inspecter_usage_sources.py`,
-`inspecter_zip_ad12.py`, `inventaire_local_file.py`,
-`inventaire_marqueurs.py`, `lire_journal.py`, `rechercher_journal.py`,
-`rechercher_registres_locaux.py`, `resumer_rapport_controle.py`,
-`synthese_a_sans_transcription.py`, `synthese_comparaison_controle.py`,
-`verifier_correction_notes.py`, `verifier_correction_oldest_A.py`,
-`verifier_formats_dates_A.py`, `verifier_relations_c.py`.
+Les scripts d'inspection one-shot (extraits, synthèses, vérifications) ont été
+déplacés le 01/01/2027 dans **`tmp/oneshots/`** (gitignoré) : ils restent sur le
+disque mais ne sont plus versionnés. Comme les sondes jetables, ils vivent dans `tmp/`.
 
-### Utilitaires
+### ### Utilitaires
 
 | Script | Rôle |
 |---|---|

@@ -6,6 +6,10 @@ use std::{
 
 use rusqlite::Connection;
 
+use std::collections::{BTreeMap, HashSet};
+
+use crate::model::{PersonId, Tree, exact_year};
+
 use super::*;
 
 struct Fixture {

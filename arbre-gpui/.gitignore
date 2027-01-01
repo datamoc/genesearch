@@ -5,3 +5,9 @@
 /data/FR.zip
 /data/readme.txt
 /assets/logo-controle.png
+
+# Bases, jeton MCP, droits d'agents et verrous (protégés aussi par le .gitignore racine)
+*.db
+*.mcp-token
+*.droits-agents.json
+*.verrou

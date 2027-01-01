@@ -2,8 +2,8 @@
 //! outils MCP d'édition. Les clés étrangères sont actives, certaines en
 //! `ON DELETE CASCADE` : pour ne rien perdre ni bloquer, toutes les tables qui référencent une personne, un événement ou une relation sont
 //! listées ici et mises à jour avant la suppression. Les tables absentes (bases
-//! anciennes ou de test) sont ignorées. Ces opérations ne sont pas
-//! réversibles par un outil : la sauvegarde horaire (`tmp/`) est le filet.
+//! anciennes ou de test) sont ignorées. Ces opérations se
+//! défont par `annuler_ecriture` (voir `annulation.rs`).
 
 use anyhow::{Result, bail};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -182,8 +182,7 @@ pub fn fusionner(tx: &Transaction, garde: i64, absorbe: i64, motif: &str) -> Res
     tx.execute("DELETE FROM persons WHERE id = ?1", [absorbe])?;
     let resume = format!("Fusion : #{absorbe} {nom_absorbe} absorbée dans #{garde} {nom_garde} ({doublons} relation(s) doublon fusionnée(s)) — {motif}");
     Ok((
-        json!({ "personne_gardee": garde, "personne_absorbee": absorbe, "relations_doublons_fusionnees": doublons,
-                "note": "non réversible par un outil : restaurer la sauvegarde indiquée si besoin" }),
+        json!({ "personne_gardee": garde, "personne_absorbee": absorbe, "relations_doublons_fusionnees": doublons }),
         Some(resume),
     ))
 }

@@ -229,6 +229,7 @@ mod tests {
             "audit_lignee", "detacher_branche", "rattacher_branche", "ajouter_relation",
             "creer_personne", "modifier_personne", "ajouter_evenement", "modifier_evenement",
             "supprimer_evenement", "supprimer_personne", "fusionner_personnes",
+            "annuler_ecriture",
         ] {
             assert!(brut.contains(outil), "outil {outil} attendu : {brut}");
         }

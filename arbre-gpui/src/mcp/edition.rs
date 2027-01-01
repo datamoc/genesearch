@@ -20,14 +20,14 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use crate::filae::is_protected;
-use crate::mcp::archive_relation;
+use crate::mcp::{annulation, archive_relation};
 use crate::mcp::ecriture::{LECTEUR_MCP, executer_en_transaction, verifier_existence};
 use crate::mcp::fusion;
 use crate::mcp::graphe::Graphe;
 use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, tronque};
 use crate::model::{PersonId, Tree};
 
-pub const OUTILS_EDITION: [&str; 10] = [
+pub const OUTILS_EDITION: [&str; 11] = [
     "detacher_branche",
     "rattacher_branche",
     "ajouter_relation",
@@ -38,6 +38,7 @@ pub const OUTILS_EDITION: [&str; 10] = [
     "supprimer_evenement",
     "supprimer_personne",
     "fusionner_personnes",
+    "annuler_ecriture",
 ];
 
 const PREFIXE_DETACHE: &str = "DÉTACHÉ :";
@@ -53,6 +54,7 @@ pub enum Edition {
     SupprimerEvenement { id: i64, motif: String },
     SupprimerPersonne { id: i64, motif: String },
     Fusion { garde: i64, absorbe: i64, motif: String },
+    Annuler { annulation_id: i64 },
 }
 
 pub enum Cible {
@@ -139,6 +141,7 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
             absorbe: entier(args, "absorbe_id")?,
             motif: texte(args, "motif", 500)?,
         }),
+        "annuler_ecriture" => Ok(Edition::Annuler { annulation_id: entier(args, "annulation_id")? }),
         autre => bail!("outil d'édition inconnu : {autre}"),
     }
 }
@@ -156,7 +159,21 @@ impl Edition {
             Edition::SupprimerEvenement { .. } => "supprimer_evenement",
             Edition::SupprimerPersonne { .. } => "supprimer_personne",
             Edition::Fusion { .. } => "fusionner_personnes",
+            Edition::Annuler { .. } => "annuler_ecriture",
         }
+    }
+
+    /// Éditions qui effacent ou remplacent des données ; les autres ajoutent,
+    /// ou ont leur propre retour en arrière (`rattacher_branche`).
+    fn est_annulable(&self) -> bool {
+        matches!(
+            self,
+            Edition::Modifier { .. }
+                | Edition::ModifierEvenement { .. }
+                | Edition::SupprimerEvenement { .. }
+                | Edition::SupprimerPersonne { .. }
+                | Edition::Fusion { .. }
+        )
     }
 
     /// Éditions qui changent les dates ou les notes lues par `is_protected`.
@@ -168,6 +185,7 @@ impl Edition {
                 | Edition::ModifierEvenement { .. }
                 | Edition::SupprimerEvenement { .. }
                 | Edition::Fusion { .. }
+                | Edition::Annuler { .. }
         )
     }
 
@@ -190,8 +208,9 @@ impl Edition {
                 format!("SUPPRIMER la personne #{id} et ses événements — {}", tronque(motif, 200))
             }
             Edition::Fusion { garde, absorbe, motif } => {
-                format!("FUSIONNER #{absorbe} dans #{garde} (non réversible) — {}", tronque(motif, 200))
+                format!("FUSIONNER #{absorbe} dans #{garde} — {}", tronque(motif, 200))
             }
+            Edition::Annuler { annulation_id } => format!("Annuler l'écriture #{annulation_id}"),
             Edition::Evenement { personne_id, genre, date, .. } => {
                 format!("Ajouter l'événement « {genre} » ({}) à la personne #{personne_id}", date.as_deref().unwrap_or("sans date"))
             }
@@ -202,14 +221,25 @@ impl Edition {
 /// Exécute l'édition approuvée (verrou, sauvegarde, transaction, journal).
 pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
     executer_en_transaction(db, edition.outil(), |tx| {
-        if !edition.touche_la_vie_privee() {
-            return appliquer(tx, edition);
+        if !edition.est_annulable() {
+            return appliquer_en_protegeant(tx, edition);
         }
-        let avant = protegees(tx)?;
-        let resultat = appliquer(tx, edition)?;
-        verifier_protection(&avant, &protegees(tx)?, edition)?;
-        Ok(resultat)
+        annulation::suivre(tx)?;
+        let (mut resultat, journal) = appliquer_en_protegeant(tx, edition)?;
+        let id = annulation::enregistrer(tx, edition.outil())?;
+        resultat["pour_annuler"] = json!({ "outil": "annuler_ecriture", "annulation_id": id });
+        Ok((resultat, journal.map(|resume| format!("{resume} — annulable (#{id})"))))
     })
+}
+
+fn appliquer_en_protegeant(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<String>)> {
+    if !edition.touche_la_vie_privee() {
+        return appliquer(tx, edition);
+    }
+    let avant = protegees(tx)?;
+    let resultat = appliquer(tx, edition)?;
+    verifier_protection(&avant, &protegees(tx)?, edition)?;
+    Ok(resultat)
 }
 
 fn protegees(tx: &Transaction) -> Result<BTreeSet<PersonId>> {
@@ -218,7 +248,8 @@ fn protegees(tx: &Transaction) -> Result<BTreeSet<PersonId>> {
 }
 
 /// Refuse l'édition (donc annule la transaction) si une personne protégée ne
-/// l'est plus. Lors d'une fusion, la protection doit passer à la fiche gardée.
+/// l'est plus. `annuler_ecriture` n'y échappe pas : d'autres éditions ont pu
+/// avoir lieu entre-temps. Lors d'une fusion, la protection doit passer à la fiche gardée.
 fn verifier_protection(avant: &BTreeSet<PersonId>, apres: &BTreeSet<PersonId>, edition: &Edition) -> Result<()> {
     for &personne in avant {
         let porteur = match edition {
@@ -251,6 +282,13 @@ fn appliquer(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<Strin
         Edition::SupprimerEvenement { id, motif } => fusion::supprimer_evenement(tx, *id, motif),
         Edition::SupprimerPersonne { id, motif } => fusion::supprimer_personne(tx, *id, motif),
         Edition::Fusion { garde, absorbe, motif } => fusion::fusionner(tx, *garde, *absorbe, motif),
+        Edition::Annuler { annulation_id } => {
+            let (outil, lignes) = annulation::annuler(tx, *annulation_id)?;
+            Ok((
+                json!({ "annulation_id": annulation_id, "outil_annule": outil, "lignes_retablies": lignes }),
+                Some(format!("Écriture #{annulation_id} ({outil}) annulée : {lignes} ligne(s) rétablie(s)")),
+            ))
+        }
     }
 }
 

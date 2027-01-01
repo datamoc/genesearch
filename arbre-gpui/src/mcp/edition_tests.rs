@@ -202,3 +202,107 @@ fn un_agent_ne_leve_pas_la_protection_d_une_personne() {
     jouer(&base, "modifier_evenement", json!({"id": 20, "date": "12 MAR 1950"})).unwrap();
     jouer(&base, "modifier_evenement", json!({"id": 22, "date": "1701"})).unwrap();
 }
+
+/// Contenu de toutes les tables que l'édition peut toucher.
+fn contenu(base: &BaseGraphe) -> String {
+    let conn = Connection::open(&base.0).unwrap();
+    let mut texte = String::new();
+    for table in [
+        "persons", "events", "relations", "evidence", "claims", "parentage_details", "union_details",
+        "reading_targets", "media_people", "media_events", "event_date_bounds", "parametres",
+    ] {
+        let mut requete = conn.prepare(&format!("SELECT rowid, * FROM {table} ORDER BY rowid")).unwrap();
+        let n = requete.column_count();
+        let mut lignes = requete.query([]).unwrap();
+        while let Some(ligne) = lignes.next().unwrap() {
+            let valeurs: Vec<_> = (0..n).map(|i| format!("{:?}", ligne.get_ref(i).unwrap())).collect();
+            texte.push_str(&format!("{table} {}\n", valeurs.join("|")));
+        }
+    }
+    texte
+}
+
+fn base_a_annuler() -> BaseGraphe {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO persons (id, full_name, notes) VALUES (6, 'Père TEST bis', 'l''autre \"fiche\"'), (7, 'Isolé TEST', NULL);
+             INSERT INTO relations (id, person_a, person_b, kind) VALUES (6, 6, 1, 'parent'), (7, 6, 3, 'époux');
+             INSERT INTO evidence (claim, relation_id, certainty) VALUES ('x', 6, 'B');
+             INSERT INTO parentage_details (relation_id, lien_type) VALUES (1, 'inconnu'), (6, 'biologique');
+             INSERT INTO events (id, person_id, kind, date) VALUES (30, 6, 'naissance', '1700'), (31, 7, 'décès', '1790');
+             INSERT INTO evidence (claim, event_id, certainty) VALUES ('y', 31, 'A');
+             INSERT INTO claims (subject_type, subject_id, proposition, status) VALUES ('person', 6, 'p', 'proposed'), ('event', 31, 'e', 'proposed');
+             INSERT INTO sources (id, label) VALUES (1, 'Acte');
+             INSERT INTO readings (id, source_id) VALUES (1, 1);
+             INSERT INTO reading_targets (reading_id, target_key, person_id) VALUES (1, 'person:6', 6), (1, 'person:2', 2);
+             INSERT INTO reading_targets (reading_id, target_key, relation_id) VALUES (1, 'relation:6', 6);
+             INSERT INTO reading_targets (reading_id, target_key, event_id) VALUES (1, 'event:31', 31);
+             INSERT INTO media (id, filename) VALUES (1, 'a.jpg');
+             INSERT INTO media_people (media_id, person_id) VALUES (1, 6), (1, 2), (1, 7);
+             CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
+             INSERT INTO parametres VALUES ('filae.personne.6', 'guid-6'), ('filae.personne.7', 'guid-7');",
+        )
+        .unwrap();
+    base
+}
+
+#[test]
+fn annuler_rend_la_base_identique_pour_chaque_edition_destructive() {
+    for (outil, valeur) in [
+        ("fusionner_personnes", json!({"garde_id": 2, "absorbe_id": 6, "motif": "même homme"})),
+        ("supprimer_personne", json!({"id": 7, "motif": "x"})),
+        ("supprimer_evenement", json!({"id": 31, "motif": "x"})),
+        ("modifier_personne", json!({"id": 6, "nom": "Autre", "notes": "n"})),
+        ("modifier_evenement", json!({"id": 30, "date": "1701", "lieu": "Metz"})),
+    ] {
+        let base = base_a_annuler();
+        let avant = contenu(&base);
+        let r = jouer(&base, outil, valeur).unwrap();
+        assert_ne!(contenu(&base), avant, "{outil}");
+        let annulation = json!({"annulation_id": r["pour_annuler"]["annulation_id"]});
+        jouer(&base, "annuler_ecriture", annulation.clone()).unwrap();
+        assert_eq!(contenu(&base), avant, "{outil}");
+        assert_eq!(compte(&base, "SELECT COUNT(*) FROM pragma_foreign_key_check"), 0);
+        assert!(jouer(&base, "annuler_ecriture", annulation).is_err(), "déjà annulée");
+    }
+}
+
+#[test]
+fn annuler_refuse_si_une_ligne_a_change_depuis() {
+    let base = base_a_annuler();
+    let fusion = jouer(&base, "fusionner_personnes", json!({"garde_id": 2, "absorbe_id": 6, "motif": "x"})).unwrap();
+    let suppression = jouer(&base, "supprimer_personne", json!({"id": 7, "motif": "x"})).unwrap();
+    // La fiche gardée est retouchée, et le numéro 7 est repris par quelqu'un d'autre.
+    jouer(&base, "modifier_personne", json!({"id": 2, "notes": "relue"})).unwrap();
+    let nouvelle = jouer(&base, "creer_personne", json!({"prenoms": "Autre", "nom": "Test"})).unwrap();
+    let conn = Connection::open(&base.0).unwrap();
+    conn.execute("UPDATE persons SET id = 7 WHERE id = ?1", [nouvelle["personne_id"].as_i64().unwrap()]).unwrap();
+    let avant = contenu(&base);
+    for ecriture in [&fusion, &suppression] {
+        let id = &ecriture["pour_annuler"]["annulation_id"];
+        assert!(jouer(&base, "annuler_ecriture", json!({"annulation_id": id})).is_err());
+        assert_eq!(contenu(&base), avant, "un refus ne change rien");
+    }
+    assert!(jouer(&base, "annuler_ecriture", json!({"annulation_id": 999})).is_err());
+}
+
+#[test]
+fn annuler_ne_leve_pas_non_plus_la_protection() {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO persons (id, full_name) VALUES (10, 'Récent TEST');
+             INSERT INTO events (id, person_id, kind, date) VALUES (20, 10, 'naissance', '1950');",
+        )
+        .unwrap();
+    // La note privée protège seule, le temps de vieillir la naissance.
+    let note = jouer(&base, "modifier_personne", json!({"id": 10, "notes": "[privé]"})).unwrap();
+    jouer(&base, "modifier_evenement", json!({"id": 20, "date": "1850"})).unwrap();
+    let annulation = json!({"annulation_id": note["pour_annuler"]["annulation_id"]});
+    let erreur = jouer(&base, "annuler_ecriture", annulation).unwrap_err().to_string();
+    assert!(erreur.contains("protégée"), "{erreur}");
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM persons WHERE id = 10 AND notes = '[privé]'"), 1);
+}

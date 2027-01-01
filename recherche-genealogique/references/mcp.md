@@ -187,7 +187,8 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   `search_full_text`, `list_events_at_place`, `get_source`,
   `search_research_log`.
 - Parcours du graphe (lecture, niveau de preuve de chaque lien : A, B, C ou
-  `null` = aucune preuve ; une chaîne vaut son maillon le plus faible) :
+  `null` = aucune preuve ; une chaîne vaut son maillon le plus faible ; une
+  affirmation d'agent compte dès qu'elle est liée à une lecture) :
   `get_family` (parents, conjoints, enfants, fratrie), `get_ancestors` /
   `get_descendants` (N générations, `certitude_chaine`, `chaine_prouvee`),
   `find_relationship_path` (plus court chemin de parenté entre deux
@@ -202,8 +203,9 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   (rétablit la relation à l'identique, preuves liées comprises),
   `ajouter_relation` (parent ou époux ; refuse doublon, auto-lien, cycle),
   `creer_personne`, `modifier_personne`, `ajouter_evenement`,
-  `modifier_evenement`. Destructifs et **non réversibles par un outil** (la
-  sauvegarde horaire de `tmp/` est le filet) : `fusionner_personnes`
+  `modifier_evenement`. Destructifs, mais **réversibles par `annuler_ecriture`**
+  (`annulation_id` rendu par l'outil ; refuse si une ligne a changé depuis ;
+  vaut aussi pour les deux outils `modifier_…`) : `fusionner_personnes`
   (`garde_id`, `absorbe_id`, `motif` ; reporte événements, relations,
   affirmations, liaisons et médias, fusionne les relations devenues doublons
   avec leurs preuves ; refuse deux personnes reliées entre elles ou dont l'une

@@ -7,6 +7,7 @@
 //! démarrage GPUI n'est appelée qu'une fois puis détruite, il ne faut pas y
 //! laisser vivre le handle).
 
+mod annulation;
 pub mod approbation;
 mod archive_relation;
 pub mod auth;

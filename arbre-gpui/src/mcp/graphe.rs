@@ -5,7 +5,8 @@
 //! `person_a` (le parent) vers `person_b` (l'enfant) ; `époux` est symétrique.
 //! Chaque lien porte un niveau de preuve : la meilleure certitude (A, B, C)
 //! des lignes `evidence` rattachées à la relation et des affirmations
-//! `supported` portant sur elle. Une **chaîne** est aussi solide que son
+//! portant sur elle, si elles sont `supported` ou si, proposées par un agent,
+//! elles s'appuient sur une lecture enregistrée. Une **chaîne** est aussi solide que son
 //! maillon le plus faible : elle est « prouvée » quand tous ses liens sont A.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -87,7 +88,10 @@ impl Graphe {
         )?;
         let mut affirmations = conn.prepare(
             "SELECT subject_id, certainty FROM claims
-             WHERE subject_type = 'relation' AND status = 'supported' AND certainty IS NOT NULL",
+             WHERE subject_type = 'relation' AND certainty IS NOT NULL
+               AND (status = 'supported' OR (status = 'proposed' AND EXISTS (
+                     SELECT 1 FROM claim_readings l
+                     WHERE l.claim_id = claims.id AND l.stance = 'supports')))",
         )?;
         for requete in [&mut preuves, &mut affirmations] {
             let lignes = requete

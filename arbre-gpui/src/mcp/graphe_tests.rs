@@ -130,3 +130,25 @@ fn audit_sur_base_reelle() {
     let a = get_ancestors(&chemin, &args(json!({"id": 1, "generations": 3, "limite": 5}))).unwrap();
     println!("{}", serde_json::to_string_pretty(&a).unwrap());
 }
+
+#[test]
+fn une_affirmation_proposee_ne_compte_que_si_une_lecture_la_soutient() {
+    let base = BaseGraphe::nouvelle();
+    let conn = Connection::open(&base.0).unwrap();
+    // La relation 3 n'a qu'une preuve C.
+    conn.execute_batch(
+        "INSERT INTO claims (id, subject_type, subject_id, proposition, status, certainty)
+            VALUES (1, 'relation', 3, 'sans lecture', 'proposed', 'A');
+         INSERT INTO sources (id, label) VALUES (1, 'Acte');
+         INSERT INTO readings (id, source_id) VALUES (1, 1);",
+    )
+    .unwrap();
+    let niveau = || Graphe::charger(&conn).unwrap().niveau(3);
+    assert_eq!(niveau(), 1);
+    conn.execute("INSERT INTO claim_readings (claim_id, reading_id, stance) VALUES (1, 1, 'contradicts')", []).unwrap();
+    assert_eq!(niveau(), 1);
+    conn.execute("UPDATE claim_readings SET stance = 'supports'", []).unwrap();
+    assert_eq!(niveau(), NIVEAU_A);
+    conn.execute("UPDATE claims SET status = 'rejected'", []).unwrap();
+    assert_eq!(niveau(), 1);
+}

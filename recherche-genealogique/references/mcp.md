@@ -182,7 +182,7 @@ de la base (aussi dans le coffre Windows), comparaison à temps constant, 401
 sans jeton ; filtrage anti-DNS-rebinding côté transport. Les lectures ouvrent
 la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées bornées.
 
-**Outils (31 au 31/12/2026).**
+**Outils (33 au 01/01/2027).**
 - Lecture base : `base_stats`, `search_persons`, `get_person`,
   `search_full_text`, `list_events_at_place`, `get_source`,
   `search_research_log`.
@@ -201,6 +201,12 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   relation est archivée dans une affirmation « DÉTACHÉ : … » et le résultat
   donne le nombre de personnes coupées de la lignée), `rattacher_branche`
   (rétablit la relation à l'identique, preuves liées comprises),
+  `valider_affirmation` (passe une affirmation « proposed » à « supported » :
+  certitude A ou B, au moins une lecture « supports » avec transcription à
+  l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et
+  la même lecture — même règle que `scripts/valider_affirmations.py`, mais
+  une affirmation à la fois et sans filtre par source ; certitude et
+  proposition inchangées, réversible par `annuler_ecriture`),
   `ajouter_relation` (parent ou époux ; refuse doublon, auto-lien, cycle),
   `creer_personne`, `modifier_personne`, `ajouter_evenement`,
   `modifier_evenement`. Destructifs, mais **réversibles par `annuler_ecriture`**

@@ -187,6 +187,11 @@ fn definitions() -> Vec<Tool> {
             schema(json!({ "affirmation_id": { "type": "integer" } }), &["affirmation_id"]),
         ),
         Tool::new(
+            "valider_affirmation",
+            "ÉCRITURE — valide une affirmation « proposed » en la passant à « supported » (même règle que scripts/valider_affirmations.py : certitude A ou B, au moins une lecture « supports » avec transcription à l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et la même lecture). La certitude et la proposition ne changent pas ; réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            schema(json!({ "affirmation_id": { "type": "integer" } }), &["affirmation_id"]),
+        ),
+        Tool::new(
             "ajouter_relation",
             "ÉCRITURE — ajoute un lien : type « parent » (personne_a est le parent de personne_b) ou « époux ». Refuse doublons, auto-lien et cycles. Le lien créé n'a aucune preuve tant qu'une lecture et une affirmation ne sont pas ajoutées.",
             schema(

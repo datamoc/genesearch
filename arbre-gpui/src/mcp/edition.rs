@@ -27,9 +27,10 @@ use crate::mcp::graphe::Graphe;
 use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, tronque};
 use crate::model::{PersonId, Tree};
 
-pub const OUTILS_EDITION: [&str; 11] = [
+pub const OUTILS_EDITION: [&str; 12] = [
     "detacher_branche",
     "rattacher_branche",
+    "valider_affirmation",
     "ajouter_relation",
     "creer_personne",
     "modifier_personne",
@@ -46,6 +47,7 @@ const PREFIXE_DETACHE: &str = "DÉTACHÉ :";
 pub enum Edition {
     Detacher { cible: Cible, motif: String },
     Rattacher { affirmation_id: i64 },
+    Valider { affirmation_id: i64 },
     Relation { genre: String, a: i64, b: i64 },
     Personne { prenoms: String, nom: String, sexe: Option<String>, notes: Option<String> },
     Modifier { id: i64, prenoms: Option<String>, nom: Option<String>, sexe: Option<String>, notes: Option<String> },
@@ -83,6 +85,7 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
             Ok(Edition::Detacher { cible, motif: texte(args, "motif", 500)? })
         }
         "rattacher_branche" => Ok(Edition::Rattacher { affirmation_id: entier(args, "affirmation_id")? }),
+        "valider_affirmation" => Ok(Edition::Valider { affirmation_id: entier(args, "affirmation_id")? }),
         "ajouter_relation" => {
             let genre = match texte(args, "type", 20)?.as_str() {
                 "parent" => "parent",
@@ -151,6 +154,7 @@ impl Edition {
         match self {
             Edition::Detacher { .. } => "detacher_branche",
             Edition::Rattacher { .. } => "rattacher_branche",
+            Edition::Valider { .. } => "valider_affirmation",
             Edition::Relation { .. } => "ajouter_relation",
             Edition::Personne { .. } => "creer_personne",
             Edition::Modifier { .. } => "modifier_personne",
@@ -173,6 +177,7 @@ impl Edition {
                 | Edition::SupprimerEvenement { .. }
                 | Edition::SupprimerPersonne { .. }
                 | Edition::Fusion { .. }
+                | Edition::Valider { .. }
         )
     }
 
@@ -199,6 +204,7 @@ impl Edition {
                 format!("Détacher la filiation parent #{parent} → enfant #{enfant} — {}", tronque(motif, 200))
             }
             Edition::Rattacher { affirmation_id } => format!("Rattacher la branche archivée (affirmation #{affirmation_id})"),
+            Edition::Valider { affirmation_id } => format!("Valider l'affirmation #{affirmation_id} (proposed → supported, certitude inchangée)"),
             Edition::Relation { genre, a, b } => format!("Ajouter une relation « {genre} » : #{a} → #{b}"),
             Edition::Personne { prenoms, nom, .. } => format!("Créer la personne « {prenoms} {nom} »"),
             Edition::Modifier { id, .. } => format!("Modifier la personne #{id}"),
@@ -270,6 +276,7 @@ fn appliquer(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<Strin
     match edition {
         Edition::Detacher { cible, motif } => detacher(tx, cible, motif),
         Edition::Rattacher { affirmation_id } => rattacher(tx, *affirmation_id),
+        Edition::Valider { affirmation_id } => valider(tx, *affirmation_id),
         Edition::Relation { genre, a, b } => relier(tx, genre, *a, *b),
         Edition::Personne { prenoms, nom, sexe, notes } => creer(tx, prenoms, nom, sexe, notes),
         Edition::Modifier { id, prenoms, nom, sexe, notes } => modifier(tx, *id, prenoms, nom, sexe, notes),
@@ -370,6 +377,73 @@ fn rattacher(tx: &Transaction, affirmation: i64) -> Result<(Value, Option<String
     Ok((
         json!({ "relation_id": relation, "type": genre, "personne_a": a, "personne_b": b }),
         Some(format!("Rattachement : relation #{relation} ({genre} #{a} → #{b}) rétablie, affirmation #{affirmation} écartée")),
+    ))
+}
+
+fn valider(tx: &Transaction, id: i64) -> Result<(Value, Option<String>)> {
+    // Même règle que `scripts/valider_affirmations.py` (décision du 01/01/2027) :
+    // statut « proposed », certitude A ou B, au moins une lecture « supports »
+    // avec transcription non vide, et aucune affirmation « disputed »/« rejected »
+    // sur le même sujet et la même lecture. La lettre et la proposition ne changent
+    // pas ; contrairement au script par lots, l'outil porte sur une affirmation à
+    // la fois et n'a pas de filtre par source.
+    let (statut, certitude, sujet_type, sujet_id): (String, Option<String>, String, i64) = tx
+        .query_row(
+            "SELECT status, certainty, subject_type, subject_id FROM claims WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?
+        .with_context(|| format!("affirmation introuvable : #{id}"))?;
+    if statut != "proposed" {
+        bail!("affirmation #{id} : statut {statut}, seule une affirmation « proposed » peut être validée");
+    }
+    if !matches!(certitude.as_deref(), Some("A") | Some("B")) {
+        bail!(
+            "affirmation #{id} : certitude {} — seule A ou B peut être validée",
+            certitude.as_deref().unwrap_or("absente")
+        );
+    }
+    let lecture: i64 = tx
+        .query_row(
+            "SELECT cr.reading_id FROM claim_readings cr
+             JOIN readings r ON r.id = cr.reading_id
+             WHERE cr.claim_id = ?1 AND cr.stance = 'supports'
+               AND trim(coalesce(r.transcription, '')) <> ''
+             ORDER BY cr.reading_id LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .with_context(|| format!("affirmation #{id} : aucune lecture « supports » avec transcription à l'appui"))?;
+    let conflit: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT d.id, d.status FROM claims d
+             JOIN claim_readings dr ON dr.claim_id = d.id
+             WHERE d.subject_type = ?2 AND d.subject_id = ?3
+               AND d.status IN ('disputed', 'rejected')
+               AND dr.reading_id IN (
+                   SELECT cr.reading_id FROM claim_readings cr
+                   JOIN readings r ON r.id = cr.reading_id
+                   WHERE cr.claim_id = ?1 AND cr.stance = 'supports'
+                     AND trim(coalesce(r.transcription, '')) <> '')
+             LIMIT 1",
+            params![id, sujet_type, sujet_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((autre, statut_autre)) = conflit {
+        bail!("affirmation #{id} : contredite par l'affirmation #{autre} (« {statut_autre} ») sur la même lecture");
+    }
+    tx.execute("UPDATE claims SET status = 'supported' WHERE id = ?1", [id])
+        .context("validation de l'affirmation")?;
+    Ok((
+        json!({ "affirmation_id": id, "ancien_statut": statut, "nouveau_statut": "supported",
+                "certitude": certitude, "lecture_id": lecture }),
+        Some(format!(
+            "Validation de l'affirmation #{id} : proposed → supported (certitude {} inchangée)",
+            certitude.as_deref().unwrap_or("?")
+        )),
     ))
 }
 

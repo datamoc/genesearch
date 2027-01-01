@@ -320,3 +320,66 @@ fn annuler_refuse_si_la_fiche_filae_a_change_de_personne() {
     assert!(erreur.contains("Filae"), "{erreur}");
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM persons WHERE id = 7"), 0);
 }
+
+/// Base avec une source, deux lectures (l'une transcrite, l'autre vide) et
+/// des affirmations couvrant les cas d'éligibilité de `valider_affirmation`.
+fn base_avec_claims() -> BaseGraphe {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO sources (id, label) VALUES (1, 'Source TEST');
+             INSERT INTO readings (id, source_id, transcription) VALUES
+                (1, 1, 'Acte lu en entier'), (2, 1, '');
+             INSERT INTO claims (id, subject_type, subject_id, proposition, status, certainty) VALUES
+                (1, 'person', 1, 'Filiation TEST', 'proposed', 'A'),
+                (10, 'person', 1, 'Certitude C', 'proposed', 'C'),
+                (11, 'person', 1, 'Sans lecture', 'proposed', 'A'),
+                (12, 'person', 1, 'Lecture vide', 'proposed', 'A'),
+                (13, 'person', 1, 'Déjà validée', 'supported', 'A'),
+                (14, 'person', 2, 'Contredite', 'proposed', 'A'),
+                (15, 'person', 2, 'Contradiction', 'rejected', 'B');
+             INSERT INTO claim_readings (claim_id, reading_id, stance) VALUES
+                (1, 1, 'supports'),
+                (10, 1, 'supports'),
+                (12, 2, 'supports'),
+                (13, 1, 'supports'),
+                (14, 1, 'supports'),
+                (15, 1, 'supports');",
+        )
+        .unwrap();
+    base
+}
+
+#[test]
+fn valider_affirmation_applique_la_regle_et_est_annulable() {
+    let base = base_avec_claims();
+    let r = jouer(&base, "valider_affirmation", json!({"affirmation_id": 1})).unwrap();
+    assert_eq!(r["nouveau_statut"], "supported");
+    assert_eq!(r["certitude"], "A");
+    assert_eq!(r["lecture_id"], 1);
+    assert!(r["pour_annuler"]["annulation_id"].is_i64());
+    assert_eq!(
+        compte(&base, "SELECT COUNT(*) FROM claims WHERE id = 1 AND status = 'supported' AND certainty = 'A'"),
+        1
+    );
+    // Annulation : retour à « proposed ».
+    let annulation = json!({"annulation_id": r["pour_annuler"]["annulation_id"]});
+    jouer(&base, "annuler_ecriture", annulation).unwrap();
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM claims WHERE id = 1 AND status = 'proposed'"), 1);
+}
+
+#[test]
+fn valider_affirmation_refuse_les_cas_non_eligibles() {
+    let base = base_avec_claims();
+    // 10 : certitude C ; 11 : sans lecture ; 12 : transcription vide ;
+    // 13 : déjà supported ; 14 : contredite par 15 sur la même lecture ; 999 : absente.
+    for id in [10, 11, 12, 13, 14, 999] {
+        assert!(
+            jouer(&base, "valider_affirmation", json!({"affirmation_id": id})).is_err(),
+            "affirmation {id} aurait dû être refusée"
+        );
+    }
+    // Aucune de ces affirmations n'a été validée.
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM claims WHERE status = 'supported' AND id <> 13"), 0);
+}

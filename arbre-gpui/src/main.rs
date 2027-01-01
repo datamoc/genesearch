@@ -1,8 +1,6 @@
 mod atlas;
 mod config;
 mod connectors;
-mod edits;
-mod enrich;
 mod filae;
 mod gedcom;
 mod geneanet;
@@ -15,7 +13,6 @@ mod records;
 mod services;
 mod ui;
 mod view_model;
-mod workshop;
 
 use std::{
     path::{Path, PathBuf},

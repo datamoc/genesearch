@@ -338,7 +338,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **101 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, le journal de corrections `edits.json`, le modèle d’atelier (doublons conservateurs, estimation de vie marquée non certaine), le socle d’enrichissement hors ligne par défaut (cache local et garde-fou zéro nom), l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **236 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 
@@ -352,9 +352,6 @@ Aucune vue partagée n’est fournie ; les captures et exports peuvent contenir 
 - `src/services.rs` : validation, copie, rotation GFS et création de base à partir de `data/schema.sql` embarqué, écriture de `parametres.racine_person_id` et horodatage ISO ;
 - `src/gedcom.rs` : import/export GEDCOM 5.5.1 (parseur `CONC`/`CONT`, restauration des niveaux, masquage des vivants et contrôle anti-fuite indépendant) ;
 - `src/atlas.rs` : export Atlas HTML statique autonome et livrets factuels avec masquage obligatoire des vivants ;
-- `src/edits.rs` : journal de corrections réapplicables (`edits.json`) indexé par empreinte stable de personne ;
-- `src/workshop.rs` : modèle d’atelier qualité (lieux ambigus/non localisés, doublons conservateurs, estimation de vie graphique non certaine) ;
-- `src/enrich.rs` : socle d’enrichissements contextuels optionnels (désactivé par défaut, cache JSON local, garde-fou zéro nom, météo à 3 niveaux) ;
 - `src/model.rs` : chargement SQLite en lecture seule, `parametres.racine_person_id`, relations, recherche et preuves ;
 - `src/mcp/` : serveur MCP — `auth.rs` (jeton), `tools.rs` (outils de lecture), `server.rs` (handler rmcp), `http.rs` (axum + transport), `preparation.rs` + `ecriture.rs` (outils d’écriture validés puis exécutés sous verrou avec sauvegarde), `droits.rs` (droits permanents par agent, phase 2b), `approbation.rs` (file de demandes d’autorisation UI), `verrou.rs` (verrou Windows un seul writer) ;
 - `src/ui/agents_ui.rs` : onglet « Agents » (autorisation et révocation des droits d’écriture) ;

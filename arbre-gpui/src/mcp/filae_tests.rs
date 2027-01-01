@@ -32,13 +32,11 @@ impl BaseJetable {
         std::fs::create_dir_all(&dossier).unwrap();
         let base = dossier.join("arbre.db");
         let conn = Connection::open(&base).unwrap();
-        let mut schema = String::from(
-            "CREATE TABLE persons (id INTEGER PRIMARY KEY, full_name TEXT NOT NULL);",
-        );
+        let mut schema =
+            String::from("CREATE TABLE persons (id INTEGER PRIMARY KEY, full_name TEXT NOT NULL);");
         if avec_parametres {
-            schema.push_str(
-                "CREATE TABLE parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);",
-            );
+            schema
+                .push_str("CREATE TABLE parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);");
         }
         conn.execute_batch(&schema).unwrap();
         drop(conn);
@@ -192,8 +190,8 @@ fn args_personne(id: i64) -> Option<JsonObject> {
 #[test]
 fn compare_person_exige_un_identifiant() {
     let base = BaseJetable::nouvelle();
-    let erreur = compare_person_avec_client(&base.base, &None, &mut client_sans_session())
-        .unwrap_err();
+    let erreur =
+        compare_person_avec_client(&base.base, &None, &mut client_sans_session()).unwrap_err();
     assert!(format!("{erreur:#}").contains("personne_id"));
 }
 
@@ -203,12 +201,9 @@ fn compare_person_refuse_si_synchronisation_en_cours() {
         let base = BaseJetable::nouvelle();
         base.parametre("connecteur.filae.statut", statut);
         base.parametre("filae.personne.1", "guid-jean");
-        let erreur = compare_person_avec_client(
-            &base.base,
-            &args_personne(1),
-            &mut client_sans_session(),
-        )
-        .unwrap_err();
+        let erreur =
+            compare_person_avec_client(&base.base, &args_personne(1), &mut client_sans_session())
+                .unwrap_err();
         let message = format!("{erreur:#}");
         assert!(
             message.contains("synchronisation Filae en cours"),
@@ -220,12 +215,9 @@ fn compare_person_refuse_si_synchronisation_en_cours() {
 #[test]
 fn compare_person_refuse_si_personne_non_liee() {
     let base = BaseJetable::nouvelle();
-    let erreur = compare_person_avec_client(
-        &base.base,
-        &args_personne(42),
-        &mut client_sans_session(),
-    )
-    .unwrap_err();
+    let erreur =
+        compare_person_avec_client(&base.base, &args_personne(42), &mut client_sans_session())
+            .unwrap_err();
     assert!(format!("{erreur:#}").contains("non liée à Filae"));
 }
 
@@ -236,12 +228,9 @@ fn compare_person_refuse_sans_session_sans_reseau() {
     let base = BaseJetable::nouvelle();
     base.personne(1, "Jean NOIRJEAN");
     base.parametre("filae.personne.1", "guid-jean");
-    let erreur = compare_person_avec_client(
-        &base.base,
-        &args_personne(1),
-        &mut client_sans_session(),
-    )
-    .unwrap_err();
+    let erreur =
+        compare_person_avec_client(&base.base, &args_personne(1), &mut client_sans_session())
+            .unwrap_err();
     let message = format!("{erreur:#}");
     assert!(
         message.contains("session Filae absente ou expirée"),

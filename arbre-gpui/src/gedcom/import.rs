@@ -756,5 +756,3 @@ fn collect_skipped_tags(records: &[GedNode], restore: bool) -> Vec<(String, usiz
     }
     counts.into_iter().collect()
 }
-
-

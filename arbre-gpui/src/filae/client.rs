@@ -87,13 +87,7 @@ pub struct Client {
 
 impl Client {
     pub fn new() -> Self {
-        Self::with(
-            CONNECT,
-            SITE,
-            PACE,
-            DOCUMENT_PACE,
-            Box::new(WindowsVault),
-        )
+        Self::with(CONNECT, SITE, PACE, DOCUMENT_PACE, Box::new(WindowsVault))
     }
 
     pub(crate) fn with(
@@ -430,7 +424,12 @@ impl Client {
     /// la taille de page est plafonnée à 200 par le site. Lecture simple :
     /// cadencée par `wait` (une requête par seconde), pas un transfert de
     /// document. Réponse : tableau brut, parsé par `matching`.
-    pub fn list_tree_persons(&mut self, tree_guid: &str, page: usize, page_size: usize) -> Outcome<Value> {
+    pub fn list_tree_persons(
+        &mut self,
+        tree_guid: &str,
+        page: usize,
+        page_size: usize,
+    ) -> Outcome<Value> {
         self.get(&format!(
             "tree/person/list?treeGuid={tree_guid}&LastNameOrSosa=&FirstName=&EventTags=&PersonTags=&Index=AZ&PersonType=All&PageSize={page_size}&PageNumber={page}&SortDirection=ASC&SortBy=LastName"
         ))
@@ -512,7 +511,9 @@ impl Client {
                 if extrait.is_empty() {
                     Err(Failure::Other(format!("Erreur {status} de Filae.")))
                 } else {
-                    Err(Failure::Other(format!("Erreur {status} de Filae : {extrait}")))
+                    Err(Failure::Other(format!(
+                        "Erreur {status} de Filae : {extrait}"
+                    )))
                 }
             }
             _ => Ok(()),

@@ -98,7 +98,7 @@ mit doppeltem Opt-in, und die Tests kontaktieren keinen realen Dienst.
 
 ## Datenbankschema
 
-Neue Datenbanken verwenden **v0.14.0**. Die Tabelle `schema_version` speichert Versionen und Anwendungsdaten; `PRAGMA user_version` ist nicht die Versionsreferenz. Die historischen Tabellen bleiben die Schreibziele, während die französischen Views `personnes`, `unions`, `citations` usw. nur lesbar sind. Bei einer älteren Datenbank zuerst eine geprüfte Sicherung erstellen und die Migrationskette in [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md) befolgen, nach einem Probelauf auf einer Kopie.
+Neue Datenbanken verwenden **v0.15.0** (v0.14.0 plus [Orte und Erzählungen](references/schema-v0.15.0.md)). Die Tabelle `schema_version` speichert Versionen und Anwendungsdaten; `PRAGMA user_version` ist nicht die Versionsreferenz. Die historischen Tabellen bleiben die Schreibziele, während die französischen Views `personnes`, `unions`, `citations` usw. nur lesbar sind. Bei einer älteren Datenbank zuerst eine geprüfte Sicherung erstellen und die Migrationskette in [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md) befolgen, nach einem Probelauf auf einer Kopie.
 
 ## Lizenz
 

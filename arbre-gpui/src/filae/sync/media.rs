@@ -51,7 +51,10 @@ pub fn lire_media(client: &mut Client, media_guid: &str) -> Result<MediaFilae> {
         .as_i64()
         .context("mediaTypeId absent de la réponse Filae")?;
     let person_guid = texte("personGuid");
-    ensure!(!person_guid.is_empty(), "personGuid absent de la réponse Filae");
+    ensure!(
+        !person_guid.is_empty(),
+        "personGuid absent de la réponse Filae"
+    );
     let guid = texte("mediaGuid");
     let event_ids = valeur["events"]
         .as_array()
@@ -117,13 +120,17 @@ pub fn mark_media_source(
 
 /// Marque un média DÉJÀ présent chez Filae comme source (inSource) avec un
 /// titre lisible — phase 3c (2/2), décision de Michel du 31/12/2026. Étapes :
+///
 /// 1. porte vie privée (`may_be_sent`) ; 2. lecture des métadonnées du média ;
 /// 3. le média doit appartenir à la personne liée (propriétaire `personGuid`
-/// ou `linkedPersonGuid`) ; 4. les événements déjà liés sont conservés, plus
-/// l'équivalent distant de l'événement local demandé le cas échéant ;
+///    ou `linkedPersonGuid`) ; 4. les événements déjà liés sont conservés, plus
+///    l'équivalent distant de l'événement local demandé le cas échéant ;
 /// 5. `add_media` ; 6. ligne `research_log` (audit choisi : droit permanent +
-/// audit, pas de modale par envoi). Ne téléverse aucune image et ne crée
+///    audit, pas de modale par envoi).
+///
+/// Ne téléverse aucune image et ne crée
 /// aucun événement. Retourne un message lisible pour le job.
+#[allow(clippy::too_many_arguments)] // Each argument is one field sent to Filae.
 pub fn marquer_source(
     client: &mut Client,
     db_path: &Path,
@@ -216,7 +223,16 @@ pub fn send_event_and_document(
         .find(|event| event.kind == line.kind && words(&event.date, &event.place) == change.after)
         .and_then(|event| event.event_id())
         .context("Événement introuvable sur Filae après l'envoi.")?;
-    send_document(client, db_path, tree, person, remote_id, file_path, Some(event_id), false)
+    send_document(
+        client,
+        db_path,
+        tree,
+        person,
+        remote_id,
+        file_path,
+        Some(event_id),
+        false,
+    )
 }
 
 /// A page resolved through the viewer chain: what identifies it in the base.
@@ -334,7 +350,10 @@ pub(crate) fn resolve_iip_image(
     Ok(Some(ResolvedImage {
         image: image.to_string(),
         page_id: page_id.to_string(),
-        act_ref: act["civilRecordRef"].as_str().unwrap_or_default().to_string(),
+        act_ref: act["civilRecordRef"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
     }))
 }
 
@@ -399,15 +418,19 @@ pub(crate) fn synced_media_id(db_path: &Path, remote_id: &str) -> Result<Option<
 /// Unicité, couche 2 : la page (`filae.page.<pageId>`) ou l'acte
 /// (`filae.acte.<acteId>`) est-il déjà connu de la base ? Vérifié après la
 /// résolution (métadonnées seulement) et AVANT tout transfert d'image.
-pub(crate) fn identity_known(db_path: &Path, document: &Document, resolved: &ResolvedImage) -> Result<bool> {
+pub(crate) fn identity_known(
+    db_path: &Path,
+    document: &Document,
+    resolved: &ResolvedImage,
+) -> Result<bool> {
     let connection = open_readonly(db_path)?;
     if param_value(&connection, &page_key(&resolved.page_id))?.is_some() {
         return Ok(true);
     }
-    if let Some(act_id) = document.act_id.as_deref() {
-        if param_value(&connection, &act_key(act_id))?.is_some() {
-            return Ok(true);
-        }
+    if let Some(act_id) = document.act_id.as_deref()
+        && param_value(&connection, &act_key(act_id))?.is_some()
+    {
+        return Ok(true);
     }
     Ok(false)
 }
@@ -429,4 +452,3 @@ pub(crate) fn content_known(db_path: &Path, sha256: &str) -> Result<bool> {
         .optional()?
         .is_some())
 }
-

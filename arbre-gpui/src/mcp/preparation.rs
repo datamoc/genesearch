@@ -28,7 +28,11 @@ pub(crate) fn texte(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<
     Ok(texte.to_string())
 }
 
-pub(crate) fn texte_optionnel(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<Option<String>> {
+pub(crate) fn texte_optionnel(
+    args: &Option<JsonObject>,
+    cle: &str,
+    max: usize,
+) -> Result<Option<String>> {
     match args.as_ref().and_then(|a| a.get(cle)) {
         None => Ok(None),
         Some(Value::Null) => Ok(None),
@@ -189,7 +193,12 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Operation> {
                 None | Some(Value::Null) => None,
                 Some(Value::Object(_)) => Some(SourcePreparee {
                     label: texte_dans_objet(args, "nouvelle_source", "label", 500)?,
-                    reference: texte_dans_objet_optionnel(args, "nouvelle_source", "reference", 500)?,
+                    reference: texte_dans_objet_optionnel(
+                        args,
+                        "nouvelle_source",
+                        "reference",
+                        500,
+                    )?,
                     url: texte_dans_objet_optionnel(args, "nouvelle_source", "url", 500)?,
                 }),
                 Some(_) => bail!("nouvelle_source doit être un objet"),
@@ -239,7 +248,12 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Operation> {
 }
 
 /// Lit un texte dans un sous-objet (`nouvelle_source.label`, etc.).
-fn texte_dans_objet(args: &Option<JsonObject>, objet: &str, cle: &str, max: usize) -> Result<String> {
+fn texte_dans_objet(
+    args: &Option<JsonObject>,
+    objet: &str,
+    cle: &str,
+    max: usize,
+) -> Result<String> {
     let brut = args
         .as_ref()
         .and_then(|a| a.get(objet))

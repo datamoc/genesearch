@@ -1,6 +1,6 @@
 //! Places of the map: one marker per locality, with the public people tied to it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::{Context, Div, div, prelude::*, rgb};
 
@@ -15,7 +15,10 @@ use crate::{
 const PEOPLE_LIMIT: usize = 200;
 
 /// Events of one person at one place, with their periods.
-type Listed = (Vec<String>, u8);
+type Listed = (Vec<String>, u8, EventCounts);
+
+/// Number of events per period, then of undated ones.
+type EventCounts = [usize; 5];
 
 /// Periods offered to filter the map; the index is the bit of a period mask.
 pub(super) const PERIODS: [&str; 4] = ["Avant 1700", "XVIIIᵉ", "XIXᵉ", "Depuis 1900"];
@@ -43,6 +46,7 @@ pub(super) struct PlacePerson {
     pub events: String,
     /// Periods of those events that are dated.
     pub periods: u8,
+    pub counts: EventCounts,
 }
 
 /// A place label of the database and what the offline gazetteer makes of it.
@@ -70,6 +74,19 @@ impl MapPlace {
         self.people
             .iter()
             .filter(move |person| in_period(person.periods, filter))
+    }
+
+    /// Events of the chosen period, all of them without a filter, leaving out
+    /// those of the `hidden` people.
+    pub(super) fn events_in(&self, filter: Option<usize>, hidden: &HashSet<PersonId>) -> usize {
+        self.people
+            .iter()
+            .filter(|person| !hidden.contains(&person.id))
+            .map(|person| match filter {
+                Some(period) => person.counts[period],
+                None => person.counts.iter().sum(),
+            })
+            .sum()
     }
 }
 
@@ -134,22 +151,23 @@ pub(super) fn map_places(tree: &Tree, located: &[LocatedPlace]) -> Vec<MapPlace>
             let Some(&index) = event.place.as_deref().and_then(|raw| by_label.get(raw)) else {
                 continue;
             };
-            let (events, periods) = people[index]
+            let (events, periods, counts) = people[index]
                 .entry((sort_key.clone(), person.id))
                 .or_default();
             events.push(event_summary(&event.kind, event.date.as_deref()));
-            if let Some(year) = event.date.as_deref().and_then(extract_year) {
-                *periods |= period_bit(year);
-            }
+            let bit = event.date.as_deref().and_then(extract_year).map(period_bit);
+            *periods |= bit.unwrap_or(0);
+            counts[bit.map_or(4, |bit| bit.trailing_zeros() as usize)] += 1;
         }
     }
     for (place, listed) in places.iter_mut().zip(people) {
         place.people = listed
             .into_iter()
-            .map(|((_, id), (events, periods))| PlacePerson {
+            .map(|((_, id), (events, periods, counts))| PlacePerson {
                 id,
                 events: events.join(" · "),
                 periods,
+                counts,
             })
             .collect();
     }
@@ -201,9 +219,13 @@ impl GenealogyApp {
             })
             .collect::<Vec<_>>();
         let total = place.people_in(self.map_period).count();
+        let events = place.events_in(self.map_period, &HashSet::new());
         let summary = match self.map_period {
-            Some(index) => format!("{total} personne(s) · {}", PERIODS[index]),
-            None => format!("{total} personne(s) · {} événement(s)", place.count),
+            Some(index) => format!(
+                "{total} personne(s) · {events} événement(s) · {}",
+                PERIODS[index]
+            ),
+            None => format!("{total} personne(s) · {events} événement(s)"),
         };
         Some(
             div()
@@ -262,6 +284,28 @@ mod tests {
         assert!(in_period(0, None));
         assert!(!in_period(0, Some(0)));
         assert!(in_period(period_bit(1750), Some(1)));
+    }
+
+    #[test]
+    fn events_are_counted_by_period_and_without_hidden_people() {
+        let person = |id, counts| PlacePerson {
+            id,
+            events: String::new(),
+            periods: 0,
+            counts,
+        };
+        let place = MapPlace {
+            key: String::new(),
+            name: String::new(),
+            count: 0,
+            labels: Vec::new(),
+            point: None,
+            people: vec![person(1, [2, 0, 1, 0, 3]), person(2, [1, 0, 0, 0, 0])],
+        };
+        assert_eq!(place.events_in(None, &HashSet::new()), 7);
+        assert_eq!(place.events_in(Some(0), &HashSet::new()), 3);
+        assert_eq!(place.events_in(Some(0), &HashSet::from([1])), 1);
+        assert_eq!(place.events_in(None, &HashSet::from([1, 2])), 0);
     }
 
     #[test]

@@ -69,6 +69,7 @@ const NAVIGATION: [(&str, &[ViewMode]); 5] = [
         &[
             ViewMode::Timeline,
             ViewMode::Records,
+            ViewMode::Chronicle,
             ViewMode::Map,
             ViewMode::Kinship,
             ViewMode::Proofs,
@@ -371,6 +372,7 @@ impl GenealogyApp {
             .view_needs_centering(mode)
             .then_some((mode, self.current_id));
         self.close_record(cx);
+        self.close_chronicle(cx);
         self.view = mode;
         if mode == ViewMode::Filae {
             self.filae_shown(cx);
@@ -418,6 +420,7 @@ impl GenealogyApp {
         }
         if !self.search_visible && self.query.is_empty() {
             self.close_record(cx);
+            self.close_chronicle(cx);
         }
         self.clear_search(window, cx);
         window.focus(&self.focus, cx);

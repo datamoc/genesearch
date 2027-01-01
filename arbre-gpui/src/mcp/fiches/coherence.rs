@@ -54,12 +54,18 @@ fn alerte_json(tree: &Tree, alerte: &CoherenceAlert) -> Value {
 /// Signaux de cohérence des dates exactes. `severite` accepte `toutes`
 /// (défaut), `contradiction` ou `revue`; les compteurs restent globaux.
 pub fn controler_coherence(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
-    let severite = match args.as_ref().and_then(|a| a.get("severite")).and_then(Value::as_str) {
+    let severite = match args
+        .as_ref()
+        .and_then(|a| a.get("severite"))
+        .and_then(Value::as_str)
+    {
         None => "toutes",
         Some("toutes") => "toutes",
         Some("contradiction") => "contradiction",
         Some("revue") => "revue",
-        Some(autre) => bail!("severite inconnue : {autre} (attendu : toutes, contradiction, revue)"),
+        Some(autre) => {
+            bail!("severite inconnue : {autre} (attendu : toutes, contradiction, revue)")
+        }
     };
     let limite = tools::limit_arg(args, "limite", 100)?;
     let tree = Tree::load(db)?;
@@ -73,8 +79,7 @@ pub fn controler_coherence(db: &Path, args: &Option<JsonObject>) -> Result<Value
         .iter()
         .filter(|alerte| {
             severite == "toutes"
-                || (severite == "contradiction"
-                    && alerte.severity == AlertSeverity::Contradiction)
+                || (severite == "contradiction" && alerte.severity == AlertSeverity::Contradiction)
                 || (severite == "revue" && alerte.severity == AlertSeverity::Review)
         })
         .collect();

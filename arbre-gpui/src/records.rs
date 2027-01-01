@@ -305,14 +305,13 @@ fn cached_page(register: &Path, page: u32) -> Option<PathBuf> {
 fn register_pages(source: &Source) -> Option<(&str, Vec<u32>)> {
     let (_, ark) = source.url.as_deref()?.split_once("ark:/")?;
     let mut parts = ark.split('/').skip(1);
-    let register =
-        parts.next()?.split(['?', '#']).next().filter(|name| {
-            !name.is_empty()
-                && !name.contains("..")
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
-        })?;
+    let register = parts.next()?.split(['?', '#']).next().filter(|name| {
+        !name.is_empty()
+            && !name.contains("..")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
+    })?;
     let texts = [source.reference.as_deref(), Some(source.label.as_str())];
     let cited = |words: &[&str]| {
         texts

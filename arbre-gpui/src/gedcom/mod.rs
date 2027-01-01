@@ -86,7 +86,6 @@ pub struct ImportReport {
     pub is_own_export: bool,
 }
 
-
 use std::path::PathBuf;
 
 use crate::model::PersonId;

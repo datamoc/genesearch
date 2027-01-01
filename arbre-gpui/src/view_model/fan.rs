@@ -131,4 +131,3 @@ pub fn siblings(tree: &Tree, id: PersonId) -> Vec<PersonId> {
     });
     result
 }
-

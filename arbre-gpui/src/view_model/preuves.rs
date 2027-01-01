@@ -182,4 +182,3 @@ pub fn grandparent_branch(route: &[usize]) -> Option<usize> {
     let second = route.get(1).map_or(0, |index| index % 2);
     Some(first * 2 + second)
 }
-

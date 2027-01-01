@@ -392,7 +392,9 @@ impl GenealogyApp {
         self.open_notes = HashSet::new();
         self.selected_place = None;
         self.map_period = None;
+        self.map_shows_all = false;
         self.records_state = Default::default();
+        self.chronicle_open = None;
         self.file_menu_open = false;
         self.root_picker_open = false;
         self.search_visible = false;

@@ -32,9 +32,7 @@ impl BaseJetable {
         let base = dossier.join("arbre.db");
         Connection::open(&base)
             .unwrap()
-            .execute_batch(
-                "CREATE TABLE parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);",
-            )
+            .execute_batch("CREATE TABLE parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);")
             .unwrap();
         Self { dossier, base }
     }
@@ -97,7 +95,12 @@ fn enfiler_puis_statut_puis_annuler() {
     let snapshot = statut(&args(json!({"job_id": job_id}))).unwrap();
     assert_eq!(snapshot["statut"], "QUEUED");
     assert_eq!(snapshot["job_id"], job_id);
-    assert!(snapshot["type"].as_str().unwrap().contains("telecharger_documents"));
+    assert!(
+        snapshot["type"]
+            .as_str()
+            .unwrap()
+            .contains("telecharger_documents")
+    );
 
     // La liste des jobs le contient aussi (assertion tolérante : le tableau
     // est partagé entre les tests parallèles).
@@ -196,10 +199,7 @@ fn job_refuse_si_synchronisation_ui_en_cours() {
     let termine = jobs().get(job_id).unwrap();
     assert_eq!(termine.status, JobStatus::Failed);
     let message = termine.message.as_deref().unwrap_or("");
-    assert!(
-        message.contains("synchronisation en cours"),
-        "{message}"
-    );
+    assert!(message.contains("synchronisation en cours"), "{message}");
 }
 
 // ---------------------------------------------------------------------------
@@ -306,7 +306,10 @@ fn preparer_marquage_valide_et_enfile() {
     let snapshot = statut(&args(json!({"job_id": job_id}))).unwrap();
     assert_eq!(snapshot["statut"], "QUEUED");
     assert!(
-        snapshot["type"].as_str().unwrap().contains("marquer_source"),
+        snapshot["type"]
+            .as_str()
+            .unwrap()
+            .contains("marquer_source"),
         "{:?}",
         snapshot["type"]
     );
@@ -314,7 +317,7 @@ fn preparer_marquage_valide_et_enfile() {
 
     // Nettoyage du tableau partagé.
     let annulation = preparer("filae_job_cancel", &args(json!({"job_id": job_id}))).unwrap();
-    let _ = executer(&Path::new("inutilise.db"), &annulation);
+    let _ = executer(Path::new("inutilise.db"), &annulation);
 }
 
 #[test]
@@ -344,7 +347,10 @@ fn preparer_envoi_valide_et_enfile() {
     let snapshot = statut(&args(json!({"job_id": job_id}))).unwrap();
     assert_eq!(snapshot["statut"], "QUEUED");
     assert!(
-        snapshot["type"].as_str().unwrap().contains("envoyer_evenement_document"),
+        snapshot["type"]
+            .as_str()
+            .unwrap()
+            .contains("envoyer_evenement_document"),
         "{:?}",
         snapshot["type"]
     );
@@ -352,6 +358,6 @@ fn preparer_envoi_valide_et_enfile() {
 
     // Nettoyage du tableau partagé.
     let annulation = preparer("filae_job_cancel", &args(json!({"job_id": job_id}))).unwrap();
-    let _ = executer(&Path::new("inutilise.db"), &annulation);
+    let _ = executer(Path::new("inutilise.db"), &annulation);
     let _ = std::fs::remove_dir_all(&dossier);
 }

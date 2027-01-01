@@ -210,4 +210,3 @@ fn place_subtree(
     };
     positions.insert(route.to_vec(), center);
 }
-

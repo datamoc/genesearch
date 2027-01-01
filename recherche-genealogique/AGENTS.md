@@ -25,10 +25,10 @@ Les scripts de `scripts/` n'utilisent que la bibliothèque standard de Python (P
 
 ### Schéma SQLite et migrations
 
-- Le schéma courant est **v0.14.0**. Lis `schema_version` (`version`, `applied_at`) avant de conclure sur l'état d'une base ; `PRAGMA user_version` n'est pas la référence. Ne modifie jamais cette table à la main.
-- L'extension **v0.15.0** (lieux, récits et faits partagés) est additive : voir `references/schema-v0.15.0.md`. Une base existante la reçoit par `migrate_v0140_to_v0150.py`.
+- Le schéma courant est **v0.15.0**. Lis `schema_version` (`version`, `applied_at`) avant de conclure sur l'état d'une base ; `PRAGMA user_version` n'est pas la référence. Ne modifie jamais cette table à la main.
+- L'extension **v0.15.0** (lieux, récits et faits partagés) est additive : voir `references/schema-v0.15.0.md`. Une base existante la reçoit par `genealogie.py migrer7`.
 - Écris dans les tables historiques (`persons`, `events`, `relations`, `sources`, `evidence`, `readings`, `claims`, `research_log`). Les vues `personnes`, `unions`, `citations`, etc. sont en lecture seule.
-- Avant une migration, arrête les agents écrivains, fais une sauvegarde SQLite vérifiée et répète toute la chaîne sur une copie. La chaîne v0.8.x → v0.14.0, les précontrôles et les limites de conversion sont dans `references/schema-hybride-v0.14.0.md`. Ne lance aucun script sur une version inconnue.
+- Avant une migration, arrête les agents écrivains, fais une sauvegarde SQLite vérifiée et répète toute la chaîne sur une copie. La chaîne v0.8.x → v0.15.0 (`migrer` à `migrer7`), les précontrôles et les limites de conversion sont dans `references/schema-hybride-v0.14.0.md`. Ne lance aucun script sur une version inconnue.
 
 ### Ne pas relire deux fois la même page
 
@@ -52,7 +52,7 @@ Si l'assistant ne dispose pas d'outil navigateur intégré (session CLI, etc.), 
 Sous Windows PowerShell (le `&` initial est obligatoire devant un chemin entre guillemets) :
 
 ```powershell
-& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="C:\Users\miche\dev\genesearch\tmp\chrome-profile" https://www.filae.com/
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$PWD\tmp\chrome-profile" https://www.filae.com/
 ```
 
 L'utilisateur se connecte lui-même dans la fenêtre visible (un seul onglet web ouvert), puis l'assistant utilise `scripts/chrome_cdp.py` (script **à la racine du dépôt genesearch, hors package du skill** — les commandes ci-dessous sont relatives à cette racine ; dépendances locales : `requests` et `websocket-client`) :
@@ -98,6 +98,7 @@ genesearch, hors package (voir SKILL.md).
 | `calcul_consanguinite.py` | Coefficient de consanguinité de Wright (F) d'une personne. |
 | `criblage_consanguinite.py` | Crible de parenté entre conjoints pour toute la base. |
 | `statistiques.py` | Statistiques démographiques complètes (parité avec arbre-gpui). |
+| `recits.py` | Lieux et récits : lire, créer, relier, prouver, illustrer, supprimer (`genealogie.py recits`). |
 | `grep_base.py` | Recherche plein-texte multi-mots, insensible à la casse et aux accents. |
 | `fiche_detail.py` | Fiche détaillée d'une ou plusieurs personnes (événements, preuves, proches). |
 | **Imports / exports alternatifs** | |

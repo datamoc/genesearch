@@ -1,3 +1,4 @@
+mod chronicle;
 mod fan;
 mod place;
 mod records;
@@ -37,6 +38,7 @@ pub enum ViewMode {
     FanDescendants,
     Timeline,
     Records,
+    Chronicle,
     Statistics,
     Proofs,
     Kinship,
@@ -47,7 +49,7 @@ pub enum ViewMode {
 }
 
 impl ViewMode {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Family,
         Self::Ancestors,
         Self::Descendants,
@@ -56,6 +58,7 @@ impl ViewMode {
         Self::FanDescendants,
         Self::Timeline,
         Self::Records,
+        Self::Chronicle,
         Self::Statistics,
         Self::Proofs,
         Self::Kinship,
@@ -94,6 +97,7 @@ impl ViewMode {
             Self::FanDescendants => "eventail-descendants",
             Self::Timeline => "frise",
             Self::Records => "actes",
+            Self::Chronicle => "recits",
             Self::Statistics => "statistiques",
             Self::Proofs => "preuves",
             Self::Kinship => "parente",
@@ -118,6 +122,7 @@ impl ViewMode {
             Self::FanDescendants => "Anneau descendants",
             Self::Timeline => "Frise",
             Self::Records => "Actes",
+            Self::Chronicle => "Lieux et récits",
             Self::Statistics => "Statistiques",
             Self::Proofs => "Preuves",
             Self::Kinship => "Parenté / graphe",
@@ -373,6 +378,7 @@ impl GenealogyApp {
             ViewMode::FanDescendants => self.descendant_fan_view(root, cx),
             ViewMode::Timeline => self.timeline_view(root, cx),
             ViewMode::Records => self.records_view(cx),
+            ViewMode::Chronicle => self.chronicle_view(cx),
             ViewMode::Statistics => self.statistics_view(cx),
             ViewMode::Proofs => self.proofs_view(root, cx),
             ViewMode::Kinship => self.kinship_view(root, cx),

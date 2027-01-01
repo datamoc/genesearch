@@ -15,7 +15,11 @@ use crate::mcp::graphe::{Graphe, lettre};
 use crate::mcp::tools::{self, connect, id_arg, limit_arg};
 
 fn texte_optionnel(args: &Option<JsonObject>, cle: &str) -> Result<Option<String>> {
-    match args.as_ref().and_then(|a| a.get(cle)).and_then(Value::as_str) {
+    match args
+        .as_ref()
+        .and_then(|a| a.get(cle))
+        .and_then(Value::as_str)
+    {
         None => Ok(None),
         Some(texte) => Ok(Some(tools::clean_text(texte)?)),
     }
@@ -24,10 +28,11 @@ fn texte_optionnel(args: &Option<JsonObject>, cle: &str) -> Result<Option<String
 fn id_optionnel(args: &Option<JsonObject>, cle: &str) -> Result<Option<i64>> {
     match args.as_ref().and_then(|a| a.get(cle)) {
         None | Some(Value::Null) => Ok(None),
-        Some(v) => Ok(Some(
-            v.as_i64()
-                .with_context(|| format!("paramètre entier requis : {cle}"))?,
-        )),
+        Some(v) => {
+            Ok(Some(v.as_i64().with_context(|| {
+                format!("paramètre entier requis : {cle}")
+            })?))
+        }
     }
 }
 
@@ -43,22 +48,25 @@ fn tronquer(texte: &str, max: usize) -> String {
 /// certitude, sujet (type et/ou id). `total` compte avant la limite.
 pub fn list_affirmations(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
     let statut = texte_optionnel(args, "statut")?;
-    if let Some(ref s) = statut {
-        if !matches!(s.as_str(), "proposed" | "supported" | "disputed" | "rejected") {
-            bail!("statut doit valoir proposed, supported, disputed ou rejected");
-        }
+    if let Some(ref s) = statut
+        && !matches!(
+            s.as_str(),
+            "proposed" | "supported" | "disputed" | "rejected"
+        )
+    {
+        bail!("statut doit valoir proposed, supported, disputed ou rejected");
     }
     let certitude = texte_optionnel(args, "certitude")?;
-    if let Some(ref c) = certitude {
-        if !matches!(c.as_str(), "A" | "B" | "C") {
-            bail!("certitude doit valoir A, B ou C");
-        }
+    if let Some(ref c) = certitude
+        && !matches!(c.as_str(), "A" | "B" | "C")
+    {
+        bail!("certitude doit valoir A, B ou C");
     }
     let sujet_type = texte_optionnel(args, "sujet_type")?;
-    if let Some(ref s) = sujet_type {
-        if !matches!(s.as_str(), "person" | "event" | "relation") {
-            bail!("sujet_type doit valoir person, event ou relation");
-        }
+    if let Some(ref s) = sujet_type
+        && !matches!(s.as_str(), "person" | "event" | "relation")
+    {
+        bail!("sujet_type doit valoir person, event ou relation");
     }
     let sujet_id = id_optionnel(args, "sujet_id")?;
     let source_id = id_optionnel(args, "source_id")?;
@@ -87,7 +95,14 @@ pub fn list_affirmations(db: &Path, args: &Option<JsonObject>) -> Result<Value> 
         AND (?6 IS NULL OR c.created_by = ?6)";
     let total: i64 = conn.query_row(
         &format!("SELECT COUNT(*) FROM claims c {filtres}"),
-        params![statut.clone(), certitude.clone(), sujet_type.clone(), sujet_id, source_id, agent.clone()],
+        params![
+            statut.clone(),
+            certitude.clone(),
+            sujet_type.clone(),
+            sujet_id,
+            source_id,
+            agent.clone()
+        ],
         |r| r.get(0),
     )?;
     let mut statement = conn.prepare(&format!(
@@ -118,7 +133,11 @@ pub fn list_affirmations(db: &Path, args: &Option<JsonObject>) -> Result<Value> 
             },
         )?
         .collect::<rusqlite::Result<Vec<Value>>>()?;
-    let pages = if total == 0 { 0 } else { (total + limite - 1) / limite };
+    let pages = if total == 0 {
+        0
+    } else {
+        (total + limite - 1) / limite
+    };
     Ok(json!({
         "total": total,
         "page": page,
@@ -145,8 +164,9 @@ pub fn bilan_preuves(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
     let limite = limit_arg(args, "limite", 20)?;
     let conn = connect(db)?;
     let graphe = Graphe::charger(&conn)?;
-    let mut statement =
-        conn.prepare("SELECT id, person_a, person_b FROM relations WHERE kind = 'parent' ORDER BY id")?;
+    let mut statement = conn.prepare(
+        "SELECT id, person_a, person_b FROM relations WHERE kind = 'parent' ORDER BY id",
+    )?;
     let liens = statement
         .query_map([], |r| {
             Ok((
@@ -181,8 +201,7 @@ pub fn bilan_preuves(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
         &conn,
         "SELECT COALESCE(certainty, 'sans_certitude'), COUNT(*) FROM claims GROUP BY 1",
     )?;
-    let lectures_total: i64 =
-        conn.query_row("SELECT COUNT(*) FROM readings", [], |r| r.get(0))?;
+    let lectures_total: i64 = conn.query_row("SELECT COUNT(*) FROM readings", [], |r| r.get(0))?;
     let sans_transcription: i64 = conn.query_row(
         "SELECT COUNT(*) FROM readings WHERE trim(coalesce(transcription, '')) = ''",
         [],
@@ -240,10 +259,12 @@ pub fn verifier_identite(db: &Path, args: &Option<JsonObject>) -> Result<Value> 
 /// conjoints et parents (ids et noms).
 fn fiche(conn: &Connection, id: i64) -> Result<Value> {
     let nom: String = conn
-        .query_row("SELECT full_name FROM persons WHERE id = ?1", [id], |r| r.get(0))
+        .query_row("SELECT full_name FROM persons WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
         .optional()?
         .with_context(|| format!("personne introuvable : #{id}"))?;
-    let evenements = | kinds: &str | -> Result<Vec<(Option<String>, Option<String>)>> {
+    let evenements = |kinds: &str| -> Result<Vec<(Option<String>, Option<String>)>> {
         let mut statement = conn.prepare(&format!(
             "SELECT date, place FROM events WHERE person_id = ?1 AND kind IN ({kinds})"
         ))?;
@@ -259,7 +280,7 @@ fn fiche(conn: &Connection, id: i64) -> Result<Value> {
     let professions = statement
         .query_map([id], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let liees = | sql: &str | -> Result<Vec<Value>> {
+    let liees = |sql: &str| -> Result<Vec<Value>> {
         let mut statement = conn.prepare(sql)?;
         Ok(statement
             .query_map([id], |r| {
@@ -305,7 +326,11 @@ fn liste_ids(liste: &Value) -> Vec<i64> {
 fn liste_textes(liste: &Value) -> Vec<String> {
     liste
         .as_array()
-        .map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|l| {
+            l.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -336,7 +361,10 @@ fn comparer(fiche_a: &Value, fiche_b: &Value) -> Vec<Value> {
     let conjoints_a = liste_ids(&fiche_a["conjoints"]);
     let conjoints_b = liste_ids(&fiche_b["conjoints"]);
     if !conjoints_a.is_empty() && !conjoints_b.is_empty() {
-        let communs: Vec<_> = conjoints_a.iter().filter(|c| conjoints_b.contains(c)).collect();
+        let communs: Vec<_> = conjoints_a
+            .iter()
+            .filter(|c| conjoints_b.contains(c))
+            .collect();
         indices.push(json!({
             "element": "conjoint commun", "a": conjoints_a, "b": conjoints_b,
             "communs": communs, "concordant": !communs.is_empty(),

@@ -29,8 +29,7 @@ pub fn linked_persons(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
     let liens = filae::load_links(db)?;
     let total = liens.len();
     let conn = tools::connect(db)?;
-    let mut statement =
-        conn.prepare("SELECT full_name FROM persons WHERE id = ?1")?;
+    let mut statement = conn.prepare("SELECT full_name FROM persons WHERE id = ?1")?;
     let mut ids: Vec<i64> = liens.keys().copied().collect();
     ids.sort_unstable();
     let mut personnes = Vec::new();
@@ -80,7 +79,9 @@ fn compare_person_avec_client(
     match client.resume() {
         Ok(true) => {}
         Ok(false) => {
-            bail!("session Filae absente ou expirée : reconnectez-vous dans l'onglet Filae de l'application")
+            bail!(
+                "session Filae absente ou expirée : reconnectez-vous dans l'onglet Filae de l'application"
+            )
         }
         Err(erreur) => bail!("reprise de la session Filae impossible : {erreur}"),
     }

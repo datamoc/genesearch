@@ -37,7 +37,7 @@ pub(in crate::ui) struct Pending {
 #[derive(Clone)]
 pub(in crate::ui) enum SendTarget {
     Pending,
-    Line(Line),
+    Line(Box<Line>),
 }
 
 pub(super) struct FilaeUi {

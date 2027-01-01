@@ -77,8 +77,15 @@ mod tests {
     #[test]
     fn syntaxe_refuse_reseau_peripheriques_et_autres_types() {
         for refuse in [
-            "", "\\\\serveur\\partage\\a.jpg", "//serveur/partage/a.jpg", "\\/serveur/a.jpg",
-            "\\\\?\\C:\\a.jpg", "\\\\.\\pipe\\a.jpg", "travail/a.txt:b.jpg", "arbre.db", "travail/cle",
+            "",
+            "\\\\serveur\\partage\\a.jpg",
+            "//serveur/partage/a.jpg",
+            "\\/serveur/a.jpg",
+            "\\\\?\\C:\\a.jpg",
+            "\\\\.\\pipe\\a.jpg",
+            "travail/a.txt:b.jpg",
+            "arbre.db",
+            "travail/cle",
         ] {
             assert!(verifier_syntaxe(refuse).is_err(), "{refuse}");
         }

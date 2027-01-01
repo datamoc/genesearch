@@ -54,7 +54,9 @@ impl GenealogyApp {
             })
             .child(self.filae_link_card(person, link, cx))
             .when(state.signed_in, |view| view.child(self.filae_sync_card(cx)))
-            .when(state.signed_in, |view| view.child(self.filae_match_card(cx)))
+            .when(state.signed_in, |view| {
+                view.child(self.filae_match_card(cx))
+            })
             .children(
                 state
                     .pending
@@ -90,7 +92,12 @@ impl GenealogyApp {
             ))
     }
 
-    pub(super) fn filae_link_card(&self, person: PersonId, link: Option<String>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn filae_link_card(
+        &self,
+        person: PersonId,
+        link: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let ready = self.filae.signed_in && self.filae.busy.is_none();
         let linked = link.is_some();
         theme::card()
@@ -319,7 +326,12 @@ impl GenealogyApp {
             ))
     }
 
-    pub(super) fn filae_lines(&self, person: PersonId, sheet: &Sheet, cx: &mut Context<Self>) -> Div {
+    pub(super) fn filae_lines(
+        &self,
+        person: PersonId,
+        sheet: &Sheet,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let idle = self.filae.busy.is_none();
         let rows = filae::compare(&self.tree, person, sheet)
             .into_iter()
@@ -375,7 +387,7 @@ impl GenealogyApp {
                                     this.filae_pick_document(
                                         window,
                                         cx,
-                                        SendTarget::Line(to_doc.clone()),
+                                        SendTarget::Line(Box::new(to_doc.clone())),
                                     );
                                 })),
                         )
@@ -396,7 +408,12 @@ impl GenealogyApp {
             ))
     }
 
-    pub(super) fn filae_relatives(&self, person: PersonId, sheet: &Sheet, cx: &mut Context<Self>) -> Div {
+    pub(super) fn filae_relatives(
+        &self,
+        person: PersonId,
+        sheet: &Sheet,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let rows = sheet
             .relatives
             .iter()

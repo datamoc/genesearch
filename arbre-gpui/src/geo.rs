@@ -14,7 +14,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::Read,
+    io::{BufRead, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -39,6 +39,8 @@ pub struct GeoPlace {
     pub noms_alternatifs: Vec<String>,
     pub latitude: f64,
     pub longitude: f64,
+    /// Code ISO du pays, tel que GeoNames l'écrit.
+    pub country: String,
     /// Code GeoNames de la première division administrative (région en France).
     pub admin1: Option<String>,
     /// Code GeoNames de la deuxième division administrative (département en France).
@@ -117,6 +119,27 @@ impl GeoData {
         }
     }
 
+    /// Candidats du pays nommé par le libellé. Sans pays nommé, ceux d'un pays
+    /// plein d'homonymes ne comptent que s'ils sont seuls.
+    fn in_country(&self, candidates: &[usize], country: Option<&str>) -> Vec<usize> {
+        let keep = |wanted: &dyn Fn(&str) -> bool| {
+            candidates
+                .iter()
+                .copied()
+                .filter(|&index| wanted(&self.places[index].country))
+                .collect::<Vec<_>>()
+        };
+        if let Some(country) = country {
+            return keep(&|code| code == country);
+        }
+        let usual = keep(&|code| code != LARGE_COUNTRY);
+        if usual.is_empty() {
+            candidates.to_vec()
+        } else {
+            usual
+        }
+    }
+
     pub fn places(&self) -> &[GeoPlace] {
         &self.places
     }
@@ -154,7 +177,19 @@ impl GeoData {
             };
         }
 
-        let original_candidates = self.index.get(&query).cloned().unwrap_or_default();
+        let named = self.index.get(&query).cloned().unwrap_or_default();
+        let country = country_hint(place_brut);
+        let original_candidates = self.in_country(&named, country);
+        if original_candidates.is_empty() && !named.is_empty() {
+            return GeoMatch::NotFound {
+                brut,
+                note: format!(
+                    "« {} » existe ailleurs, mais pas dans le pays du libellé ({}).",
+                    extracted.locality,
+                    country.unwrap_or_default()
+                ),
+            };
+        }
         if original_candidates.is_empty() {
             return GeoMatch::NotFound {
                 brut,
@@ -381,6 +416,13 @@ pub fn country_hint(place_brut: &str) -> Option<&'static str> {
         .map(|(code, _)| *code)
 }
 
+/// Pays dont le dump compte plus d'un million de sites (classe S) et dont les
+/// villes reprennent souvent un nom européen : seules ses localités sont gardées.
+const LARGE_COUNTRY: &str = "US";
+
+/// Taille admise d'une archive ; la plus grosse utile, US.zip, fait 71 Mo.
+const MAX_ARCHIVE: u64 = 128 * 1024 * 1024;
+
 /// L'hôte des dumps GeoNames (GET seuls, aucune donnée personnelle).
 const GEONAMES_DUMPS: &str = "https://download.geonames.org/export/dump";
 
@@ -416,7 +458,7 @@ fn download_country_from(host: &str, data_dir: &Path, code: &str) -> Result<Path
     let bytes = response
         .body_mut()
         .with_config()
-        .limit(64 * 1024 * 1024)
+        .limit(MAX_ARCHIVE)
         .read_to_vec()
         .map_err(|error| anyhow::anyhow!("Lecture de {url} : {error}"))?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
@@ -425,21 +467,30 @@ fn download_country_from(host: &str, data_dir: &Path, code: &str) -> Result<Path
     // exactement l'entrée {CC}.txt.
     let expected = format!("{code}.txt");
     for index in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(index)
             .map_err(|error| anyhow::anyhow!("Entrée ZIP illisible ({url}) : {error}"))?;
-        let name = entry.name().map(|name| name.to_string()).unwrap_or_default();
+        let name = entry
+            .name()
+            .map(|name| name.to_string())
+            .unwrap_or_default();
         if name != expected {
             continue;
         }
-        let mut text = String::new();
-        entry
-            .read_to_string(&mut text)
-            .map_err(|error| anyhow::anyhow!("Extraction de {url} : {error}"))?;
-        // Écriture atomique : fichier .part puis renommage.
+        // Écriture atomique : fichier .part puis renommage. Ligne par ligne :
+        // US.txt fait 307 Mo avant le tri.
         let part = data_dir.join(format!("{code}.txt.part"));
-        fs::write(&part, text)
-            .with_context(|| format!("Impossible d’écrire {}", part.display()))?;
+        let write = || -> std::io::Result<()> {
+            let mut output = std::io::BufWriter::new(fs::File::create(&part)?);
+            for line in std::io::BufReader::new(entry).lines() {
+                let line = line?;
+                if code != LARGE_COUNTRY || line.split('\t').nth(6) == Some("P") {
+                    writeln!(output, "{line}")?;
+                }
+            }
+            output.flush()
+        };
+        write().with_context(|| format!("Extraction de {url} vers {}", part.display()))?;
         fs::rename(&part, &destination).with_context(|| {
             format!(
                 "Impossible de renommer {} en {}",
@@ -598,6 +649,7 @@ fn parse_places(source: &str) -> Result<Vec<GeoPlace>> {
             noms_alternatifs: alternate_names,
             latitude,
             longitude,
+            country: columns[8].to_string(),
             admin1: non_empty(columns[10]),
             admin2: non_empty(columns[11]),
             feature_class: columns[6].to_string(),
@@ -1139,15 +1191,14 @@ mod tests {
 
     #[test]
     fn load_from_dir_charge_tous_les_dumps_pays_presents() {
-        let folder = std::env::temp_dir().join(format!(
-            "arbre-gpui-geo-multi-{}",
-            std::process::id()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("arbre-gpui-geo-multi-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("FR.txt"), places_fixture()).unwrap();
         // Un second pays : une localité absente du fixture FR.
-        let de = row(99, "Saarbrücken", "", 49.24, 7.0, "P", "10", "", 180_000);
+        let de = row(99, "Saarbrücken", "", 49.24, 7.0, "P", "10", "", 180_000)
+            .replace("\tFR\t", "\tDE\t");
         std::fs::write(folder.join("DE.txt"), de).unwrap();
         std::fs::write(
             folder.join("ne_110m_admin_0_countries.geojson"),
@@ -1159,11 +1210,7 @@ mod tests {
 
         let data = GeoData::load_from_dir(&folder).unwrap();
         assert!(data.places().iter().any(|place| place.nom == "Paris"));
-        assert!(
-            data.places()
-                .iter()
-                .any(|place| place.nom == "Saarbrücken")
-        );
+        assert!(data.places().iter().any(|place| place.nom == "Saarbrücken"));
         assert!(!matches!(
             data.locate("Saarbrücken, Allemagne"),
             GeoMatch::NotFound { .. }
@@ -1172,8 +1219,34 @@ mod tests {
     }
 
     #[test]
+    fn le_pays_du_libelle_ecarte_les_homonymes_etrangers() {
+        let ailleurs = |id, country: &str| {
+            row(id, "Paris", "", 33.6, -95.5, "P", "TX", "277", 25_000)
+                .replace("\tFR\t", &format!("\t{country}\t"))
+        };
+        let source = [places_fixture(), ailleurs(20, "US")].join("\n");
+        let data = GeoData::from_sources(&source, boundaries_fixture()).unwrap();
+        let id = |label: &str| match data.locate(label) {
+            GeoMatch::Exact { place, .. } | GeoMatch::Approximate { place, .. } => Some(place.id),
+            _ => None,
+        };
+        assert_eq!(id("Paris"), Some(1));
+        assert_eq!(id("Paris, France"), Some(1));
+        assert_eq!(id("Paris, Texas, États-Unis"), Some(20));
+        // Un pays pas encore chargé : non trouvé, donc téléchargé ensuite.
+        assert!(matches!(
+            data.locate("Paris, Allemagne"),
+            GeoMatch::NotFound { .. }
+        ));
+        // Hors des États-Unis, un homonyme étranger reste une ambiguïté.
+        let source = [places_fixture(), ailleurs(21, "CH")].join("\n");
+        let data = GeoData::from_sources(&source, boundaries_fixture()).unwrap();
+        assert!(matches!(data.locate("Paris"), GeoMatch::Ambiguous { .. }));
+    }
+
+    #[test]
     fn download_country_extrait_le_txt_et_utilise_le_cache() {
-        use std::io::Write;
+        use std::io::Read;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1209,10 +1282,8 @@ mod tests {
                 let _ = stream.write_all(&body);
             }
         });
-        let folder = std::env::temp_dir().join(format!(
-            "arbre-gpui-geo-download-{}",
-            std::process::id()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("arbre-gpui-geo-download-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
 
@@ -1237,10 +1308,8 @@ mod tests {
     #[test]
     #[ignore]
     fn download_reel_dun_pays_depuis_geonames() {
-        let folder = std::env::temp_dir().join(format!(
-            "arbre-gpui-geo-reel-{}",
-            std::process::id()
-        ));
+        let folder =
+            std::env::temp_dir().join(format!("arbre-gpui-geo-reel-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         // CH est le plus petit dump (2,6 Mo).

@@ -26,6 +26,7 @@ use super::progression::log_research;
 /// deux pages d'un même acte peuvent coexister sur le même événement). Le
 /// défaut strict reste la règle pour tout le reste.
 /// Retourne la réponse de Filae (`items[0].inputId` identifie le média).
+#[allow(clippy::too_many_arguments)] // Each argument is one field sent to Filae.
 pub fn send_document(
     client: &mut Client,
     db_path: &Path,
@@ -58,7 +59,14 @@ pub fn send_document(
         .unwrap_or_else(|| "document.jpg".to_string());
     let content_type = mime_type(&filename).unwrap_or("application/octet-stream");
     let answer = client
-        .upload_media(remote_id, linked_event_id, false, &filename, content_type, &bytes)
+        .upload_media(
+            remote_id,
+            linked_event_id,
+            false,
+            &filename,
+            content_type,
+            &bytes,
+        )
         .map_err(|failure| anyhow!(failure.to_string()))?;
     let input_id = answer["items"][0]["inputId"].as_str().unwrap_or("?");
     log_research(
@@ -120,7 +128,13 @@ pub(crate) fn document_of(value: &Value) -> Option<Document> {
         .to_string();
     let image_url = text(
         value,
-        &["mediaUrl", "imageUrl", "url", "fileUrl", "thumbnailFileName"],
+        &[
+            "mediaUrl",
+            "imageUrl",
+            "url",
+            "fileUrl",
+            "thumbnailFileName",
+        ],
     )
     .and_then(|url| {
         if url.starts_with("http") {
@@ -189,6 +203,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// the `media_people` link, the identity parameters that dedup the next runs
 /// (`filae.media.<guid>`, `filae.page.<pageId>`, `filae.acte.<acteId>`), and
 /// one `research_log` line.
+#[allow(clippy::too_many_arguments)] // Each argument is one field sent to Filae.
 pub(crate) fn store_document(
     db_path: &Path,
     folder: &Path,
@@ -239,13 +254,7 @@ pub(crate) fn store_document(
     tx.execute(
         "INSERT INTO media (source_id, filename, original_filename, sha256, mime_type)
          VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
-            source,
-            stored_text,
-            filename,
-            sha256,
-            mime_type(&filename)
-        ],
+        params![source, stored_text, filename, sha256, mime_type(&filename)],
     )?;
     let media = tx.last_insert_rowid();
     tx.execute(
@@ -279,4 +288,3 @@ pub(crate) fn store_document(
     tx.commit()?;
     Ok(())
 }
-

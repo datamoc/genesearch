@@ -45,11 +45,7 @@ impl GenealogyApp {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .w(px(320.))
-                            .child(Input::new(&self.agent_nom)),
-                    )
+                    .child(div().w(px(320.)).child(Input::new(&self.agent_nom)))
                     .child(
                         theme::button("agent-portee-mcp", "Outils MCP", self.agent_portee_mcp)
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -81,12 +77,10 @@ impl GenealogyApp {
             ));
 
         let liste = if agents.is_empty() {
-            div()
-                .p_4()
-                .child(theme::hint(
-                    "Aucun agent autorisé. Un client MCP inconnu déclenchera une demande \
+            div().p_4().child(theme::hint(
+                "Aucun agent autorisé. Un client MCP inconnu déclenchera une demande \
                      d'autorisation dans une modale à sa première écriture.",
-                ))
+            ))
         } else {
             div()
                 .flex()
@@ -100,10 +94,7 @@ impl GenealogyApp {
                         .map(|p| libelle_portee(p))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    let utilisation = agent
-                        .derniere_utilisation
-                        .as_deref()
-                        .unwrap_or("jamais");
+                    let utilisation = agent.derniere_utilisation.as_deref().unwrap_or("jamais");
                     theme::card()
                         .w_full()
                         .p_3()
@@ -129,15 +120,12 @@ impl GenealogyApp {
                                         .text_color(rgb(theme::MUTED))
                                         .child(format!("Portées : {portees}")),
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(theme::FAINT))
-                                        .child(format!(
-                                            "Accordé le {} — dernière utilisation : {utilisation}",
-                                            agent.accorde_le
-                                        )),
-                                ),
+                                .child(div().text_xs().text_color(rgb(theme::FAINT)).child(
+                                    format!(
+                                        "Accordé le {} — dernière utilisation : {utilisation}",
+                                        agent.accorde_le
+                                    ),
+                                )),
                         )
                         .child(
                             theme::button(format!("agent-revoquer-{nom}"), "Révoquer", false)

@@ -23,8 +23,20 @@ const NIVEAU_A: u8 = 3;
 const MAX_NOEUDS: i64 = 500;
 const MAX_GENERATIONS: i64 = 40;
 const MOTS_CLES_NOBLESSE: [&str; 14] = [
-    "seigneur", "baron", "chevalier", "écuyer", "comte", "marquis", "vicomte", "duc de",
-    "noble", "damoiseau", "gentilhomme", "comtesse", "duchesse", "dame de",
+    "seigneur",
+    "baron",
+    "chevalier",
+    "écuyer",
+    "comte",
+    "marquis",
+    "vicomte",
+    "duc de",
+    "noble",
+    "damoiseau",
+    "gentilhomme",
+    "comtesse",
+    "duchesse",
+    "dame de",
 ];
 
 fn rang(certitude: &str) -> u8 {
@@ -62,13 +74,20 @@ impl Graphe {
     pub(crate) fn charger(conn: &Connection) -> Result<Self> {
         let mut g = Graphe::default();
         let mut personnes = conn.prepare("SELECT id, full_name FROM persons")?;
-        for ligne in personnes.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        for ligne in
+            personnes.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        {
             let (id, nom) = ligne?;
             g.noms.insert(id, nom);
         }
         let mut relations = conn.prepare("SELECT id, person_a, person_b, kind FROM relations")?;
         let lignes = relations.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
         })?;
         for ligne in lignes {
             let (id, a, b, kind) = ligne?;
@@ -84,9 +103,8 @@ impl Graphe {
                 _ => {}
             }
         }
-        let mut preuves = conn.prepare(
-            "SELECT relation_id, certainty FROM evidence WHERE relation_id IS NOT NULL",
-        )?;
+        let mut preuves = conn
+            .prepare("SELECT relation_id, certainty FROM evidence WHERE relation_id IS NOT NULL")?;
         let mut affirmations = conn.prepare(
             "SELECT subject_id, certainty FROM claims
              WHERE subject_type = 'relation' AND certainty IS NOT NULL
@@ -95,8 +113,9 @@ impl Graphe {
                      WHERE l.claim_id = claims.id AND l.stance = 'supports')))",
         )?;
         for requete in [&mut preuves, &mut affirmations] {
-            let lignes = requete
-                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)))?;
+            let lignes = requete.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+            })?;
             for ligne in lignes {
                 let (relation, certitude) = ligne?;
                 let niveau = rang(certitude.as_deref().unwrap_or(""));
@@ -120,7 +139,11 @@ impl Graphe {
     }
 
     fn voisins(&self, id: i64, vers_les_parents: bool) -> &[(i64, i64)] {
-        let table = if vers_les_parents { &self.parents } else { &self.enfants };
+        let table = if vers_les_parents {
+            &self.parents
+        } else {
+            &self.enfants
+        };
         table.get(&id).map(Vec::as_slice).unwrap_or(&[])
     }
 
@@ -149,7 +172,15 @@ impl Graphe {
     fn parcourir(&self, depart: i64, vers_les_parents: bool, max_gen: usize) -> Vec<Noeud> {
         let mut noeuds: HashMap<i64, Noeud> = HashMap::new();
         let mut ordre = vec![depart];
-        noeuds.insert(depart, Noeud { id: depart, generation: 0, via: None, chaine: NIVEAU_A });
+        noeuds.insert(
+            depart,
+            Noeud {
+                id: depart,
+                generation: 0,
+                via: None,
+                chaine: NIVEAU_A,
+            },
+        );
         let mut file = VecDeque::from([depart]);
         while let Some(x) = file.pop_front() {
             let generation = noeuds[&x].generation;
@@ -157,8 +188,13 @@ impl Graphe {
                 continue;
             }
             for &(y, r) in self.voisins(x, vers_les_parents) {
-                if !noeuds.contains_key(&y) {
-                    noeuds.insert(y, Noeud { id: y, generation: generation + 1, via: Some((x, r)), chaine: 0 });
+                if let std::collections::hash_map::Entry::Vacant(e) = noeuds.entry(y) {
+                    e.insert(Noeud {
+                        id: y,
+                        generation: generation + 1,
+                        via: Some((x, r)),
+                        chaine: 0,
+                    });
                     ordre.push(y);
                     file.push_back(y);
                 }
@@ -191,7 +227,9 @@ impl Graphe {
     }
 
     fn noeud_json(&self, n: &Noeud) -> Value {
-        let (depuis, relation) = n.via.map_or((Value::Null, Value::Null), |(d, r)| (json!(d), json!(r)));
+        let (depuis, relation) = n
+            .via
+            .map_or((Value::Null, Value::Null), |(d, r)| (json!(d), json!(r)));
         json!({
             "id": n.id, "nom": self.nom(n.id), "generation": n.generation,
             "depuis_id": depuis, "relation_id": relation,
@@ -212,11 +250,18 @@ struct Noeud {
 fn entier_borne(args: &Option<JsonObject>, cle: &str, defaut: i64, max: i64) -> Result<i64> {
     match args.as_ref().and_then(|a| a.get(cle)) {
         None | Some(Value::Null) => Ok(defaut),
-        Some(v) => Ok(v.as_i64().with_context(|| format!("paramètre {cle} entier requis"))?.clamp(1, max)),
+        Some(v) => Ok(v
+            .as_i64()
+            .with_context(|| format!("paramètre {cle} entier requis"))?
+            .clamp(1, max)),
     }
 }
 
-fn charger_personne(db: &std::path::Path, args: &Option<JsonObject>, cle: &str) -> Result<(Graphe, i64)> {
+fn charger_personne(
+    db: &std::path::Path,
+    args: &Option<JsonObject>,
+    cle: &str,
+) -> Result<(Graphe, i64)> {
     let id = id_arg(args, cle)?;
     let graphe = Graphe::charger(&connect(db)?)?;
     if !graphe.existe(id) {
@@ -252,7 +297,11 @@ pub fn get_family(db: &std::path::Path, args: &Option<JsonObject>) -> Result<Val
     }))
 }
 
-fn parcours(db: &std::path::Path, args: &Option<JsonObject>, vers_les_parents: bool) -> Result<Value> {
+fn parcours(
+    db: &std::path::Path,
+    args: &Option<JsonObject>,
+    vers_les_parents: bool,
+) -> Result<Value> {
     let (g, id) = charger_personne(db, args, "id")?;
     let generations = entier_borne(args, "generations", 5, MAX_GENERATIONS)? as usize;
     let limite = entier_borne(args, "limite", 200, MAX_NOEUDS)? as usize;
@@ -296,19 +345,30 @@ pub fn find_relationship_path(db: &std::path::Path, args: &Option<JsonObject>) -
         if niveau >= profondeur {
             continue;
         }
-        let voisins = g.voisins(x, true).iter().map(|&(y, r)| (y, "parent", r))
+        let voisins = g
+            .voisins(x, true)
+            .iter()
+            .map(|&(y, r)| (y, "parent", r))
             .chain(g.voisins(x, false).iter().map(|&(y, r)| (y, "enfant", r)))
-            .chain(g.conjoints.get(&x).into_iter().flatten().map(|&(y, r)| (y, "conjoint", r)));
+            .chain(
+                g.conjoints
+                    .get(&x)
+                    .into_iter()
+                    .flatten()
+                    .map(|&(y, r)| (y, "conjoint", r)),
+            );
         for (y, etape, relation) in voisins {
-            if !profondeurs.contains_key(&y) {
-                profondeurs.insert(y, niveau + 1);
+            if let std::collections::hash_map::Entry::Vacant(e) = profondeurs.entry(y) {
+                e.insert(niveau + 1);
                 precedent.insert(y, (x, etape, relation));
                 file.push_back(y);
             }
         }
     }
     if !profondeurs.contains_key(&vers) {
-        return Ok(json!({ "trouve": false, "de": de, "vers": vers, "profondeur_max": profondeur }));
+        return Ok(
+            json!({ "trouve": false, "de": de, "vers": vers, "profondeur_max": profondeur }),
+        );
     }
     let mut chemin = vec![json!({ "id": vers, "nom": g.nom(vers), "etape": Value::Null })];
     let mut faible = NIVEAU_A;
@@ -336,10 +396,13 @@ fn extraits(conn: &Connection, mots: &[String]) -> Result<HashMap<i64, String>> 
     let mut ajoute = |id: i64, texte: String| {
         let bas = texte.to_lowercase();
         if mots.iter().any(|m| bas.contains(m.as_str())) {
-            trouves.entry(id).or_insert_with(|| texte.chars().take(80).collect());
+            trouves
+                .entry(id)
+                .or_insert_with(|| texte.chars().take(80).collect());
         }
     };
-    let mut events = conn.prepare("SELECT person_id, details FROM events WHERE details IS NOT NULL")?;
+    let mut events =
+        conn.prepare("SELECT person_id, details FROM events WHERE details IS NOT NULL")?;
     for l in events.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (id, texte) = l?;
         ajoute(id, texte);
@@ -371,7 +434,11 @@ fn mots_cles(args: &Option<JsonObject>) -> Result<Vec<String>> {
             .filter(|t| !t.is_empty() && t.len() <= 20)
             .and_then(|t| {
                 t.iter()
-                    .map(|m| m.as_str().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty() && s.len() <= 80))
+                    .map(|m| {
+                        m.as_str()
+                            .map(|s| s.trim().to_lowercase())
+                            .filter(|s| !s.is_empty() && s.len() <= 80)
+                    })
                     .collect::<Option<Vec<_>>>()
             })
             .context("paramètre mots_cles : liste de 1 à 20 textes non vides"),
@@ -409,7 +476,11 @@ pub fn audit_lignee(db: &std::path::Path, args: &Option<JsonObject>) -> Result<V
         .iter()
         .map(|&(relation, enfant, parent)| {
             let branche = g.ancetres(&[parent], 0, None);
-            let mut trouvees: Vec<i64> = branche.iter().copied().filter(|p| extraits.contains_key(p)).collect();
+            let mut trouvees: Vec<i64> = branche
+                .iter()
+                .copied()
+                .filter(|p| extraits.contains_key(p))
+                .collect();
             trouvees.sort_unstable();
             json!({
                 "relation_id": relation, "enfant_id": enfant, "enfant": g.nom(enfant),
@@ -420,12 +491,20 @@ pub fn audit_lignee(db: &std::path::Path, args: &Option<JsonObject>) -> Result<V
             })
         })
         .collect();
-    let seulement_avec = args.as_ref().and_then(|a| a.get("tout")).and_then(Value::as_bool) != Some(true);
+    let seulement_avec = args
+        .as_ref()
+        .and_then(|a| a.get("tout"))
+        .and_then(Value::as_bool)
+        != Some(true);
     if seulement_avec {
         liens.retain(|l| l["correspondances"].as_u64().unwrap_or(0) > 0);
     }
     liens.sort_by_key(|l| std::cmp::Reverse(l["correspondances"].as_u64().unwrap_or(0)));
-    let mut deja_prouvees: Vec<i64> = prouves.iter().copied().filter(|p| extraits.contains_key(p)).collect();
+    let mut deja_prouvees: Vec<i64> = prouves
+        .iter()
+        .copied()
+        .filter(|p| extraits.contains_key(p))
+        .collect();
     deja_prouvees.sort_unstable();
     Ok(json!({
         "racines": racines, "mots_cles": mots,
@@ -438,8 +517,11 @@ pub fn audit_lignee(db: &std::path::Path, args: &Option<JsonObject>) -> Result<V
     }))
 }
 
+/// Événement, date et lieu.
+type Naissance = (i64, Option<String>, Option<String>);
+
 /// Naissance d'une personne, pour dater une filiation sans inventer de date.
-fn naissance(conn: &Connection, person: i64) -> Result<Option<(i64, Option<String>, Option<String>)>> {
+fn naissance(conn: &Connection, person: i64) -> Result<Option<Naissance>> {
     let evenements: Vec<(i64, String, Option<String>, Option<String>)> = conn
         .prepare("SELECT id, kind, date, place FROM events WHERE person_id = ?1 ORDER BY id")?
         .query_map([person], |row| {
@@ -475,10 +557,7 @@ pub fn liens_a_prouver(db: &std::path::Path, args: &Option<JsonObject>) -> Resul
     for enfant in &tous {
         for &(parent, relation) in g.voisins(*enfant, true) {
             let niveau = g.niveau(relation);
-            let dependants = g
-                .ancetres(&[parent], 0, None)
-                .intersection(&tous)
-                .count();
+            let dependants = g.ancetres(&[parent], 0, None).intersection(&tous).count();
             let (evenement, date, lieu) = naissance(&conn, *enfant)?
                 .map(|(id, date, place)| (Some(id), date, place))
                 .unwrap_or((None, None, None));
@@ -502,7 +581,10 @@ pub fn liens_a_prouver(db: &std::path::Path, args: &Option<JsonObject>) -> Resul
         }
     }
     let total = liens.len();
-    let sans_a = liens.iter().filter(|(_, _, _, niveau)| *niveau < NIVEAU_A).count();
+    let sans_a = liens
+        .iter()
+        .filter(|(_, _, _, niveau)| *niveau < NIVEAU_A)
+        .count();
     liens.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let liste: Vec<Value> = liens
         .into_iter()

@@ -3,8 +3,8 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use super::parser::{GedNode, parse_records, read_gedcom_text};
 use super::MASKED_NOTE_LABEL;
+use super::parser::{GedNode, parse_records, read_gedcom_text};
 use crate::model::PersonId;
 use crate::privacy::{NamePhrases, birth_cutoff, life_status};
 
@@ -158,5 +158,3 @@ impl Mask {
         Ok(())
     }
 }
-
-

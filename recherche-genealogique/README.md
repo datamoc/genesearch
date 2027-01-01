@@ -86,7 +86,7 @@ Independent projects found while building this one (no code copied). Some of the
 
 ## Database schema
 
-New databases use **v0.14.0**. The `schema_version` table records versions and application dates; `PRAGMA user_version` is not the version reference. Historical tables remain the write targets, while the French `personnes`, `unions`, `citations`, etc. views are read-only. For an older database, make a verified backup and follow the migration chain in [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md), after rehearsing it on a copy.
+New databases use **v0.15.0** (v0.14.0 plus [places and stories](references/schema-v0.15.0.md)). The `schema_version` table records versions and application dates; `PRAGMA user_version` is not the version reference. Historical tables remain the write targets, while the French `personnes`, `unions`, `citations`, etc. views are read-only. For an older database, make a verified backup and follow the migration chain in [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md), after rehearsing it on a copy.
 
 ## Licence
 

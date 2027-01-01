@@ -80,9 +80,7 @@ fn json_body(text: &str) -> (u16, String, Vec<u8>) {
 
 fn token_server(request: &str) -> (u16, String, Vec<u8>) {
     if request.starts_with("POST /connect/token") {
-        return json_body(
-            r#"{"access_token":"jeton","refresh_token":"suite","expires_in":3600}"#,
-        );
+        return json_body(r#"{"access_token":"jeton","refresh_token":"suite","expires_in":3600}"#);
     }
     (200, String::new(), b"page".to_vec())
 }
@@ -148,11 +146,15 @@ fn a_media_item_is_parsed_as_captured() {
     assert_eq!(document.title, "Décès");
     assert_eq!(
         document.image_url.as_deref(),
-        Some("https://www.filae.com/geneadoc/th/90x90/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg")
+        Some(
+            "https://www.filae.com/geneadoc/th/90x90/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg"
+        )
     );
     assert_eq!(
         document.path.as_deref(),
-        Some("/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg")
+        Some(
+            "/013e9151-af7e-4614-89bc-9ad5d41db721/81/5d/815de047-a505-4361-b59a-88e23630f577.jpg"
+        )
     );
     assert_eq!(
         document.linked_person_guid.as_deref(),
@@ -257,7 +259,11 @@ fn documents_are_downloaded_deduped_and_journaled() {
             );
         }
         if request.starts_with("GET /iipsrv?FIF=R/u/v/acte.jp2&CVT=jpeg") {
-            return (200, "content-type: image/jpeg\r\n".to_string(), served_image.clone());
+            return (
+                200,
+                "content-type: image/jpeg\r\n".to_string(),
+                served_image.clone(),
+            );
         }
         (404, String::new(), Vec::new())
     });
@@ -330,8 +336,7 @@ fn documents_are_downloaded_deduped_and_journaled() {
     // fenêtre de 7 jours, sans aucune nouvelle requête réseau. La
     // personne privée, jamais horodatée, est réévaluée (porte vie privée).
     let requetes_avant = seen.lock().unwrap().len();
-    let troisieme =
-        sync_documents(&mut client, &database, &documents, &mut |_| {}, false).unwrap();
+    let troisieme = sync_documents(&mut client, &database, &documents, &mut |_| {}, false).unwrap();
     assert_eq!(troisieme.recents, 1);
     assert_eq!(troisieme.persons, 0);
     assert_eq!(troisieme.downloaded, 0);
@@ -342,21 +347,17 @@ fn documents_are_downloaded_deduped_and_journaled() {
     let seen = seen.lock().unwrap();
     assert!(seen.iter().any(|request| request.contains(ID)));
     assert!(!seen.iter().any(|request| request.contains(OTHER)));
-    assert!(
-        seen.iter().any(|request| {
-            request.starts_with("POST /api2/searchResult/ViewerDetails")
-                && request.contains("ACT-1")
-                && request.contains("LP-1")
-                && request.contains("BaseType")
-        })
-    );
-    assert!(
-        seen.iter().any(|request| {
-            request.starts_with("GET /api2/searchResult/documentPageDetails")
-                && request.contains("pageId=PAGE-1")
-                && request.contains("goTo=-1")
-        })
-    );
+    assert!(seen.iter().any(|request| {
+        request.starts_with("POST /api2/searchResult/ViewerDetails")
+            && request.contains("ACT-1")
+            && request.contains("LP-1")
+            && request.contains("BaseType")
+    }));
+    assert!(seen.iter().any(|request| {
+        request.starts_with("GET /api2/searchResult/documentPageDetails")
+            && request.contains("pageId=PAGE-1")
+            && request.contains("goTo=-1")
+    }));
     assert!(
         seen.iter()
             .any(|request| request.starts_with("GET /iipsrv?FIF=R/u/v/acte.jp2&CVT=jpeg"))
@@ -404,9 +405,15 @@ fn documents_report_progress_as_they_are_processed() {
     let mut client = signed_in_client(&address, Duration::ZERO);
 
     let mut calls: Vec<SyncProgress> = Vec::new();
-    let report = sync_documents(&mut client, &database, &documents, &mut |p| {
-        calls.push(p.clone());
-    }, false)
+    let report = sync_documents(
+        &mut client,
+        &database,
+        &documents,
+        &mut |p| {
+            calls.push(p.clone());
+        },
+        false,
+    )
     .unwrap();
     assert_eq!(report.downloaded, 2);
     assert_eq!(report.skipped, 1); // Luc RECENT, né en 1950 : vie privée
@@ -475,10 +482,10 @@ fn a_known_page_identity_is_never_downloaded() {
     save_link(&database, 1, ID).unwrap();
     Connection::open(&database)
         .unwrap()
-        .execute_batch(&format!(
+        .execute_batch(
             "CREATE TABLE IF NOT EXISTS parametres (cle TEXT PRIMARY KEY, valeur TEXT NOT NULL);
-             INSERT INTO parametres (cle, valeur) VALUES ('filae.page.PAGE-1', '5');"
-        ))
+             INSERT INTO parametres (cle, valeur) VALUES ('filae.page.PAGE-1', '5');",
+        )
         .unwrap();
     let documents = folder.join("documents");
     let mut client = signed_in_client(&address, Duration::ZERO);
@@ -516,7 +523,11 @@ fn an_already_known_content_is_not_stored_twice() {
             ));
         }
         if request.starts_with("GET /geneadoc/a.jpg") {
-            return (200, "content-type: image/jpeg\r\n".to_string(), served.clone());
+            return (
+                200,
+                "content-type: image/jpeg\r\n".to_string(),
+                served.clone(),
+            );
         }
         (404, String::new(), Vec::new())
     });
@@ -546,7 +557,12 @@ fn an_already_known_content_is_not_stored_twice() {
         .query_row("SELECT COUNT(*) FROM media", [], |row| row.get(0))
         .unwrap();
     assert_eq!(count, 1, "toujours une seule ligne media");
-    assert!(seen.lock().unwrap().iter().any(|r| r.starts_with("GET /geneadoc/a.jpg")));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.starts_with("GET /geneadoc/a.jpg"))
+    );
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -567,19 +583,16 @@ fn filae_has_image_detects_the_same_act_or_page() {
         (404, String::new(), Vec::new())
     });
     let mut client = signed_in_client(&address, Duration::ZERO);
-    assert_eq!(
+    assert!(
         filae_has_image(&mut client, ID, Some("ACT-1"), None, None).unwrap(),
-        true,
         "même acteId"
     );
-    assert_eq!(
+    assert!(
         filae_has_image(&mut client, ID, None, Some("PAGE-1"), None).unwrap(),
-        true,
         "même page (fileName)"
     );
-    assert_eq!(
-        filae_has_image(&mut client, ID, Some("ACT-X"), Some("PAGE-X"), None).unwrap(),
-        false,
+    assert!(
+        !filae_has_image(&mut client, ID, Some("ACT-X"), Some("PAGE-X"), None).unwrap(),
         "image inconnue de Filae"
     );
 }
@@ -598,7 +611,14 @@ fn upload_media_sends_multipart_with_params() {
     });
     let mut client = signed_in_client(&address, Duration::ZERO);
     let answer = client
-        .upload_media(ID, Some(101), false, "acte de décès.jpg", "image/jpeg", b"JPEGDATA-123")
+        .upload_media(
+            ID,
+            Some(101),
+            false,
+            "acte de décès.jpg",
+            "image/jpeg",
+            b"JPEGDATA-123",
+        )
         .unwrap();
     assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
     let seen = seen.lock().unwrap();
@@ -640,8 +660,7 @@ fn mark_media_source_posts_metadata() {
         is_source: false,
         event_ids: vec![101],
     };
-    let answer =
-        mark_media_source(&mut client, &media, "Acte de naissance - X", &[101]).unwrap();
+    let answer = mark_media_source(&mut client, &media, "Acte de naissance - X", &[101]).unwrap();
     assert_eq!(answer["ok"], true);
     let seen = seen.lock().unwrap();
     let call = seen
@@ -780,8 +799,8 @@ fn marquer_source_refuse_un_media_d_une_autre_personne() {
     let (_folder, database) = sample("marquer-autre");
     let tree = Tree::load(&database).unwrap();
     let mut client = signed_in_client(&address, Duration::ZERO);
-    let erreur = marquer_source(&mut client, &database, &tree, 1, ID, "MED-1", "Titre", None)
-        .unwrap_err();
+    let erreur =
+        marquer_source(&mut client, &database, &tree, 1, ID, "MED-1", "Titre", None).unwrap_err();
     assert!(erreur.to_string().contains("n'appartient pas"));
     let seen = seen.lock().unwrap();
     assert!(
@@ -805,8 +824,8 @@ fn marquer_source_applique_la_porte_vie_privee() {
     let tree = Tree::load(&database).unwrap();
     let mut client = signed_in_client(&address, Duration::ZERO);
     // Personne 2 « Luc RECENT », né en 1950 : potentiellement vivant.
-    let erreur = marquer_source(&mut client, &database, &tree, 2, ID, "MED-1", "Titre", None)
-        .unwrap_err();
+    let erreur =
+        marquer_source(&mut client, &database, &tree, 2, ID, "MED-1", "Titre", None).unwrap_err();
     assert!(erreur.to_string().contains("porte vie privée"));
     let seen = seen.lock().unwrap();
     assert!(
@@ -842,20 +861,50 @@ fn send_document_checks_privacy_unicity_then_uploads() {
 
     // Porte vie privée : Luc RÉCENT (né 1950) ne part jamais.
     assert!(send_document(&mut client, &database, &tree, 2, OTHER, &file, None, false).is_err());
-    assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("media/content"))
+    );
 
     // Unicité : Filae a déjà une image liée à l'événement 101 → rien n'est envoyé.
     *media_json.lock().unwrap() =
         r#"[{"mediaGuid":"M-1","title":"Acte","events":[{"eventId":101}]}]"#.to_string();
-    let error = send_document(&mut client, &database, &tree, 1, ID, &file, Some(101), false)
-        .unwrap_err();
+    let error = send_document(
+        &mut client,
+        &database,
+        &tree,
+        1,
+        ID,
+        &file,
+        Some(101),
+        false,
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("déjà une image"));
-    assert!(!seen.lock().unwrap().iter().any(|r| r.contains("media/content")));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.contains("media/content"))
+    );
 
     // Chemin nominal : aucune image chez Filae → upload lié à l'événement 102.
     *media_json.lock().unwrap() = "[]".to_string();
-    let answer =
-        send_document(&mut client, &database, &tree, 1, ID, &file, Some(102), false).unwrap();
+    let answer = send_document(
+        &mut client,
+        &database,
+        &tree,
+        1,
+        ID,
+        &file,
+        Some(102),
+        false,
+    )
+    .unwrap();
     assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
     let requests = seen.lock().unwrap();
     let upload = requests
@@ -882,13 +931,14 @@ fn send_document_checks_privacy_unicity_then_uploads() {
     let answer =
         send_document(&mut client, &database, &tree, 1, ID, &file, Some(101), true).unwrap();
     assert_eq!(answer["items"][0]["inputId"], "INPUT-1");
-    assert!(seen
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|r| r.starts_with("POST /api2/tree/media/content"))
-        .count()
-        >= 2);
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.starts_with("POST /api2/tree/media/content"))
+            .count()
+            >= 2
+    );
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -919,7 +969,13 @@ fn send_event_and_document_refuses_a_private_person_before_any_request() {
     let erreur =
         send_event_and_document(&mut client, &database, &tree, 2, ID, &line, &file).unwrap_err();
     assert!(erreur.to_string().contains("porte vie privée"));
-    assert!(!seen.lock().unwrap().iter().any(|request| request.contains("/api2/")));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.contains("/api2/"))
+    );
 }
 
 #[test]
@@ -1004,7 +1060,10 @@ fn send_event_and_document_sends_value_then_document() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(logged, 2, "une ligne pour l'événement, une pour le document");
+    assert_eq!(
+        logged, 2,
+        "une ligne pour l'événement, une pour le document"
+    );
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -1125,10 +1184,18 @@ fn a_tree_sync_reads_the_linked_sheets_and_records_the_run() {
     assert!(session.last_completed.is_some());
     assert_eq!(
         session.last_report.as_deref(),
-        Some("1 fiches lues, 0 en échec, 0 différentes, 1 écartées (vie privée), 0 récentes ignorées (7 jours)")
+        Some(
+            "1 fiches lues, 0 en échec, 0 différentes, 1 écartées (vie privée), 0 récentes ignorées (7 jours)"
+        )
     );
     // The private person was never asked for.
-    assert!(!seen.lock().unwrap().iter().any(|request| request.contains(OTHER)));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.contains(OTHER))
+    );
     // Second lot SANS force (règle de Michel du 31/12/2026) : la fiche lue
     // est fraîche (< 7 jours) → écartée par la fenêtre, sans nouvelle
     // requête réseau ; la personne privée est réévaluée (porte vie privée).
@@ -1205,7 +1272,12 @@ fn fraicheur_filtre_les_recents_sauf_force() {
 
     // marquer_fait horodate : la personne devient fraîche.
     marquer_fait(&database, DOCS_PREFIX, 2);
-    assert!(est_frais(&database, DOCS_PREFIX, 2, crate::services::now_epoch()));
+    assert!(est_frais(
+        &database,
+        DOCS_PREFIX,
+        2,
+        crate::services::now_epoch()
+    ));
 
     std::fs::remove_dir_all(folder).unwrap();
 }

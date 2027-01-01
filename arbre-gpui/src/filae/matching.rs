@@ -120,9 +120,9 @@ pub fn eligible_remote(person: &TreePerson) -> bool {
             .as_deref()
             .is_some_and(|name| !name.trim().is_empty())
         && (person.birth_year.is_some() || person.death_year.is_some())
-        && person.birth_year.map_or(true, |year| {
-            year <= i64::from(PRIVATE_BIRTH_YEAR) || person.death_year.is_some()
-        })
+        && person
+            .birth_year
+            .is_none_or(|year| year <= i64::from(PRIVATE_BIRTH_YEAR) || person.death_year.is_some())
 }
 
 /// Jetons normalisés (minuscules, sans accents) d'un nom.
@@ -149,7 +149,10 @@ fn local_parts(tree: &Tree, person: PersonId) -> Option<(String, Vec<String>)> {
     if surname_key.is_empty() {
         return None;
     }
-    let given = local.given_names.clone().unwrap_or_else(|| local.full_name.clone());
+    let given = local
+        .given_names
+        .clone()
+        .unwrap_or_else(|| local.full_name.clone());
     let surname_tokens = tokens(&surname);
     let given_tokens: Vec<String> = tokens(&given)
         .into_iter()
@@ -357,7 +360,13 @@ mod tests {
         (folder, database)
     }
 
-    fn remote(id: &str, first: &str, last: &str, birth: Option<i64>, death: Option<i64>) -> TreePerson {
+    fn remote(
+        id: &str,
+        first: &str,
+        last: &str,
+        birth: Option<i64>,
+        death: Option<i64>,
+    ) -> TreePerson {
         TreePerson {
             filae_doc_id: id.to_string(),
             first_name: Some(first.to_string()),
@@ -417,22 +426,60 @@ mod tests {
     fn the_remote_privacy_gate_keeps_living_and_recent_persons_home() {
         let base = remote(OTHER, "Jean", "EXEMPLE", Some(1800), Some(1850));
         assert!(eligible_remote(&base));
-        assert!(!eligible_remote(&TreePerson { is_alive: true, ..base.clone() }));
-        assert!(!eligible_remote(&TreePerson { is_private: true, ..base.clone() }));
+        assert!(!eligible_remote(&TreePerson {
+            is_alive: true,
+            ..base.clone()
+        }));
+        assert!(!eligible_remote(&TreePerson {
+            is_private: true,
+            ..base.clone()
+        }));
         // Née après 1900 sans décès déclaré : écartée.
-        assert!(!eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1950), None)));
+        assert!(!eligible_remote(&remote(
+            OTHER,
+            "Jean",
+            "EXEMPLE",
+            Some(1950),
+            None
+        )));
         // Née après 1900 avec décès déclaré : éligible (la preuve A est
         // exigée côté base, dans may_be_sent).
-        assert!(eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1950), Some(2010))));
+        assert!(eligible_remote(&remote(
+            OTHER,
+            "Jean",
+            "EXEMPLE",
+            Some(1950),
+            Some(2010)
+        )));
         // Née en 1900 exactement : pas « après 1900 », éligible.
-        assert!(eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1900), Some(1970))));
+        assert!(eligible_remote(&remote(
+            OTHER,
+            "Jean",
+            "EXEMPLE",
+            Some(1900),
+            Some(1970)
+        )));
         // Sans nom de famille, pas d'appariement possible.
-        assert!(!eligible_remote(&TreePerson { last_name: None, ..base.clone() }));
-        assert!(!eligible_remote(&TreePerson { last_name: Some("  ".to_string()), ..base.clone() }));
+        assert!(!eligible_remote(&TreePerson {
+            last_name: None,
+            ..base.clone()
+        }));
+        assert!(!eligible_remote(&TreePerson {
+            last_name: Some("  ".to_string()),
+            ..base.clone()
+        }));
         // Sans aucune année, on ne peut pas vérifier que la personne est décédée.
-        assert!(!eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", None, None)));
+        assert!(!eligible_remote(&remote(
+            OTHER, "Jean", "EXEMPLE", None, None
+        )));
         // Né avant 1900, même sans année de décès : éligible.
-        assert!(eligible_remote(&remote(OTHER, "Jean", "EXEMPLE", Some(1899), None)));
+        assert!(eligible_remote(&remote(
+            OTHER,
+            "Jean",
+            "EXEMPLE",
+            Some(1899),
+            None
+        )));
     }
 
     #[test]
@@ -445,17 +492,50 @@ mod tests {
             remote(ID, "Anne", "EXEMPLE", Some(1731), Some(1814)),
             // Jean EXEMPLE : deux candidates -> ambigu.
             remote(OTHER, "Jean", "EXEMPLE", Some(1700), None),
-            remote("aaaa0000-0000-0000-0000-000000000001", "Jean", "EXEMPLE", Some(1702), None),
+            remote(
+                "aaaa0000-0000-0000-0000-000000000001",
+                "Jean",
+                "EXEMPLE",
+                Some(1702),
+                None,
+            ),
             // Marie EXEMPLE : une fiche distante réclamée par deux personnes
             // de la base (doublon local) -> conflit, aucune proposition.
-            remote("bbbb0000-0000-0000-0000-000000000002", "Marie", "EXEMPLE", Some(1760), None),
+            remote(
+                "bbbb0000-0000-0000-0000-000000000002",
+                "Marie",
+                "EXEMPLE",
+                Some(1760),
+                None,
+            ),
             // Paul EXEMPLE : années en contradiction (1800 contre 1850).
-            remote("cccc0000-0000-0000-0000-000000000003", "Paul", "EXEMPLE", Some(1850), None),
+            remote(
+                "cccc0000-0000-0000-0000-000000000003",
+                "Paul",
+                "EXEMPLE",
+                Some(1850),
+                None,
+            ),
             // Marc EXEMPLE : années disjointes (décès local seul, naissance
             // distante seule) -> proposition non « sûre ».
-            remote("dddd0000-0000-0000-0000-000000000004", "Marc", "EXEMPLE", Some(1780), None),
+            remote(
+                "dddd0000-0000-0000-0000-000000000004",
+                "Marc",
+                "EXEMPLE",
+                Some(1780),
+                None,
+            ),
             // Vivant : écarté par la porte, même avec le bon nom.
-            TreePerson { is_alive: true, ..remote("eeee0000-0000-0000-0000-000000000005", "Luc", "RECENT", Some(1950), None) },
+            TreePerson {
+                is_alive: true,
+                ..remote(
+                    "eeee0000-0000-0000-0000-000000000005",
+                    "Luc",
+                    "RECENT",
+                    Some(1950),
+                    None,
+                )
+            },
         ];
 
         let report = propose(&tree, &links, &remote);
@@ -559,9 +639,9 @@ mod tests {
                 ));
             }
             if request.contains("PageNumber=2") {
-                return json_body(&format!(
-                    r#"[{{"filaeDocId":"aaaa0000-0000-0000-0000-000000000001","fullName":"","isAlive":false,"isPrivate":false}}]"#
-                ));
+                return json_body(
+                    r#"[{"filaeDocId":"aaaa0000-0000-0000-0000-000000000001","fullName":"","isAlive":false,"isPrivate":false}]"#,
+                );
             }
             (404, String::new(), Vec::new())
         });

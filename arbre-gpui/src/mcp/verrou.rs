@@ -28,6 +28,7 @@ impl Verrou {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(&chemin)
             .with_context(|| format!("ouverture de {chemin}"))?;
         // Le socle Python garnit le fichier d'un octet (msvcrt ne verrouille
@@ -50,7 +51,10 @@ impl Verrou {
             )
         };
         if succes == 0 {
-            bail!("base déjà ouverte en écriture par un autre processus : {}", base.display());
+            bail!(
+                "base déjà ouverte en écriture par un autre processus : {}",
+                base.display()
+            );
         }
         Ok(Self { fichier })
     }
@@ -63,7 +67,13 @@ impl Drop for Verrou {
         // du handle est assurée par le Drop de `File`.
         unsafe {
             let mut chevauchement: OVERLAPPED = std::mem::zeroed();
-            UnlockFileEx(self.fichier.as_raw_handle() as HANDLE, 0, 1, 0, &mut chevauchement);
+            UnlockFileEx(
+                self.fichier.as_raw_handle() as HANDLE,
+                0,
+                1,
+                0,
+                &mut chevauchement,
+            );
         }
     }
 }

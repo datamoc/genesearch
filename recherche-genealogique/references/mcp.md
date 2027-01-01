@@ -182,7 +182,7 @@ de la base (aussi dans le coffre Windows), comparaison à temps constant, 401
 sans jeton ; filtrage anti-DNS-rebinding côté transport. Les lectures ouvrent
 la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées bornées.
 
-**Outils (45 au 01/01/2027).**
+**Outils (54 au 01/01/2027).**
 - Lecture base : `base_stats`, `search_persons`, `get_person`,
   `search_full_text`, `list_events_at_place`, `get_source` (notice enrichie :
   lectures complètes, affirmations liées et images/médias, avec les fichiers
@@ -256,6 +256,15 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   Flux conseillé pour une ascendance douteuse : `audit_lignee` → lire l'acte
   (`enregistrer_lecture`) → `ajouter_affirmation` A sur la relation ; sans acte,
   `detacher_branche`.
+- Lieux et récits (base v0.15.0) : `get_chronique` (lecture ; sommaire sans
+  paramètre, sinon `lieu_id`, `recit_id` ou `personne_id`) et, avec un droit
+  d'agent : `creer_lieu`, `modifier_lieu`, `creer_recit`, `modifier_recit`,
+  `relier_chronique` (deux identifiants parmi `recit_id`, `lieu_id`,
+  `personne_id`, `evenement_id`), `prouver_chronique` (A exige `lecture_id`,
+  B une lecture ou une source), `illustrer_chronique` (image du dossier de la
+  base) et `supprimer_chronique` (`motif` ; refuse un lieu encore cité). Toutes
+  ces écritures sont réversibles par `annuler_ecriture`. Une personne citée
+  dans un récit ou un lieu ne se supprime pas ; une fusion reporte ses liens.
 - Écriture base (droit d'agent requis) : `enregistrer_lecture`,
   `ajouter_affirmation` (certitude A refusée sans lecture liée),
   `journaliser_recherche`.

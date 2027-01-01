@@ -124,11 +124,7 @@ fn fixture_with_extra_sql(extra_sql: &str) -> Fixture {
     Fixture { tree, path }
 }
 
-fn layout_node(
-    route: &[usize],
-    parent_route: Option<&[usize]>,
-    generation: usize,
-) -> BranchNode {
+fn layout_node(route: &[usize], parent_route: Option<&[usize]>, generation: usize) -> BranchNode {
     BranchNode {
         person_id: 1,
         generation,

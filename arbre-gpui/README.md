@@ -39,7 +39,7 @@ Hors de cette vue, l’application n’utilise pas le réseau.
 
 ## Ouvrir, créer et choisir la base
 
-L’application fonctionne avec une base SQLite au schéma `data/schema.sql` (embarqué dans le binaire et synchronisé avec `recherche-genealogique/scripts/schema.sql`) :
+L’application fonctionne avec une base SQLite au schéma `data/schema.sql` et `data/schema_v0150.sql` pour les lieux et récits (embarqués dans le binaire et synchronisés avec `recherche-genealogique/scripts/`). Une base plus ancienne s’ouvre aussi ; il lui manque alors les lieux et récits, ajoutés par `migrate_v0140_to_v0150.py` :
 
 - **Fichier › Ouvrir une base…** (`Ctrl + O`) : ouvre un dialogue natif (`*.db`, `*.sqlite`, `*.sqlite3`), vérifie la présence des tables du schéma et conserve la base courante en cas d’erreur. Une base ancienne sans table `parametres` est acceptée.
 - **Glisser-déposer** : déposer un fichier `.db`, `.sqlite` ou `.sqlite3` sur la fenêtre l’ouvre directement.
@@ -79,10 +79,11 @@ Des barres de défilement apparaissent dès qu’un contenu dépasse la fenêtre
 | **Anneau descendants** | Même représentation pour la descendance (arc coloré par génération). |
 | **Frise** | Événements de la famille immédiate, dates sources conservées et tri approximatif par année extraite. |
 | **Actes** | Mur des actes lus (niveau A), du plus ancien au plus récent, avec leur image ; filtres par type et par personne, règle des décennies, page de l’acte zoomable. |
+| **Lieux et récits** | Maisons, châteaux, batailles, pèlerinages… (`--vue recits`) : texte, images, preuves, participants et habitants, chronique d’un lieu dans l’ordre des dates. Les liens d’une personne figurent aussi dans son panneau de détails. |
 | **Statistiques** | Totaux de la base et barres pour les noms, lieux, professions et types d’événements. |
 | **Preuves** | Couverture A/B/C/sans preuve des personnes, événements et relations, avec alertes de cohérence sourcées. |
 | **Parenté / graphe** | Chemin de relations le plus court, libellé de parenté et frères/sœurs déduits. |
-| **Carte** | Lieux et routes indicatives sur un fond Natural Earth, avec correspondance GeoNames hors ligne. |
+| **Carte** | Lieux et routes indicatives sur un fond Natural Earth, avec correspondance GeoNames hors ligne. Chaque ville va du bleu (1 événement) au rouge (le maximum) en passant par le blanc, sur une échelle logarithmique et pour la période choisie. Quelques événements sur un autre continent ne changent pas le cadre : un bouton permet de les voir aussi. **Exporter SVG…** enregistre cette carte sans les événements des personnes probablement en vie. |
 
 Les boutons **− / +** règlent de 2 à 12 générations pour les arbres et les anneaux. Un clic sur une personne la sélectionne dans toutes les vues ; les flèches **← / →** reprennent l’historique de navigation.
 
@@ -209,6 +210,7 @@ L’exécutable embarque un petit **arbre stylisé à racines** (métaphore de l
 L’application n’envoie aucune donnée familiale à un service de géocodage ; la carte n’effectue aucun accès réseau. Elle utilise une **projection Mercator avec échelle uniforme sur les deux axes** et centre le contenu au lieu de l’étirer ; le zoom agrandit ensuite l’ensemble sans déformer les formes. Les longitudes sont normalisées et les routes qui franchissent l’antiméridien sont scindées au lieu de tracer un trait à travers toute la carte. La carte lit uniquement :
 
 - `data/FR.txt` : lieux habités et sites GeoNames de classes `P` et `S` ;
+- `data/{CC}.txt` : autres pays cités par l’arbre, téléchargés à la demande ; pour les États-Unis, seules les localités (classe `P`) sont gardées ;
 - `data/ne_110m_admin_0_countries.geojson` : frontières Natural Earth.
 
 Si ces fichiers sont absents ou illisibles, les autres vues restent utilisables et la carte affiche l’erreur de chargement. `FR.zip` et `readme.txt` conservent la source et la notice de l’extrait ; ils ne sont pas nécessaires au rendu.
@@ -246,9 +248,10 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   comparaison est à temps constant ; sans jeton valide, le serveur répond **401**.
 - **Lecture seule structurelle** : chaque outil ouvre la base avec
   `SQLITE_OPEN_READ_ONLY`, requêtes paramétrées, entrées validées et bornées
-  (textes ≤ 200 caractères, limites ≤ 100 lignes), métacaractères LIKE échappés.
+  (textes ≤ 200 caractères, limites ≤ 100 lignes). Les recherches par nom ou lieu
+  ignorent accents, majuscules et ordre des mots.
   Le serveur n’écoute que sur le loopback et rmcp filtre les hôtes (anti-DNS-rebinding).
-- **Outils exposés (45 au 01/01/2027)** : lecture de base (`base_stats`,
+- **Outils exposés (54 au 01/01/2027)** : lieux et récits (`get_chronique`), lecture de base (`base_stats`,
   `search_persons`, `get_person`, `search_full_text` (index FTS5),
   `list_events_at_place`, `get_source` (enrichie : lectures, affirmations et
   images), `get_affirmation`, `get_lecture`, `search_research_log`), parcours du
@@ -306,7 +309,7 @@ Le jeton se lit dans le fichier `arbre-gpui.mcp-token` à côté de `arbre.db`.
 
 ### Phases 2/2b : outils d’écriture avec droits permanents par agent
 
-Les outils d'**écriture** (21 au total) exigent un droit permanent par agent :
+Les outils d'**écriture** (29 au total) exigent un droit permanent par agent :
 `enregistrer_lecture` (source + lecture + cibles person/events),
 `ajouter_affirmation` (claim, certitude A/B/C — la certitude **A** « acte lu »
 est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
@@ -315,7 +318,9 @@ est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
 `rattacher_image`, `remplacer_lecture`, `ajouter_relation`, `creer_personne`,
 `modifier_personne`, `ajouter_evenement`, `modifier_evenement`,
 `supprimer_evenement`, `supprimer_personne`, `fusionner_personnes` et
-`annuler_ecriture` pour les éditions ; `filae_job_start` et
+`annuler_ecriture` pour les éditions ; `creer_lieu`, `modifier_lieu`,
+`creer_recit`, `modifier_recit`, `relier_chronique`, `prouver_chronique`,
+`illustrer_chronique` et `supprimer_chronique` pour les lieux et récits ; `filae_job_start` et
 `filae_job_cancel` pour les jobs Filae et `sync_control` pour suspendre, reprendre
 ou arrêter une synchro Filae/Geneanet.
 
@@ -356,7 +361,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **262 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **280 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 

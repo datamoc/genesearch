@@ -57,7 +57,10 @@ fn resume_efface_un_controle_orphelin() {
     let valeur = executer(&base, &demande).unwrap();
     assert_eq!(valeur["action"], "resume");
     assert_eq!(valeur["controle"], "ACTIVE");
-    assert_eq!(control_status(Site::Geneanet), crate::connectors::ControlStatus::Active);
+    assert_eq!(
+        control_status(Site::Geneanet),
+        crate::connectors::ControlStatus::Active
+    );
     reset_control(Site::Geneanet);
     let _ = std::fs::remove_dir_all(base.parent().unwrap());
 }

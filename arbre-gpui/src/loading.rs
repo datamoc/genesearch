@@ -13,12 +13,12 @@ use gpui::{
 };
 use gpui_platform::application;
 
+pub use crate::startup::StartupRequest;
 use crate::{
     portable,
     startup::{StartupResult, load_startup},
     ui::GenealogyApp,
 };
-pub use crate::startup::StartupRequest;
 
 const BG: u32 = 0x2a1a24;
 
@@ -89,12 +89,7 @@ impl StartupApp {
         .detach();
     }
 
-    fn finish(
-        &mut self,
-        result: StartupResult,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish(&mut self, result: StartupResult, window: &mut Window, cx: &mut Context<Self>) {
         if self.main.is_some() {
             return;
         }

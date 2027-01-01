@@ -7,7 +7,7 @@
 //! format partagé avec les scripts Python (`scripts/droits_agents.py`) :
 //!
 //! ```json
-//! { "version": 1, "agents": { "<nom>": { "portees": ["scripts"], 
+//! { "version": 1, "agents": { "<nom>": { "portees": ["scripts"],
 //!   "accorde_le": "2026-12-31T18:00:00Z", "derniere_utilisation": null } } }
 //! ```
 //!
@@ -29,10 +29,10 @@ use crate::services;
 pub const PORTEE_SCRIPTS: &str = "scripts";
 
 /// Portees MCP : une par outil d'écriture exposé par le serveur (les 3 outils
-/// d'écriture de la base, les outils de jobs/contrôle des connecteurs et les 11
-/// outils d'édition du graphe). Une autorisation unique dans l'UI couvre
+/// d'écriture de la base, les outils de jobs/contrôle des connecteurs les
+/// outils d'édition du graphe, et ceux des lieux et récits). Une autorisation unique dans l'UI couvre
 /// toutes ces portées.
-pub const PORTEES_MCP: [&str; 21] = [
+pub const PORTEES_MCP: [&str; 29] = [
     "mcp:enregistrer_lecture",
     "mcp:ajouter_affirmation",
     "mcp:journaliser_recherche",
@@ -54,6 +54,14 @@ pub const PORTEES_MCP: [&str; 21] = [
     "mcp:supprimer_personne",
     "mcp:fusionner_personnes",
     "mcp:annuler_ecriture",
+    "mcp:creer_lieu",
+    "mcp:modifier_lieu",
+    "mcp:creer_recit",
+    "mcp:modifier_recit",
+    "mcp:relier_chronique",
+    "mcp:prouver_chronique",
+    "mcp:illustrer_chronique",
+    "mcp:supprimer_chronique",
 ];
 
 /// Portee MCP correspondant à un outil d'écriture.
@@ -101,10 +109,7 @@ static VERROU_FICHIER: Mutex<()> = Mutex::new(());
 /// Chemin du fichier de droits d'une base : `<stem>.droits-agents.json`
 /// dans le dossier de la base.
 pub fn chemin_fichier(base: &Path) -> PathBuf {
-    let stem = base
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("arbre");
+    let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("arbre");
     base.with_file_name(format!("{stem}.droits-agents.json"))
 }
 

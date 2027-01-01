@@ -32,18 +32,41 @@ d'une personne), à trier par `date_min`.
 - `published` vaut 0 par défaut. Avant tout export, exclure les personnes vivantes
   et l'adresse (`place_details.address`) des lieux qu'elles occupent.
 
+## Écrire un récit
+
+Application ouverte : outils MCP (`mcp.md`). Application fermée :
+
+```
+python scripts/genealogie.py recits arbre.db creer-lieu --nom "Moulin du Bas" --type moulin
+python scripts/genealogie.py recits arbre.db creer --titre "L'incendie du moulin" --type incendie --date 1783 --fichier-texte recit.txt
+python scripts/genealogie.py recits arbre.db relier --recit 1 --lieu 1
+python scripts/genealogie.py recits arbre.db relier --recit 1 --personne 12 --role meunier
+python scripts/genealogie.py recits arbre.db prouver recit 1 --affirmation "Incendie en 1783" --certitude B --source 4
+python scripts/genealogie.py recits arbre.db lieu 1
+```
+
+Les deux voies appliquent les mêmes refus (preuve A sans lecture, lieu encore
+cité, type inconnu…). À plusieurs agents, lance `recits` sur le `work.db` d'un
+`checkout`, puis fusionne.
+
 ## Migration
 
 ```
-python scripts/migrate_v0140_to_v0150.py arbre.db --essai
-python scripts/migrate_v0140_to_v0150.py arbre.db
+python scripts/genealogie.py migrer7 arbre.db --essai
+python scripts/genealogie.py migrer7 arbre.db
 ```
 
 Arrêter d'abord les agents qui écrivent. Une sauvegarde est faite avant écriture.
 
 ## Limites connues
 
-- arbre-gpui et son connecteur MCP n'affichent ni n'écrivent encore ces tables.
+- Dans arbre-gpui, la vue « Lieux et récits » est en lecture ; l'écriture passe
+  par le connecteur MCP ou par `recits`.
+- Une écriture de `recits` ne s'annule pas par `annuler_ecriture` : il reste la
+  copie faite avant `modifier` et `supprimer`.
 - Les dates au format GEDCOM sans ligne dans `event_date_bounds` n'ont pas de
-  `date_min` : elles ne se trient pas dans les chroniques.
-- La recherche plein texte n'indexe pas encore récits et lieux.
+  `date_min` : les vues SQL `chronique_*` ne les trient pas. arbre-gpui, lui,
+  lit la date écrite.
+- Un export GEDCOM ne contient pas les récits.
+- L'index plein texte ne contient ni lieux ni récits. L'outil MCP
+  `search_full_text` les cherche à part ; les scripts, non.

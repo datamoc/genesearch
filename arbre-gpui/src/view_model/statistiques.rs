@@ -737,4 +737,3 @@ fn normalized_group(value: &str) -> Option<String> {
 fn increment(counts: &mut BTreeMap<String, usize>, key: String) {
     *counts.entry(key).or_default() += 1;
 }
-

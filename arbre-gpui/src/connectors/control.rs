@@ -132,10 +132,7 @@ pub fn checkpoint(site: Site) -> Result<(), ControlError> {
         if !state.suspended {
             return Ok(());
         }
-        state = cell
-            .changed
-            .wait(state)
-            .unwrap_or_else(|e| e.into_inner());
+        state = cell.changed.wait(state).unwrap_or_else(|e| e.into_inner());
     }
 }
 

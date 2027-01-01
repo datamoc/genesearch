@@ -133,7 +133,10 @@ pub fn clear_progress(db_path: &Path) -> Result<()> {
     let connection = Connection::open(db_path)
         .with_context(|| format!("Impossible d’ouvrir {} en écriture", db_path.display()))?;
     connection.busy_timeout(std::time::Duration::from_secs(5))?;
-    connection.execute("DELETE FROM parametres WHERE cle = ?1", params![PROGRESS_KEY])?;
+    connection.execute(
+        "DELETE FROM parametres WHERE cle = ?1",
+        params![PROGRESS_KEY],
+    )?;
     Ok(())
 }
 
@@ -152,4 +155,3 @@ pub(crate) fn log_research(db_path: &Path, query: &str, result: &str) -> Result<
     tx.commit()?;
     Ok(())
 }
-

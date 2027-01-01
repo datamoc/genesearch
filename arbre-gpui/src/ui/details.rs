@@ -31,7 +31,7 @@ fn level_meaning(level: ProofLevel) -> &'static str {
 }
 
 impl GenealogyApp {
-    fn evidence_view(&self, evidence: &Evidence, cx: &mut Context<Self>) -> Div {
+    pub(super) fn evidence_view(&self, evidence: &Evidence, cx: &mut Context<Self>) -> Div {
         let level = ProofLevel::from_certainty(&evidence.certainty);
         let color = proof_color(level);
         let label = if level == ProofLevel::Unrecognized {
@@ -324,6 +324,7 @@ impl GenealogyApp {
             .flat_map(|(role, list)| list.into_iter().map(move |relative| (role, relative)))
             .filter_map(|(role, relative)| self.link_card(role, relative, cx))
             .collect::<Vec<_>>();
+        let chronicle = self.person_chronicle(person.id, cx);
         let no_events = events.is_empty();
         let no_links = links.is_empty();
         let empty = |text: &'static str| div().text_sm().text_color(rgb(theme::FAINT)).child(text);
@@ -331,6 +332,9 @@ impl GenealogyApp {
             .child(theme::overline("ÉVÉNEMENTS"))
             .children(events)
             .when(no_events, |this| this.child(empty("Aucun événement")))
+            .when(!chronicle.is_empty(), |this| {
+                this.child(theme::overline("LIEUX ET RÉCITS")).children(chronicle)
+            })
             .child(theme::overline("LIENS DE FAMILLE"))
             .children(links)
             .when(no_links, |this| this.child(empty("Aucun lien renseigné")))

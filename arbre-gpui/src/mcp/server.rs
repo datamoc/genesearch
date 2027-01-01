@@ -13,15 +13,16 @@ use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, IntoContents,
-        JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        Tool,
     },
     service::{MaybeSendFuture, RequestContext},
 };
 use serde_json::{Map, Value, json};
 
 use crate::mcp::{
-    approbation, droits, ecriture, edition, filae as filae_tools, filae_jobs, fiches, graphe, rapports,
-    sync_control, tools,
+    approbation, chronique, droits, ecriture, edition, fiches, filae as filae_tools, filae_jobs,
+    graphe, rapports, sync_control, tools,
 };
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
@@ -37,7 +38,7 @@ impl ArbreMcp {
 }
 
 /// Schéma JSON d'entrée d'un outil : objet avec propriétés et requis.
-fn schema(proprietes: Value, requis: &[&str]) -> Arc<Map<String, Value>> {
+pub(crate) fn schema(proprietes: Value, requis: &[&str]) -> Arc<Map<String, Value>> {
     let objet = json!({
         "type": "object",
         "properties": proprietes,
@@ -53,7 +54,7 @@ fn schema_limite() -> Value {
 
 /// Définitions des outils exposés (lecture seule).
 fn definitions() -> Vec<Tool> {
-    vec![
+    let mut outils = vec![
         Tool::new(
             "base_stats",
             "Comptes par table de la base généalogique (personnes, événements, sources…).",
@@ -61,7 +62,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "search_persons",
-            "Recherche de personnes par fragment de nom (prénoms ou nom de famille).",
+            "Recherche de personnes par mots du nom (prénoms ou nom de famille), sans tenir compte des accents, des majuscules ni de l'ordre.",
             schema(
                 json!({
                     "nom": { "type": "string", "maxLength": tools::MAX_TEXT },
@@ -77,7 +78,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "search_full_text",
-            "Recherche plein texte dans l'index FTS5 de la base (personnes, événements, citations).",
+            "Recherche plein texte dans l'index FTS5 de la base (personnes, événements, citations), et dans les lieux et récits.",
             schema(
                 json!({
                     "requete": { "type": "string", "maxLength": tools::MAX_TEXT },
@@ -88,7 +89,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "list_events_at_place",
-            "Événements survenant dans un lieu (fragment de nom de lieu), avec les personnes.",
+            "Événements survenant dans un lieu (mots du nom, sans accents ni majuscules), avec les personnes, du plus ancien au plus récent.",
             schema(
                 json!({
                     "lieu": { "type": "string", "maxLength": tools::MAX_TEXT },
@@ -269,7 +270,10 @@ fn definitions() -> Vec<Tool> {
         Tool::new(
             "rattacher_branche",
             "ÉCRITURE — annule un détachement : rétablit la relation archivée par detacher_branche (affirmation_id), avec son identifiant d'origine donc ses preuves. Nécessite un droit d'écriture de l'agent.",
-            schema(json!({ "affirmation_id": { "type": "integer" } }), &["affirmation_id"]),
+            schema(
+                json!({ "affirmation_id": { "type": "integer" } }),
+                &["affirmation_id"],
+            ),
         ),
         Tool::new(
             "valider_affirmation",
@@ -416,7 +420,10 @@ fn definitions() -> Vec<Tool> {
         Tool::new(
             "annuler_ecriture",
             "ÉCRITURE — annule une suppression, une fusion ou une modification (annulation_id rendu par l'outil, aussi dans le journal) : chaque ligne reprend son état d'avant. Refuse sans rien changer si l'une d'elles a été modifiée depuis. Nécessite un droit d'écriture de l'agent.",
-            schema(json!({ "annulation_id": { "type": "integer" } }), &["annulation_id"]),
+            schema(
+                json!({ "annulation_id": { "type": "integer" } }),
+                &["annulation_id"],
+            ),
         ),
         // ---- Connecteur Filae, lecture locale (phase 3a) ----
         Tool::new(
@@ -432,13 +439,19 @@ fn definitions() -> Vec<Tool> {
         Tool::new(
             "filae_compare_person",
             "Compare une personne liée avec sa fiche Filae distante (réseau, session reprise du coffre Windows). Refuse si une synchronisation tourne dans l'application ou si la session est absente.",
-            schema(json!({ "personne_id": { "type": "integer" } }), &["personne_id"]),
+            schema(
+                json!({ "personne_id": { "type": "integer" } }),
+                &["personne_id"],
+            ),
         ),
         // ---- Synchronisations des connecteurs ----
         Tool::new(
             "sync_state",
             "État local d'une synchronisation (site filae ou geneanet) : machine à états, contrôle suspendu/arrêt demandé, job MCP en cours et progression. Lecture seule.",
-            schema(json!({ "site": { "type": "string", "enum": ["filae", "geneanet"] } }), &["site"]),
+            schema(
+                json!({ "site": { "type": "string", "enum": ["filae", "geneanet"] } }),
+                &["site"],
+            ),
         ),
         Tool::new(
             "sync_control",
@@ -531,11 +544,17 @@ fn definitions() -> Vec<Tool> {
                 &["requete", "resultat"],
             ),
         ),
-    ]
+    ];
+    outils.extend(chronique::definitions());
+    outils
 }
 
 /// Dispatche un appel d'outil vers l'implémentation de lecture seule.
-fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> Result<Value, String> {
+fn dispatch(
+    db_path: &std::path::Path,
+    nom: &str,
+    args: &Option<JsonObject>,
+) -> Result<Value, String> {
     let resultat = match nom {
         "base_stats" => tools::base_stats(db_path, args),
         "search_persons" => tools::search_persons(db_path, args),
@@ -557,11 +576,11 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "bilan_preuves" => rapports::bilan_preuves(db_path, args),
         "verifier_identite" => rapports::verifier_identite(db_path, args),
         "filae_sync_state" => filae_tools::sync_state(db_path, args),
-        "sync_state" => sync_control::site(args)
-            .and_then(|site| sync_control::etat(db_path, site)),
+        "sync_state" => sync_control::site(args).and_then(|site| sync_control::etat(db_path, site)),
         "filae_linked_persons" => filae_tools::linked_persons(db_path, args),
         "filae_compare_person" => filae_tools::compare_person(db_path, args),
         "filae_job_status" => filae_jobs::statut(args),
+        "get_chronique" => chronique::get_chronique(db_path, args),
         autre => return Err(format!("outil inconnu : {autre}")),
     };
     resultat.map_err(|erreur| format!("{erreur:#}"))
@@ -598,8 +617,7 @@ async fn notifier_approbation(
         ))
         .await;
     if let Some(token) = progress_token {
-        let params = rmcp::model::ProgressNotificationParam::new(token, 0.0)
-            .with_message(message);
+        let params = rmcp::model::ProgressNotificationParam::new(token, 0.0).with_message(message);
         let _ = peer
             .send_notification(rmcp::model::ServerNotification::ProgressNotification(
                 rmcp::model::ProgressNotification::new(params),
@@ -611,6 +629,7 @@ async fn notifier_approbation(
 /// Vérifie le droit d'écriture de l'agent pour cet outil ; si absent, demande
 /// une autorisation unique dans l'UI (modale) et l'enregistre.
 /// Retourne Ok(()) si l'action est autorisée, Err(réponse d'erreur) sinon.
+#[allow(clippy::result_large_err)] // The refusal is the answer sent to the agent.
 async fn droit_action(
     db_path: &Path,
     nom: &str,
@@ -661,7 +680,16 @@ async fn reponse_ecriture(
             );
         }
     };
-    if let Err(reponse) = droit_action(db_path, nom, agent, operation.resume(), peer, progress_token).await {
+    if let Err(reponse) = droit_action(
+        db_path,
+        nom,
+        agent,
+        operation.resume(),
+        peer,
+        progress_token,
+    )
+    .await
+    {
         return reponse;
     }
     match ecriture::executer(db_path, &operation) {
@@ -690,7 +718,9 @@ async fn reponse_edition(
             );
         }
     };
-    if let Err(reponse) = droit_action(db_path, nom, agent, edition.resume(), peer, progress_token).await {
+    if let Err(reponse) =
+        droit_action(db_path, nom, agent, edition.resume(), peer, progress_token).await
+    {
         return reponse;
     }
     match edition::executer(db_path, &edition) {
@@ -720,7 +750,16 @@ async fn reponse_job(
             );
         }
     };
-    if let Err(reponse) = droit_action(db_path, nom, agent, demande.resume().to_string(), peer, progress_token).await {
+    if let Err(reponse) = droit_action(
+        db_path,
+        nom,
+        agent,
+        demande.resume().to_string(),
+        peer,
+        progress_token,
+    )
+    .await
+    {
         return reponse;
     }
     match filae_jobs::executer(db_path, &demande) {
@@ -748,19 +787,29 @@ async fn reponse_control(
             );
         }
     };
-    if let Err(reponse) = droit_action(db_path, "sync_control", agent, demande.resume().to_string(), peer, progress_token).await {
+    if let Err(reponse) = droit_action(
+        db_path,
+        "sync_control",
+        agent,
+        demande.resume().to_string(),
+        peer,
+        progress_token,
+    )
+    .await
+    {
         return reponse;
     }
     match sync_control::executer(db_path, &demande) {
         Ok(valeur) => resultat_succes(&valeur),
-        Err(erreur) => CallToolResult::error(format!("contrôle impossible : {erreur:#}").into_contents()),
+        Err(erreur) => {
+            CallToolResult::error(format!("contrôle impossible : {erreur:#}").into_contents())
+        }
     }
 }
 
 impl ServerHandler for ArbreMcp {
     fn get_info(&self) -> ServerConfig {
-        let mut config =
-            ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        let mut config = ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
         config.server_info = Implementation::new("arbre-gpui", env!("CARGO_PKG_VERSION"));
         config.instructions = Some(
             "Outils sur la base généalogique SQLite d'arbre-gpui. \
@@ -780,9 +829,7 @@ impl ServerHandler for ArbreMcp {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, McpError>> + MaybeSendFuture + '_ {
-        let mut resultat = ListToolsResult::default();
-        resultat.tools = definitions();
-        std::future::ready(Ok(resultat))
+        std::future::ready(Ok(ListToolsResult::with_all_items(definitions())))
     }
 
     fn call_tool(
@@ -805,7 +852,9 @@ impl ServerHandler for ArbreMcp {
         async move {
             let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
                 reponse_ecriture(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
-            } else if edition::OUTILS_EDITION.contains(&nom.as_str()) {
+            } else if edition::OUTILS_EDITION.contains(&nom.as_str())
+                || chronique::OUTILS.contains(&nom.as_str())
+            {
                 reponse_edition(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
             } else if filae_jobs::OUTILS_JOBS.contains(&nom.as_str()) {
                 reponse_job(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await

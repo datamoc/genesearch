@@ -7,6 +7,8 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
+use crate::chronicle::Chronicle;
+
 pub type PersonId = i64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +122,7 @@ pub struct Tree {
     parentage_types: HashMap<i64, String>,
     union_details: HashMap<i64, UnionDetails>,
     union_children: HashMap<i64, Vec<PersonId>>,
+    chronicle: Chronicle,
     has_fts: bool,
     pub event_count: usize,
     pub relation_count: usize,
@@ -140,6 +143,7 @@ impl Tree {
             parentage_types: HashMap::new(),
             union_details: HashMap::new(),
             union_children: HashMap::new(),
+            chronicle: Chronicle::default(),
             has_fts: false,
             event_count: 0,
             relation_count: 0,
@@ -275,6 +279,7 @@ impl Tree {
         let parentage_types = load_parentage_types(connection)?;
         let union_details = load_union_details(connection)?;
         let union_children = load_union_children(connection)?;
+        let chronicle = Chronicle::load(connection)?;
         let has_fts = sqlite_object_exists(connection, "recherche_fts")?;
         let default_racine = read_default_racine(connection, &people);
 
@@ -290,6 +295,7 @@ impl Tree {
             parentage_types,
             union_details,
             union_children,
+            chronicle,
             has_fts,
             event_count,
             relation_count,
@@ -313,6 +319,11 @@ impl Tree {
     /// Iterates over all people in ascending identifier order.
     pub fn people(&self) -> impl Iterator<Item = &Person> {
         self.people.values()
+    }
+
+    /// Places with a history and shared stories.
+    pub fn chronicle(&self) -> &Chronicle {
+        &self.chronicle
     }
 
     pub fn sources(&self) -> &[Source] {
@@ -534,7 +545,7 @@ fn build_fts_query(query: &str) -> String {
         .join(" ")
 }
 
-fn sqlite_object_exists(connection: &Connection, name: &str) -> Result<bool> {
+pub(crate) fn sqlite_object_exists(connection: &Connection, name: &str) -> Result<bool> {
     let exists: Option<i64> = connection
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1 LIMIT 1",

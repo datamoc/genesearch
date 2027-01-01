@@ -11,11 +11,12 @@ mod annulation;
 pub mod approbation;
 mod archive_relation;
 pub mod auth;
+pub mod chronique;
 pub mod droits;
 pub mod ecriture;
 pub mod edition;
-pub mod fichier_preuve;
 pub mod fiches;
+pub mod fichier_preuve;
 pub mod filae;
 pub mod filae_jobs;
 pub mod filae_operations;
@@ -81,10 +82,8 @@ mod tests {
 
     #[test]
     fn le_serveur_reste_actif_tant_que_le_handle_est_conserve() {
-        let chemin = std::env::temp_dir().join(format!(
-            "arbre-mcp-mod-test-{}.db",
-            std::process::id()
-        ));
+        let chemin =
+            std::env::temp_dir().join(format!("arbre-mcp-mod-test-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&chemin);
         std::fs::File::create(&chemin).unwrap();
         // Plage disjointe de celle du test HTTP de http.rs (20000..30000).

@@ -35,7 +35,11 @@ fn horodatage() -> String {
     let maintenant = services::SimpleDateTime::now_utc();
     format!(
         "{:04}{:02}{:02}_{:02}{:02}{:02}",
-        maintenant.year, maintenant.month, maintenant.day, maintenant.hour, maintenant.minute,
+        maintenant.year,
+        maintenant.month,
+        maintenant.day,
+        maintenant.hour,
+        maintenant.minute,
         maintenant.second
     )
 }
@@ -65,16 +69,17 @@ fn sauvegarde(db: &Path, outil: &str) -> Result<PathBuf> {
     let dossier = crate::database_folder(db).join("tmp");
     std::fs::create_dir_all(&dossier)
         .with_context(|| format!("création de {}", dossier.display()))?;
-    let stem = db
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("arbre");
+    let stem = db.file_stem().and_then(|s| s.to_str()).unwrap_or("arbre");
     if let Some(recente) = sauvegarde_recente(&dossier, stem) {
         return Ok(recente);
     }
     let destination = dossier.join(format!("{stem}_{}_avant-mcp-{outil}.db", horodatage()));
-    services::backup_database(db, &destination)
-        .with_context(|| format!("sauvegarde avant écriture MCP dans {}", destination.display()))?;
+    services::backup_database(db, &destination).with_context(|| {
+        format!(
+            "sauvegarde avant écriture MCP dans {}",
+            destination.display()
+        )
+    })?;
     Ok(destination)
 }
 
@@ -87,6 +92,12 @@ pub(crate) fn verifier_existence(tx: &rusqlite::Transaction, table: &str, id: i6
         "relations" => "SELECT COUNT(*) FROM relations WHERE id = ?1",
         "sources" => "SELECT COUNT(*) FROM sources WHERE id = ?1",
         "readings" => "SELECT COUNT(*) FROM readings WHERE id = ?1",
+        "places" => "SELECT COUNT(*) FROM places WHERE id = ?1",
+        "stories" => "SELECT COUNT(*) FROM stories WHERE id = ?1",
+        "story_people" => "SELECT COUNT(*) FROM story_people WHERE id = ?1",
+        "story_places" => "SELECT COUNT(*) FROM story_places WHERE id = ?1",
+        "person_places" => "SELECT COUNT(*) FROM person_places WHERE id = ?1",
+        "chronicle_evidence" => "SELECT COUNT(*) FROM chronicle_evidence WHERE id = ?1",
         autre => bail!("table de référence inconnue : {autre}"),
     };
     let compte: i64 = tx.query_row(requete, params![id], |row| row.get(0))?;
@@ -271,10 +282,7 @@ fn executer_journal(
         ],
     )
     .context("écriture de research_log")?;
-    Ok((
-        json!({ "entree_id": tx.last_insert_rowid() }),
-        None,
-    ))
+    Ok((json!({ "entree_id": tx.last_insert_rowid() }), None))
 }
 
 #[cfg(test)]

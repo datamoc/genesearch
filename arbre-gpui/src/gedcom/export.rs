@@ -8,7 +8,9 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::modele::*;
 use super::texte::*;
-use super::{ExportOptions, ExportReport, HEADER, MASKED_NOTE_LABEL, MASKED_PERSON_LABEL, NO_SOURCE_LABEL};
+use super::{
+    ExportOptions, ExportReport, HEADER, MASKED_NOTE_LABEL, MASKED_PERSON_LABEL, NO_SOURCE_LABEL,
+};
 use crate::model::PersonId;
 use crate::privacy::fold;
 use crate::services;
@@ -852,5 +854,3 @@ fn read_root_id(conn: &Connection) -> Option<PersonId> {
         .ok()?;
     raw.trim().parse::<PersonId>().ok()
 }
-
-

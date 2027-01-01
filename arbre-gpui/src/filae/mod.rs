@@ -474,11 +474,7 @@ pub fn compare_linked(
 /// sans date de naissance) : écartée si peut-être vivante (fenêtre de
 /// 111 ans) ou si une note privée le demande. Sans aucune date : écartée.
 pub fn may_be_sent(tree: &Tree, person: PersonId) -> bool {
-    let birth_year = tree
-        .life_dates(person)
-        .0
-        .as_deref()
-        .and_then(extract_year);
+    let birth_year = tree.life_dates(person).0.as_deref().and_then(extract_year);
     if birth_year.is_some_and(|year| year > PRIVATE_BIRTH_YEAR) {
         // Née après 1900 : il faut un décès prouvé de niveau A (acte lu).
         return has_proven_death(tree, person);
@@ -730,7 +726,9 @@ pub fn save_links(path: &Path, links: &[(PersonId, String)]) -> Result<usize> {
     log(
         &tx,
         "appariement en masse",
-        &format!("{written} fiches reliées, {skipped} ignorées (déjà en place ou fiche distante déjà prise)"),
+        &format!(
+            "{written} fiches reliées, {skipped} ignorées (déjà en place ou fiche distante déjà prise)"
+        ),
     )?;
     tx.commit()?;
     Ok(written)
@@ -1008,10 +1006,7 @@ mod tests {
             HashMap::from([(1, ID.to_string()), (2, OTHER.to_string())])
         );
         // Un second passage du même lot n'écrit plus rien.
-        assert_eq!(
-            save_links(&database, &[(2, OTHER.to_string())]).unwrap(),
-            0
-        );
+        assert_eq!(save_links(&database, &[(2, OTHER.to_string())]).unwrap(), 0);
         // Retirer un lien se fait proprement et se journalise.
         delete_link(&database, 2).unwrap();
         assert_eq!(

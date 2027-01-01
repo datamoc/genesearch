@@ -108,5 +108,3 @@ pub(crate) fn certainty_for_quay(quay: &str) -> &'static str {
 pub(crate) fn is_union_kind(kind: &str) -> bool {
     matches!(kind, "époux" | "union")
 }
-
-

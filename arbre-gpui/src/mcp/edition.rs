@@ -20,11 +20,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 use crate::filae::is_protected;
-use crate::mcp::{annulation, archive_relation};
 use crate::mcp::ecriture::{LECTEUR_MCP, executer_en_transaction, verifier_existence};
 use crate::mcp::fusion;
 use crate::mcp::graphe::Graphe;
 use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, tronque};
+use crate::mcp::{annulation, archive_relation, chronique};
 use crate::model::{PersonId, Tree};
 
 pub const OUTILS_EDITION: [&str; 15] = [
@@ -48,21 +48,80 @@ pub const OUTILS_EDITION: [&str; 15] = [
 const PREFIXE_DETACHE: &str = "DÉTACHÉ :";
 
 pub enum Edition {
-    Detacher { cible: Cible, motif: String },
-    Rattacher { affirmation_id: i64 },
-    Valider { affirmation_ids: Vec<i64>, essai: bool },
-    Contrer { affirmation_id: i64, statut: String, motif: String, lecture_id: Option<i64> },
-    RattacherImage { source_id: i64, fichier: String },
-    RemplacerLecture { lecture_id: i64, remplace_id: i64 },
-    Relation { genre: String, a: i64, b: i64 },
-    Personne { prenoms: String, nom: String, sexe: Option<String>, notes: Option<String> },
-    Modifier { id: i64, prenoms: Option<String>, nom: Option<String>, sexe: Option<String>, notes: Option<String> },
-    Evenement { personne_id: i64, genre: String, date: Option<String>, lieu: Option<String>, details: Option<String> },
-    ModifierEvenement { id: i64, genre: Option<String>, date: Option<String>, lieu: Option<String>, details: Option<String> },
-    SupprimerEvenement { id: i64, motif: String },
-    SupprimerPersonne { id: i64, motif: String },
-    Fusion { garde: i64, absorbe: i64, motif: String },
-    Annuler { annulation_id: i64 },
+    Detacher {
+        cible: Cible,
+        motif: String,
+    },
+    Rattacher {
+        affirmation_id: i64,
+    },
+    Valider {
+        affirmation_ids: Vec<i64>,
+        essai: bool,
+    },
+    Contrer {
+        affirmation_id: i64,
+        statut: String,
+        motif: String,
+        lecture_id: Option<i64>,
+    },
+    RattacherImage {
+        source_id: i64,
+        fichier: String,
+    },
+    RemplacerLecture {
+        lecture_id: i64,
+        remplace_id: i64,
+    },
+    Relation {
+        genre: String,
+        a: i64,
+        b: i64,
+    },
+    Personne {
+        prenoms: String,
+        nom: String,
+        sexe: Option<String>,
+        notes: Option<String>,
+    },
+    Modifier {
+        id: i64,
+        prenoms: Option<String>,
+        nom: Option<String>,
+        sexe: Option<String>,
+        notes: Option<String>,
+    },
+    Evenement {
+        personne_id: i64,
+        genre: String,
+        date: Option<String>,
+        lieu: Option<String>,
+        details: Option<String>,
+    },
+    ModifierEvenement {
+        id: i64,
+        genre: Option<String>,
+        date: Option<String>,
+        lieu: Option<String>,
+        details: Option<String>,
+    },
+    SupprimerEvenement {
+        id: i64,
+        motif: String,
+    },
+    SupprimerPersonne {
+        id: i64,
+        motif: String,
+    },
+    Fusion {
+        garde: i64,
+        absorbe: i64,
+        motif: String,
+    },
+    Annuler {
+        annulation_id: i64,
+    },
+    Chronique(chronique::Ecriture),
 }
 
 pub enum Cible {
@@ -72,10 +131,10 @@ pub enum Cible {
 
 fn sexe(args: &Option<JsonObject>) -> Result<Option<String>> {
     let valeur = texte_optionnel(args, "sexe", 1)?;
-    if let Some(s) = &valeur {
-        if !matches!(s.as_str(), "M" | "F" | "U") {
-            bail!("sexe doit valoir M, F ou U");
-        }
+    if let Some(s) = &valeur
+        && !matches!(s.as_str(), "M" | "F" | "U")
+    {
+        bail!("sexe doit valoir M, F ou U");
     }
     Ok(valeur)
 }
@@ -86,11 +145,19 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
         "detacher_branche" => {
             let cible = match entier_optionnel(args, "relation_id")? {
                 Some(id) => Cible::Relation(id),
-                None => Cible::Paire { parent: entier(args, "parent_id")?, enfant: entier(args, "enfant_id")? },
+                None => Cible::Paire {
+                    parent: entier(args, "parent_id")?,
+                    enfant: entier(args, "enfant_id")?,
+                },
             };
-            Ok(Edition::Detacher { cible, motif: texte(args, "motif", 500)? })
+            Ok(Edition::Detacher {
+                cible,
+                motif: texte(args, "motif", 500)?,
+            })
         }
-        "rattacher_branche" => Ok(Edition::Rattacher { affirmation_id: entier(args, "affirmation_id")? }),
+        "rattacher_branche" => Ok(Edition::Rattacher {
+            affirmation_id: entier(args, "affirmation_id")?,
+        }),
         "valider_affirmation" => {
             if args
                 .as_ref()
@@ -116,14 +183,19 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
                 (None, Some(_)) => {
                     bail!("valider_affirmation : affirmation_ids vide ou plus de 100 ids")
                 }
-                _ => bail!("valider_affirmation : exactement un de affirmation_id ou affirmation_ids"),
+                _ => bail!(
+                    "valider_affirmation : exactement un de affirmation_id ou affirmation_ids"
+                ),
             };
             let essai = args
                 .as_ref()
                 .and_then(|a| a.get("essai"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            Ok(Edition::Valider { affirmation_ids: ids, essai })
+            Ok(Edition::Valider {
+                affirmation_ids: ids,
+                essai,
+            })
         }
         "contrer_affirmation" => {
             let statut = texte(args, "statut", 20)?;
@@ -155,7 +227,11 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
             if a == b {
                 bail!("une personne ne peut pas être reliée à elle-même");
             }
-            Ok(Edition::Relation { genre: genre.into(), a, b })
+            Ok(Edition::Relation {
+                genre: genre.into(),
+                a,
+                b,
+            })
         }
         "creer_personne" => Ok(Edition::Personne {
             prenoms: texte(args, "prenoms", 200)?,
@@ -171,8 +247,17 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
                 sexe: sexe(args)?,
                 notes: texte_optionnel(args, "notes", 2000)?,
             };
-            if let Edition::Modifier { prenoms: None, nom: None, sexe: None, notes: None, .. } = edition {
-                bail!("modifier_personne : au moins un champ à changer (prenoms, nom, sexe, notes)");
+            if let Edition::Modifier {
+                prenoms: None,
+                nom: None,
+                sexe: None,
+                notes: None,
+                ..
+            } = edition
+            {
+                bail!(
+                    "modifier_personne : au moins un champ à changer (prenoms, nom, sexe, notes)"
+                );
             }
             Ok(edition)
         }
@@ -191,19 +276,39 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
                 lieu: texte_optionnel(args, "lieu", 300)?,
                 details: texte_optionnel(args, "details", 1000)?,
             };
-            if let Edition::ModifierEvenement { genre: None, date: None, lieu: None, details: None, .. } = edition {
-                bail!("modifier_evenement : au moins un champ à changer (type, date, lieu, details)");
+            if let Edition::ModifierEvenement {
+                genre: None,
+                date: None,
+                lieu: None,
+                details: None,
+                ..
+            } = edition
+            {
+                bail!(
+                    "modifier_evenement : au moins un champ à changer (type, date, lieu, details)"
+                );
             }
             Ok(edition)
         }
-        "supprimer_evenement" => Ok(Edition::SupprimerEvenement { id: entier(args, "id")?, motif: texte(args, "motif", 500)? }),
-        "supprimer_personne" => Ok(Edition::SupprimerPersonne { id: entier(args, "id")?, motif: texte(args, "motif", 500)? }),
+        "supprimer_evenement" => Ok(Edition::SupprimerEvenement {
+            id: entier(args, "id")?,
+            motif: texte(args, "motif", 500)?,
+        }),
+        "supprimer_personne" => Ok(Edition::SupprimerPersonne {
+            id: entier(args, "id")?,
+            motif: texte(args, "motif", 500)?,
+        }),
         "fusionner_personnes" => Ok(Edition::Fusion {
             garde: entier(args, "garde_id")?,
             absorbe: entier(args, "absorbe_id")?,
             motif: texte(args, "motif", 500)?,
         }),
-        "annuler_ecriture" => Ok(Edition::Annuler { annulation_id: entier(args, "annulation_id")? }),
+        "annuler_ecriture" => Ok(Edition::Annuler {
+            annulation_id: entier(args, "annulation_id")?,
+        }),
+        outil if chronique::OUTILS.contains(&outil) => {
+            Ok(Edition::Chronique(chronique::preparer(outil, args)?))
+        }
         autre => bail!("outil d'édition inconnu : {autre}"),
     }
 }
@@ -226,6 +331,7 @@ impl Edition {
             Edition::SupprimerPersonne { .. } => "supprimer_personne",
             Edition::Fusion { .. } => "fusionner_personnes",
             Edition::Annuler { .. } => "annuler_ecriture",
+            Edition::Chronique(ecriture) => ecriture.outil(),
         }
     }
 
@@ -243,6 +349,7 @@ impl Edition {
                 | Edition::Contrer { .. }
                 | Edition::RattacherImage { .. }
                 | Edition::RemplacerLecture { .. }
+                | Edition::Chronique(_)
         )
     }
 
@@ -262,47 +369,106 @@ impl Edition {
     /// Résumé lisible affiché dans la modale d'approbation.
     pub fn resume(&self) -> String {
         match self {
-            Edition::Detacher { cible: Cible::Relation(id), motif } => {
-                format!("Détacher la filiation (relation #{id}) — {}", tronque(motif, 200))
+            Edition::Detacher {
+                cible: Cible::Relation(id),
+                motif,
+            } => {
+                format!(
+                    "Détacher la filiation (relation #{id}) — {}",
+                    tronque(motif, 200)
+                )
             }
-            Edition::Detacher { cible: Cible::Paire { parent, enfant }, motif } => {
-                format!("Détacher la filiation parent #{parent} → enfant #{enfant} — {}", tronque(motif, 200))
+            Edition::Detacher {
+                cible: Cible::Paire { parent, enfant },
+                motif,
+            } => {
+                format!(
+                    "Détacher la filiation parent #{parent} → enfant #{enfant} — {}",
+                    tronque(motif, 200)
+                )
             }
-            Edition::Rattacher { affirmation_id } => format!("Rattacher la branche archivée (affirmation #{affirmation_id})"),
-            Edition::Valider { affirmation_ids, essai } => format!(
+            Edition::Rattacher { affirmation_id } => {
+                format!("Rattacher la branche archivée (affirmation #{affirmation_id})")
+            }
+            Edition::Valider {
+                affirmation_ids,
+                essai,
+            } => format!(
                 "{}Valider {} affirmation(s) : {} (proposed → supported, certitude inchangée)",
                 if *essai { "ESSAI À BLANC — " } else { "" },
                 affirmation_ids.len(),
                 tronque(
-                    &affirmation_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", "),
+                    &affirmation_ids
+                        .iter()
+                        .map(i64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     200
                 )
             ),
-            Edition::Contrer { affirmation_id, statut, motif, lecture_id } => format!(
+            Edition::Contrer {
+                affirmation_id,
+                statut,
+                motif,
+                lecture_id,
+            } => format!(
                 "Contredire l'affirmation #{affirmation_id} (« {statut} »){} — {}",
-                lecture_id.map(|l| format!(" avec la lecture #{l}")).unwrap_or_default(),
+                lecture_id
+                    .map(|l| format!(" avec la lecture #{l}"))
+                    .unwrap_or_default(),
                 tronque(motif, 200)
             ),
             Edition::RattacherImage { source_id, fichier } => {
-                format!("Lier l'image {} à la source #{source_id}", tronque(fichier, 200))
+                format!(
+                    "Lier l'image {} à la source #{source_id}",
+                    tronque(fichier, 200)
+                )
             }
-            Edition::RemplacerLecture { lecture_id, remplace_id } => {
+            Edition::RemplacerLecture {
+                lecture_id,
+                remplace_id,
+            } => {
                 format!("Lecture #{lecture_id} remplace la lecture #{remplace_id}")
             }
-            Edition::Relation { genre, a, b } => format!("Ajouter une relation « {genre} » : #{a} → #{b}"),
-            Edition::Personne { prenoms, nom, .. } => format!("Créer la personne « {prenoms} {nom} »"),
+            Edition::Relation { genre, a, b } => {
+                format!("Ajouter une relation « {genre} » : #{a} → #{b}")
+            }
+            Edition::Personne { prenoms, nom, .. } => {
+                format!("Créer la personne « {prenoms} {nom} »")
+            }
             Edition::Modifier { id, .. } => format!("Modifier la personne #{id}"),
             Edition::ModifierEvenement { id, .. } => format!("Modifier l'événement #{id}"),
-            Edition::SupprimerEvenement { id, motif } => format!("SUPPRIMER l'événement #{id} — {}", tronque(motif, 200)),
-            Edition::SupprimerPersonne { id, motif } => {
-                format!("SUPPRIMER la personne #{id} et ses événements — {}", tronque(motif, 200))
+            Edition::SupprimerEvenement { id, motif } => {
+                format!("SUPPRIMER l'événement #{id} — {}", tronque(motif, 200))
             }
-            Edition::Fusion { garde, absorbe, motif } => {
-                format!("FUSIONNER #{absorbe} dans #{garde} — {}", tronque(motif, 200))
+            Edition::SupprimerPersonne { id, motif } => {
+                format!(
+                    "SUPPRIMER la personne #{id} et ses événements — {}",
+                    tronque(motif, 200)
+                )
+            }
+            Edition::Fusion {
+                garde,
+                absorbe,
+                motif,
+            } => {
+                format!(
+                    "FUSIONNER #{absorbe} dans #{garde} — {}",
+                    tronque(motif, 200)
+                )
             }
             Edition::Annuler { annulation_id } => format!("Annuler l'écriture #{annulation_id}"),
-            Edition::Evenement { personne_id, genre, date, .. } => {
-                format!("Ajouter l'événement « {genre} » ({}) à la personne #{personne_id}", date.as_deref().unwrap_or("sans date"))
+            Edition::Chronique(ecriture) => ecriture.resume(),
+            Edition::Evenement {
+                personne_id,
+                genre,
+                date,
+                ..
+            } => {
+                format!(
+                    "Ajouter l'événement « {genre} » ({}) à la personne #{personne_id}",
+                    date.as_deref().unwrap_or("sans date")
+                )
             }
         }
     }
@@ -312,7 +478,11 @@ impl Edition {
 /// L'essai à blanc d'une validation par lot sort de ce chemin : lecture seule,
 /// aucun verrou, aucune sauvegarde, aucune écriture.
 pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
-    if let Edition::Valider { affirmation_ids, essai: true } = edition {
+    if let Edition::Valider {
+        affirmation_ids,
+        essai: true,
+    } = edition
+    {
         return executer_essai(db, affirmation_ids);
     }
     executer_en_transaction(db, edition.outil(), |tx| {
@@ -323,11 +493,18 @@ pub fn executer(db: &Path, edition: &Edition) -> Result<Value> {
         let (mut resultat, journal) = appliquer_en_protegeant(db, tx, edition)?;
         let id = annulation::enregistrer(tx, edition.outil())?;
         resultat["pour_annuler"] = json!({ "outil": "annuler_ecriture", "annulation_id": id });
-        Ok((resultat, journal.map(|resume| format!("{resume} — annulable (#{id})"))))
+        Ok((
+            resultat,
+            journal.map(|resume| format!("{resume} — annulable (#{id})")),
+        ))
     })
 }
 
-fn appliquer_en_protegeant(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, Option<String>)> {
+fn appliquer_en_protegeant(
+    db: &Path,
+    tx: &Transaction,
+    edition: &Edition,
+) -> Result<(Value, Option<String>)> {
     if !edition.touche_la_vie_privee() {
         return appliquer(db, tx, edition);
     }
@@ -339,13 +516,21 @@ fn appliquer_en_protegeant(db: &Path, tx: &Transaction, edition: &Edition) -> Re
 
 fn protegees(tx: &Transaction) -> Result<BTreeSet<PersonId>> {
     let tree = Tree::from_connection(tx).context("contrôle de la vie privée")?;
-    Ok(tree.people().map(|p| p.id).filter(|&id| is_protected(&tree, id)).collect())
+    Ok(tree
+        .people()
+        .map(|p| p.id)
+        .filter(|&id| is_protected(&tree, id))
+        .collect())
 }
 
 /// Refuse l'édition (donc annule la transaction) si une personne protégée ne
 /// l'est plus. `annuler_ecriture` n'y échappe pas : d'autres éditions ont pu
 /// avoir lieu entre-temps. Lors d'une fusion, la protection doit passer à la fiche gardée.
-fn verifier_protection(avant: &BTreeSet<PersonId>, apres: &BTreeSet<PersonId>, edition: &Edition) -> Result<()> {
+fn verifier_protection(
+    avant: &BTreeSet<PersonId>,
+    apres: &BTreeSet<PersonId>,
+    edition: &Edition,
+) -> Result<()> {
     for &personne in avant {
         let porteur = match edition {
             Edition::Fusion { garde, absorbe, .. } if *absorbe == personne => *garde,
@@ -365,7 +550,9 @@ fn appliquer(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, O
     match edition {
         Edition::Detacher { cible, motif } => detacher(tx, cible, motif),
         Edition::Rattacher { affirmation_id } => rattacher(tx, *affirmation_id),
-        Edition::Valider { affirmation_ids, .. } => {
+        Edition::Valider {
+            affirmation_ids, ..
+        } => {
             // Lot atomique : toute affirmation inéligible annule toute la transaction.
             let mut validees = Vec::new();
             for &id in affirmation_ids {
@@ -375,35 +562,67 @@ fn appliquer(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, O
             let nombre = validees.len();
             Ok((
                 json!({ "validees": validees, "nombre": nombre }),
-                Some(format!("Validation de {nombre} affirmation(s) : proposed → supported")),
+                Some(format!(
+                    "Validation de {nombre} affirmation(s) : proposed → supported"
+                )),
             ))
         }
-        Edition::Contrer { affirmation_id, statut, motif, lecture_id } => {
-            contrer(tx, *affirmation_id, statut, motif, *lecture_id)
-        }
+        Edition::Contrer {
+            affirmation_id,
+            statut,
+            motif,
+            lecture_id,
+        } => contrer(tx, *affirmation_id, statut, motif, *lecture_id),
         Edition::RattacherImage { source_id, fichier } => {
             rattacher_image(db, tx, *source_id, fichier)
         }
-        Edition::RemplacerLecture { lecture_id, remplace_id } => {
-            remplacer_lecture(tx, *lecture_id, *remplace_id)
-        }
+        Edition::RemplacerLecture {
+            lecture_id,
+            remplace_id,
+        } => remplacer_lecture(tx, *lecture_id, *remplace_id),
         Edition::Relation { genre, a, b } => relier(tx, genre, *a, *b),
-        Edition::Personne { prenoms, nom, sexe, notes } => creer(tx, prenoms, nom, sexe, notes),
-        Edition::Modifier { id, prenoms, nom, sexe, notes } => modifier(tx, *id, prenoms, nom, sexe, notes),
-        Edition::Evenement { personne_id, genre, date, lieu, details } => {
-            evenement(tx, *personne_id, genre, date, lieu, details)
-        }
-        Edition::ModifierEvenement { id, genre, date, lieu, details } => {
-            modifier_evenement(tx, *id, genre, date, lieu, details)
-        }
+        Edition::Personne {
+            prenoms,
+            nom,
+            sexe,
+            notes,
+        } => creer(tx, prenoms, nom, sexe, notes),
+        Edition::Modifier {
+            id,
+            prenoms,
+            nom,
+            sexe,
+            notes,
+        } => modifier(tx, *id, prenoms, nom, sexe, notes),
+        Edition::Evenement {
+            personne_id,
+            genre,
+            date,
+            lieu,
+            details,
+        } => evenement(tx, *personne_id, genre, date, lieu, details),
+        Edition::ModifierEvenement {
+            id,
+            genre,
+            date,
+            lieu,
+            details,
+        } => modifier_evenement(tx, *id, genre, date, lieu, details),
         Edition::SupprimerEvenement { id, motif } => fusion::supprimer_evenement(tx, *id, motif),
         Edition::SupprimerPersonne { id, motif } => fusion::supprimer_personne(tx, *id, motif),
-        Edition::Fusion { garde, absorbe, motif } => fusion::fusionner(tx, *garde, *absorbe, motif),
+        Edition::Fusion {
+            garde,
+            absorbe,
+            motif,
+        } => fusion::fusionner(tx, *garde, *absorbe, motif),
+        Edition::Chronique(ecriture) => ecriture.appliquer(db, tx),
         Edition::Annuler { annulation_id } => {
             let (outil, lignes) = annulation::annuler(tx, *annulation_id)?;
             Ok((
                 json!({ "annulation_id": annulation_id, "outil_annule": outil, "lignes_retablies": lignes }),
-                Some(format!("Écriture #{annulation_id} ({outil}) annulée : {lignes} ligne(s) rétablie(s)")),
+                Some(format!(
+                    "Écriture #{annulation_id} ({outil}) annulée : {lignes} ligne(s) rétablie(s)"
+                )),
             ))
         }
     }
@@ -413,7 +632,11 @@ fn detacher(tx: &Transaction, cible: &Cible, motif: &str) -> Result<(Value, Opti
     let ligne = |r: &rusqlite::Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?));
     let trouvee: Option<(i64, i64, i64, String)> = match cible {
         Cible::Relation(id) => tx
-            .query_row("SELECT id, person_a, person_b, kind FROM relations WHERE id = ?1", [id], ligne)
+            .query_row(
+                "SELECT id, person_a, person_b, kind FROM relations WHERE id = ?1",
+                [id],
+                ligne,
+            )
             .optional()?,
         Cible::Paire { parent, enfant } => tx
             .query_row(
@@ -428,14 +651,24 @@ fn detacher(tx: &Transaction, cible: &Cible, motif: &str) -> Result<(Value, Opti
     let graphe = Graphe::charger(tx)?;
     let avant = graphe.ancetres(&[b], 0, None);
     let apres = graphe.ancetres(&[b], 0, Some(relation));
-    let detachees = if genre == "parent" { avant.len() - apres.len() } else { 0 };
+    let detachees = if genre == "parent" {
+        avant.len() - apres.len()
+    } else {
+        0
+    };
     let (nom_a, nom_b): (String, String) = (
-        tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [a], |r| r.get(0))?,
-        tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [b], |r| r.get(0))?,
+        tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [a], |r| {
+            r.get(0)
+        })?,
+        tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [b], |r| {
+            r.get(0)
+        })?,
     );
     let dependances = archive_relation::archiver(tx, relation)?;
     let archive = json!({ "id": relation, "person_a": a, "person_b": b, "kind": genre, "dependances": dependances });
-    let proposition = format!("{PREFIXE_DETACHE} {genre} {nom_a} (#{a}) → {nom_b} (#{b}) retiré de l'arbre (relation #{relation}) — {motif}");
+    let proposition = format!(
+        "{PREFIXE_DETACHE} {genre} {nom_a} (#{a}) → {nom_b} (#{b}) retiré de l'arbre (relation #{relation}) — {motif}"
+    );
     tx.execute(
         "INSERT INTO claims (subject_type, subject_id, proposition, status, certainty, created_by, notes)
          VALUES ('relation', ?1, ?2, 'proposed', NULL, ?3, ?4)",
@@ -451,15 +684,19 @@ fn detacher(tx: &Transaction, cible: &Cible, motif: &str) -> Result<(Value, Opti
             "affirmation_id": affirmation, "personnes_detachees_de_la_lignee": detachees,
             "pour_annuler": { "outil": "rattacher_branche", "affirmation_id": affirmation },
         }),
-        Some(format!("{proposition} — affirmation #{affirmation}, {detachees} personne(s) coupée(s) de la lignée")),
+        Some(format!(
+            "{proposition} — affirmation #{affirmation}, {detachees} personne(s) coupée(s) de la lignée"
+        )),
     ))
 }
 
 fn rattacher(tx: &Transaction, affirmation: i64) -> Result<(Value, Option<String>)> {
     let (proposition, statut, notes): (String, String, Option<String>) = tx
-        .query_row("SELECT proposition, status, notes FROM claims WHERE id = ?1", [affirmation], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .query_row(
+            "SELECT proposition, status, notes FROM claims WHERE id = ?1",
+            [affirmation],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()?
         .context("affirmation introuvable")?;
     if !proposition.starts_with(PREFIXE_DETACHE) {
@@ -475,7 +712,12 @@ fn rattacher(tx: &Transaction, affirmation: i64) -> Result<(Value, Option<String
     let genre = archive["kind"].as_str().context("archive incomplète")?;
     verifier_existence(tx, "persons", a)?;
     verifier_existence(tx, "persons", b)?;
-    if tx.query_row("SELECT COUNT(*) FROM relations WHERE id = ?1", [relation], |r| r.get::<_, i64>(0))? > 0 {
+    if tx.query_row(
+        "SELECT COUNT(*) FROM relations WHERE id = ?1",
+        [relation],
+        |r| r.get::<_, i64>(0),
+    )? > 0
+    {
         bail!("la relation #{relation} existe déjà : rien à rattacher");
     }
     tx.execute(
@@ -483,10 +725,15 @@ fn rattacher(tx: &Transaction, affirmation: i64) -> Result<(Value, Option<String
         params![relation, a, b, genre],
     )?;
     archive_relation::restaurer(tx, &archive["dependances"], relation)?;
-    tx.execute("UPDATE claims SET status = 'rejected' WHERE id = ?1", [affirmation])?;
+    tx.execute(
+        "UPDATE claims SET status = 'rejected' WHERE id = ?1",
+        [affirmation],
+    )?;
     Ok((
         json!({ "relation_id": relation, "type": genre, "personne_a": a, "personne_b": b }),
-        Some(format!("Rattachement : relation #{relation} ({genre} #{a} → #{b}) rétablie, affirmation #{affirmation} écartée")),
+        Some(format!(
+            "Rattachement : relation #{relation} ({genre} #{a} → #{b}) rétablie, affirmation #{affirmation} écartée"
+        )),
     ))
 }
 
@@ -564,7 +811,12 @@ fn eligibilite(conn: &Connection, id: i64) -> Result<Eligibilite> {
             ));
         }
     }
-    Ok(Eligibilite { statut, certitude, lecture, raison })
+    Ok(Eligibilite {
+        statut,
+        certitude,
+        lecture,
+        raison,
+    })
 }
 
 /// Valide une affirmation éligible : proposed → supported, certitude et
@@ -612,11 +864,19 @@ fn executer_essai(db: &Path, ids: &[i64]) -> Result<Value> {
 /// notes. `lecture_id` facultatif lie la lecture qui contredit
 /// (claim_readings, stance « contradicts »). Les archives de détachement
 /// (« DÉTACHÉ : … ») sont protégées : leur sort se règle par rattacher_branche.
-fn contrer(tx: &Transaction, id: i64, statut: &str, motif: &str, lecture_id: Option<i64>) -> Result<(Value, Option<String>)> {
+fn contrer(
+    tx: &Transaction,
+    id: i64,
+    statut: &str,
+    motif: &str,
+    lecture_id: Option<i64>,
+) -> Result<(Value, Option<String>)> {
     let (proposition, actuel): (String, String) = tx
-        .query_row("SELECT proposition, status FROM claims WHERE id = ?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT proposition, status FROM claims WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .optional()?
         .with_context(|| format!("affirmation introuvable : #{id}"))?;
     if proposition.starts_with(PREFIXE_DETACHE) {
@@ -643,13 +903,9 @@ fn contrer(tx: &Transaction, id: i64, statut: &str, motif: &str, lecture_id: Opt
     ))
 }
 
-/// Lie une image à une source en renseignant `sources.local_file` (chemins
-/// relatifs au dossier de la base, séparés par « ; ») : c'est ce que lit le
-/// Mur des actes. Le fichier doit être une image existante **dans le dossier
-/// de la base** — rien n'en sort (portabilité et vie privée). Idempotent :
-/// un fichier déjà lié ne change rien.
-fn rattacher_image(db: &Path, tx: &Transaction, source_id: i64, fichier: &str) -> Result<(Value, Option<String>)> {
-    verifier_existence(tx, "sources", source_id)?;
+/// Chemin d'une image, relatif au dossier de la base. Le fichier doit y exister :
+/// rien ne sort de ce dossier (portabilité et vie privée).
+pub(super) fn image_de_la_base(db: &Path, fichier: &str) -> Result<String> {
     let dossier = std::fs::canonicalize(crate::database_folder(db))
         .context("dossier de la base introuvable")?;
     let candidat = Path::new(fichier);
@@ -672,13 +928,31 @@ fn rattacher_image(db: &Path, tx: &Transaction, source_id: i64, fichier: &str) -
         .unwrap_or("")
         .to_lowercase();
     if !crate::records::IMAGE_EXTENSIONS.contains(&extension.as_str()) {
-        bail!("extension « {extension} » non affichée par le Mur des actes (jpg, jpeg, png, gif, webp, tif)");
+        bail!(
+            "extension « {extension} » non affichée par l'application (jpg, jpeg, png, gif, webp, tif)"
+        );
     }
     let relatif = image
         .strip_prefix(&dossier)
         .context("chemin interne incorrect")?
         .to_string_lossy()
         .replace('\\', "/");
+    Ok(relatif)
+}
+
+/// Lie une image à une source en renseignant `sources.local_file` (chemins
+/// relatifs au dossier de la base, séparés par « ; ») : c'est ce que lit le
+/// Mur des actes. Le fichier doit être une image existante **dans le dossier
+/// de la base** — rien n'en sort (portabilité et vie privée). Idempotent :
+/// un fichier déjà lié ne change rien.
+fn rattacher_image(
+    db: &Path,
+    tx: &Transaction,
+    source_id: i64,
+    fichier: &str,
+) -> Result<(Value, Option<String>)> {
+    verifier_existence(tx, "sources", source_id)?;
+    let relatif = image_de_la_base(db, fichier)?;
     let actuel: Option<String> = tx.query_row(
         "SELECT local_file FROM sources WHERE id = ?1",
         [source_id],
@@ -690,7 +964,10 @@ fn rattacher_image(db: &Path, tx: &Transaction, source_id: i64, fichier: &str) -
         .split(';')
         .any(|p| p.trim() == relatif)
     {
-        return Ok((json!({ "source_id": source_id, "local_file": actuel, "deja_lie": true }), None));
+        return Ok((
+            json!({ "source_id": source_id, "local_file": actuel, "deja_lie": true }),
+            None,
+        ));
     }
     let nouveau = match actuel.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(existant) => format!("{existant};{relatif}"),
@@ -709,7 +986,11 @@ fn rattacher_image(db: &Path, tx: &Transaction, source_id: i64, fichier: &str) -
 /// Signale qu'une lecture corrige une autre : renseigne `readings.supersedes`,
 /// champ que la base connaissait déjà mais que le MCP ne remplissait pas.
 /// Refuse l'auto-référence et les cycles de remplacement.
-fn remplacer_lecture(tx: &Transaction, lecture_id: i64, remplace_id: i64) -> Result<(Value, Option<String>)> {
+fn remplacer_lecture(
+    tx: &Transaction,
+    lecture_id: i64,
+    remplace_id: i64,
+) -> Result<(Value, Option<String>)> {
     verifier_existence(tx, "readings", lecture_id)?;
     verifier_existence(tx, "readings", remplace_id)?;
     if lecture_id == remplace_id {
@@ -719,7 +1000,9 @@ fn remplacer_lecture(tx: &Transaction, lecture_id: i64, remplace_id: i64) -> Res
     let mut vus = BTreeSet::new();
     while let Some(id) = courant {
         if id == lecture_id {
-            bail!("remplacement en cycle : #{remplace_id} est déjà dans la chaîne de #{lecture_id}");
+            bail!(
+                "remplacement en cycle : #{remplace_id} est déjà dans la chaîne de #{lecture_id}"
+            );
         }
         if !vus.insert(id) {
             bail!("chaîne de remplacement cyclique existante autour de #{id}");
@@ -737,7 +1020,9 @@ fn remplacer_lecture(tx: &Transaction, lecture_id: i64, remplace_id: i64) -> Res
     )?;
     Ok((
         json!({ "lecture_id": lecture_id, "remplace_id": remplace_id, "supersedes": remplace_id }),
-        Some(format!("Lecture #{lecture_id} signale qu'elle corrige la lecture #{remplace_id}")),
+        Some(format!(
+            "Lecture #{lecture_id} signale qu'elle corrige la lecture #{remplace_id}"
+        )),
     ))
 }
 
@@ -755,7 +1040,10 @@ fn relier(tx: &Transaction, genre: &str, a: i64, b: i64) -> Result<(Value, Optio
     if genre == "parent" && Graphe::charger(tx)?.ancetres(&[a], 0, None).contains(&b) {
         bail!("cycle refusé : #{b} est déjà un ascendant de #{a}");
     }
-    tx.execute("INSERT INTO relations (person_a, person_b, kind) VALUES (?1, ?2, ?3)", params![a, b, genre])?;
+    tx.execute(
+        "INSERT INTO relations (person_a, person_b, kind) VALUES (?1, ?2, ?3)",
+        params![a, b, genre],
+    )?;
     let relation = tx.last_insert_rowid();
     Ok((
         json!({ "relation_id": relation, "type": genre, "personne_a": a, "personne_b": b,
@@ -764,14 +1052,23 @@ fn relier(tx: &Transaction, genre: &str, a: i64, b: i64) -> Result<(Value, Optio
     ))
 }
 
-fn creer(tx: &Transaction, prenoms: &str, nom: &str, sexe: &Option<String>, notes: &Option<String>) -> Result<(Value, Option<String>)> {
+fn creer(
+    tx: &Transaction,
+    prenoms: &str,
+    nom: &str,
+    sexe: &Option<String>,
+    notes: &Option<String>,
+) -> Result<(Value, Option<String>)> {
     let complet = format!("{prenoms} {}", nom.to_uppercase());
     tx.execute(
         "INSERT INTO persons (full_name, given_names, surname, sex, notes) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![complet, prenoms, nom, sexe, notes],
     )?;
     let id = tx.last_insert_rowid();
-    Ok((json!({ "personne_id": id, "nom_complet": complet }), Some(format!("Personne #{id} créée : {complet}"))))
+    Ok((
+        json!({ "personne_id": id, "nom_complet": complet }),
+        Some(format!("Personne #{id} créée : {complet}")),
+    ))
 }
 
 fn modifier(
@@ -783,17 +1080,23 @@ fn modifier(
     notes: &Option<String>,
 ) -> Result<(Value, Option<String>)> {
     let (ancien, anciens_prenoms, ancien_nom): (String, Option<String>, Option<String>) = tx
-        .query_row("SELECT full_name, given_names, surname FROM persons WHERE id = ?1", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
+        .query_row(
+            "SELECT full_name, given_names, surname FROM persons WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
         .optional()?
         .with_context(|| format!("personne introuvable : #{id}"))?;
     let nouveaux_prenoms = prenoms.clone().or(anciens_prenoms);
     let nouveau_nom = nom.clone().or(ancien_nom);
     let complet = if prenoms.is_some() || nom.is_some() {
-        format!("{} {}", nouveaux_prenoms.as_deref().unwrap_or(""), nouveau_nom.as_deref().unwrap_or("").to_uppercase())
-            .trim()
-            .to_string()
+        format!(
+            "{} {}",
+            nouveaux_prenoms.as_deref().unwrap_or(""),
+            nouveau_nom.as_deref().unwrap_or("").to_uppercase()
+        )
+        .trim()
+        .to_string()
     } else {
         ancien.clone()
     };
@@ -804,7 +1107,9 @@ fn modifier(
     )?;
     Ok((
         json!({ "personne_id": id, "ancien_nom": ancien, "nom_complet": complet }),
-        Some(format!("Personne #{id} modifiée : « {ancien} » → « {complet} »")),
+        Some(format!(
+            "Personne #{id} modifiée : « {ancien} » → « {complet} »"
+        )),
     ))
 }
 
@@ -824,7 +1129,9 @@ fn evenement(
     let id = tx.last_insert_rowid();
     Ok((
         json!({ "evenement_id": id, "personne_id": personne }),
-        Some(format!("Événement #{id} « {genre} » ajouté à la personne #{personne}")),
+        Some(format!(
+            "Événement #{id} « {genre} » ajouté à la personne #{personne}"
+        )),
     ))
 }
 
@@ -842,7 +1149,10 @@ fn modifier_evenement(
              place = COALESCE(?4, place), details = COALESCE(?5, details) WHERE id = ?1",
         params![id, genre, date, lieu, details],
     )?;
-    Ok((json!({ "evenement_id": id }), Some(format!("Événement #{id} modifié"))))
+    Ok((
+        json!({ "evenement_id": id }),
+        Some(format!("Événement #{id} modifié")),
+    ))
 }
 
 #[cfg(test)]

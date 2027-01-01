@@ -37,7 +37,10 @@ fn accorder_puis_verifier_chaque_portee() {
     assert!(!est_autorise(&base.base, "client-mcp", PORTEE_SCRIPTS));
     accorder(&base.base, "client-mcp", &PORTEES_MCP).unwrap();
     for portee in PORTEES_MCP {
-        assert!(est_autorise(&base.base, "client-mcp", portee), "portée {portee}");
+        assert!(
+            est_autorise(&base.base, "client-mcp", portee),
+            "portée {portee}"
+        );
     }
     // La portée scripts n'est pas couverte par une autorisation MCP.
     assert!(!est_autorise(&base.base, "client-mcp", PORTEE_SCRIPTS));

@@ -66,9 +66,10 @@ pub fn preparer(args: &Option<JsonObject>) -> Result<DemandeControl> {
 }
 
 fn job_actif(site: Site) -> bool {
-    jobs().snapshots(site).iter().any(|job| {
-        matches!(job.status, JobStatus::Queued | JobStatus::Running)
-    })
+    jobs()
+        .snapshots(site)
+        .iter()
+        .any(|job| matches!(job.status, JobStatus::Queued | JobStatus::Running))
 }
 
 fn synchro_active(db_path: &Path, site: Site) -> Result<bool> {

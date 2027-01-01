@@ -31,14 +31,20 @@ struct Table {
 impl Table {
     /// `json_object('id', OLD."id", …)` pour un préfixe `OLD.`, `NEW.` ou vide.
     fn json(&self, prefixe: &str) -> String {
-        let paires: Vec<String> =
-            self.colonnes.iter().map(|c| format!("'{c}', {prefixe}\"{c}\"")).collect();
+        let paires: Vec<String> = self
+            .colonnes
+            .iter()
+            .map(|c| format!("'{c}', {prefixe}\"{c}\""))
+            .collect();
         format!("json_object({})", paires.join(", "))
     }
 
     /// Valeurs des colonnes relues dans le JSON passé en `?1`.
     fn valeurs(&self) -> Vec<String> {
-        self.colonnes.iter().map(|c| format!("json_extract(?1, '$.\"{c}\"')")).collect()
+        self.colonnes
+            .iter()
+            .map(|c| format!("json_extract(?1, '$.\"{c}\"')"))
+            .collect()
     }
 }
 
@@ -93,7 +99,12 @@ pub fn enregistrer(tx: &Transaction, outil: &str) -> Result<i64> {
     let changements: Vec<Changement> = tx
         .prepare("SELECT nom, ligne, avant, apres FROM suivi ORDER BY ordre")?
         .query_map([], |r| {
-            Ok(Changement { table: r.get(0)?, ligne: r.get(1)?, avant: r.get(2)?, apres: r.get(3)? })
+            Ok(Changement {
+                table: r.get(0)?,
+                ligne: r.get(1)?,
+                avant: r.get(2)?,
+                apres: r.get(3)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
     tx.execute_batch(
@@ -103,7 +114,11 @@ pub fn enregistrer(tx: &Transaction, outil: &str) -> Result<i64> {
     )?;
     tx.execute(
         "INSERT INTO ecritures_annulables (faite_le, outil, changements) VALUES (?1, ?2, ?3)",
-        params![services::today_iso(), outil, serde_json::to_string(&changements)?],
+        params![
+            services::today_iso(),
+            outil,
+            serde_json::to_string(&changements)?
+        ],
     )?;
     Ok(tx.last_insert_rowid())
 }
@@ -112,9 +127,16 @@ pub fn enregistrer(tx: &Transaction, outil: &str) -> Result<i64> {
 /// nombre de lignes. Toute erreur annule la transaction : jamais à moitié.
 pub fn annuler(tx: &Transaction, id: i64) -> Result<(String, usize)> {
     let connue = tx
-        .query_row("SELECT 1 FROM sqlite_master WHERE name = 'ecritures_annulables'", [], |_| Ok(()))
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE name = 'ecritures_annulables'",
+            [],
+            |_| Ok(()),
+        )
         .optional()?;
-    ensure!(connue.is_some(), "aucune écriture annulable dans cette base");
+    ensure!(
+        connue.is_some(),
+        "aucune écriture annulable dans cette base"
+    );
     let (outil, changements, annulee): (String, String, Option<String>) = tx
         .query_row(
             "SELECT outil, changements, annulee_le FROM ecritures_annulables WHERE id = ?1",
@@ -136,7 +158,10 @@ pub fn annuler(tx: &Transaction, id: i64) -> Result<(String, usize)> {
             .find(|t| t.nom == changement.table)
             .with_context(|| format!("table disparue : {}", changement.table))?;
         let remises = remettre(tx, table, changement).with_context(|| {
-            format!("annulation impossible : {} #{}", changement.table, changement.ligne)
+            format!(
+                "annulation impossible : {} #{}",
+                changement.table, changement.ligne
+            )
         })?;
         ensure!(
             remises == 1,
@@ -168,7 +193,9 @@ fn verifier_liens_filae(tx: &Transaction) -> Result<()> {
         )
         .optional()?;
     if let Some(fiche) = partagee {
-        bail!("annulation refusée : la fiche Filae {fiche} est maintenant reliée à une autre personne");
+        bail!(
+            "annulation refusée : la fiche Filae {fiche} est maintenant reliée à une autre personne"
+        );
     }
     Ok(())
 }

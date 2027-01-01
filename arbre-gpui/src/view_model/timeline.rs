@@ -69,11 +69,8 @@ pub fn timeline(tree: &Tree, id: PersonId) -> Vec<TimelineEntry> {
     entries
 }
 
-/// Counts grouped by normalized name, place, profession and event type.
-
 fn person_sort_name(tree: &Tree, id: PersonId) -> String {
     tree.person(id)
         .map(|person| normalize(&person.full_name))
         .unwrap_or_default()
 }
-

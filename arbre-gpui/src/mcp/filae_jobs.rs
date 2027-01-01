@@ -42,8 +42,8 @@ use crate::connectors::{
 };
 use crate::filae::sync;
 use crate::filae::{Client, SyncProgress};
-use crate::mcp::{fichier_preuve, filae_operations};
 use crate::mcp::tools;
+use crate::mcp::{fichier_preuve, filae_operations};
 
 /// Outils de jobs exposés — ce sont des outils d'ÉCRITURE (droits d'agent).
 pub const OUTILS_JOBS: [&str; 2] = ["filae_job_start", "filae_job_cancel"];
@@ -59,7 +59,10 @@ pub const OPERATIONS: [&str; 4] = [
 /// Paramètres d'un job (le `JobSnapshot` ne porte que le type).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Params {
-    Lot { operation: String, force: bool },
+    Lot {
+        operation: String,
+        force: bool,
+    },
     Envoi {
         personne_id: i64,
         evenement_id: i64,
@@ -108,7 +111,10 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
         "filae_job_start" => {
             let operation = tools::text_arg(args, "operation")?;
             if !OPERATIONS.contains(&operation.as_str()) {
-                bail!("operation inconnue : {operation} (attendu : {})", OPERATIONS.join(", "));
+                bail!(
+                    "operation inconnue : {operation} (attendu : {})",
+                    OPERATIONS.join(", ")
+                );
             }
             if operation == "envoyer_evenement_document" {
                 let personne_id = tools::id_arg(args, "personne_id")?;
@@ -173,7 +179,11 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
                 .unwrap_or(false);
             let resume = format!(
                 "Lot Filae « {operation} »{}",
-                if force { " (forcé, fenêtre 7 jours ignorée)" } else { " (fenêtre 7 jours active)" }
+                if force {
+                    " (forcé, fenêtre 7 jours ignorée)"
+                } else {
+                    " (fenêtre 7 jours active)"
+                }
             );
             Ok(DemandeJob {
                 params: Params::Lot { operation, force },
@@ -204,11 +214,21 @@ pub fn executer(db_path: &Path, demande: &DemandeJob) -> Result<Value> {
             demarrer_worker(db_path.to_path_buf());
             let (operation, force) = match params {
                 Params::Lot { operation, force } => (operation.clone(), *force),
-                Params::Envoi { personne_id, evenement_id, .. } => (
-                    format!("envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"),
+                Params::Envoi {
+                    personne_id,
+                    evenement_id,
+                    ..
+                } => (
+                    format!(
+                        "envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"
+                    ),
                     false,
                 ),
-                Params::Marquage { personne_id, media_guid, .. } => (
+                Params::Marquage {
+                    personne_id,
+                    media_guid,
+                    ..
+                } => (
                     format!("marquer_source (personne #{personne_id}, média {media_guid})"),
                     false,
                 ),
@@ -232,11 +252,21 @@ fn enfiler(params: &Params) -> Result<JobId> {
             format!("{}{}", operation, if *force { " (forcé)" } else { "" }),
             params.clone(),
         ),
-        Params::Envoi { personne_id, evenement_id, .. } => (
-            format!("envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"),
+        Params::Envoi {
+            personne_id,
+            evenement_id,
+            ..
+        } => (
+            format!(
+                "envoyer_evenement_document (personne #{personne_id}, événement #{evenement_id})"
+            ),
             params.clone(),
         ),
-        Params::Marquage { personne_id, media_guid, .. } => (
+        Params::Marquage {
+            personne_id,
+            media_guid,
+            ..
+        } => (
             format!("marquer_source (personne #{personne_id}, média {media_guid})"),
             params.clone(),
         ),
@@ -254,17 +284,19 @@ fn enfiler(params: &Params) -> Result<JobId> {
 
 /// Annule un job en file, ou demande l'arrêt coopératif d'un job en cours.
 fn annuler(job_id: JobId) -> Result<Value> {
-    let snapshot = jobs().get(job_id).with_context(|| format!("job {job_id} inconnu"))?;
+    let snapshot = jobs()
+        .get(job_id)
+        .with_context(|| format!("job {job_id} inconnu"))?;
     match snapshot.status {
         JobStatus::Queued => {
-            jobs()
-                .cancel(job_id)
-                .map_err(|e| anyhow!("{e}"))?;
+            jobs().cancel(job_id).map_err(|e| anyhow!("{e}"))?;
             PARAMS
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&job_id);
-            let snapshot = jobs().get(job_id).context("job introuvable après annulation")?;
+            let snapshot = jobs()
+                .get(job_id)
+                .context("job introuvable après annulation")?;
             Ok(snapshot_json(&snapshot))
         }
         JobStatus::Running => {

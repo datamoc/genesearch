@@ -75,7 +75,10 @@ impl GenealogyApp {
         let destination =
             crate::database_folder(&database).join(format!("{stem}_avant_appariement_{stamp}.db"));
         if let Err(error) = crate::services::backup_database(&database, &destination) {
-            self.filae_tell(format!("Sauvegarde impossible, rien n’a été écrit : {error:#}"), true);
+            self.filae_tell(
+                format!("Sauvegarde impossible, rien n’a été écrit : {error:#}"),
+                true,
+            );
             return;
         }
         match filae::save_links(&database, &selected) {
@@ -84,7 +87,9 @@ impl GenealogyApp {
                 let done: std::collections::HashSet<PersonId> =
                     selected.iter().map(|(person, _)| *person).collect();
                 if let Some(report) = &mut self.filae.match_report {
-                    report.proposals.retain(|proposal| !done.contains(&proposal.person));
+                    report
+                        .proposals
+                        .retain(|proposal| !done.contains(&proposal.person));
                 }
                 self.filae.links = filae::load_links(&database).unwrap_or_default();
                 self.disk_state = crate::services::disk_state(&database);

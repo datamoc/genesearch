@@ -15,6 +15,15 @@ use crate::model::PersonId;
 
 pub const SCHEMA_SQL: &str = include_str!("../data/schema.sql");
 
+/// Places, stories and their proofs, on top of `SCHEMA_SQL`.
+pub const SCHEMA_V0150_SQL: &str = include_str!("../data/schema_v0150.sql");
+
+/// Creates every table of the current schema.
+pub fn apply_schema(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch(SCHEMA_SQL)?;
+    connection.execute_batch(SCHEMA_V0150_SQL)
+}
+
 /// `parametres` is absent from older databases and created when needed.
 pub const REQUIRED_TABLES: [&str; 7] = [
     "persons",
@@ -106,8 +115,7 @@ fn build_empty_database(draft: &Path, path: &Path) -> Result<()> {
     let tx = connection
         .transaction()
         .context("Impossible d’ouvrir la transaction de création")?;
-    tx.execute_batch(SCHEMA_SQL)
-        .context("Impossible d’appliquer schema.sql")?;
+    apply_schema(&tx).context("Impossible d’appliquer le schéma")?;
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
@@ -597,12 +605,18 @@ mod tests {
 
     #[test]
     fn embedded_schema_matches_skill_schema() {
-        let skill_schema = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../recherche-genealogique/scripts/schema.sql");
-        if skill_schema.is_file() {
-            let expected = fs::read_to_string(&skill_schema).expect("read skill schema");
-            let norm = |s: &str| s.replace("\r\n", "\n");
-            assert_eq!(norm(SCHEMA_SQL), norm(&expected));
+        for (name, embedded) in [
+            ("schema.sql", SCHEMA_SQL),
+            ("schema_v0150.sql", SCHEMA_V0150_SQL),
+        ] {
+            let skill_schema = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../recherche-genealogique/scripts")
+                .join(name);
+            if skill_schema.is_file() {
+                let expected = fs::read_to_string(&skill_schema).expect("read skill schema");
+                let norm = |s: &str| s.replace("\r\n", "\n");
+                assert_eq!(norm(embedded), norm(&expected), "{name}");
+            }
         }
         for table in REQUIRED_TABLES.into_iter().chain(["parametres"]) {
             assert!(
@@ -753,7 +767,7 @@ mod tests {
         for invalide in [
             "",
             "2026-12-31",
-            "2026-12-31T10:00:00", // pas de Z
+            "2026-12-31T10:00:00",  // pas de Z
             "2026-13-01T00:00:00Z", // mois invalide
             "2026-12-32T00:00:00Z", // jour invalide
             "2026-12-31T24:00:00Z", // heure invalide

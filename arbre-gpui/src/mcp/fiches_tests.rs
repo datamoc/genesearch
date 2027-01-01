@@ -63,7 +63,13 @@ fn source_enrichie_avec_lectures_affirmations_et_images() {
     assert_eq!(valeur["nb_affirmations"], 1);
     assert_eq!(valeur["nb_images"], 1);
     assert_eq!(valeur["nb_fichiers_locaux"], 2);
-    assert_eq!(valeur["lectures"][1]["personnes_liees"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        valeur["lectures"][1]["personnes_liees"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -73,7 +79,11 @@ fn liste_affirmations_pagine_et_texte_complet() {
     assert_eq!(premiere["total"], 2);
     assert_eq!(premiere["pages"], 2);
     assert_eq!(premiere["affirmations"].as_array().unwrap().len(), 1);
-    let seconde = list_affirmations(&base.0, &args(json!({"page": 2, "limite": 1, "texte_complet": true}))).unwrap();
+    let seconde = list_affirmations(
+        &base.0,
+        &args(json!({"page": 2, "limite": 1, "texte_complet": true})),
+    )
+    .unwrap();
     assert_eq!(seconde["page"], 2);
     assert!(seconde["affirmations"][0].get("notes").is_some());
 }
@@ -90,7 +100,9 @@ fn coherence_returns_contradictions_with_dates() {
                 (102, 2, 'naissance', '1805', 'Metz');",
         )
         .unwrap();
-    let valeur = coherence::controler_coherence(&base.0, &args(json!({"severite": "contradiction"}))).unwrap();
+    let valeur =
+        coherence::controler_coherence(&base.0, &args(json!({"severite": "contradiction"})))
+            .unwrap();
     assert!(valeur["contradictions"].as_u64().unwrap() >= 1);
     let alertes = valeur["alertes"].as_array().unwrap();
     assert!(!alertes.is_empty());

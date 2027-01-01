@@ -81,7 +81,10 @@ impl BaseJetable {
         .unwrap();
         drop(conn);
         let dossier_tmp = std::env::temp_dir().join("tmp");
-        Self { chemin, dossier_tmp }
+        Self {
+            chemin,
+            dossier_tmp,
+        }
     }
 
     fn args(valeur: Value) -> Option<JsonObject> {
@@ -166,7 +169,12 @@ fn execution_lecture_cree_source_lecture_cibles_et_journal() {
     let resultat = executer(&base.chemin, &operation).unwrap();
     assert_eq!(resultat["cibles"], 3);
     assert!(resultat["source_id"].as_i64().unwrap() > 30);
-    assert!(resultat["sauvegarde"].as_str().unwrap().contains("_avant-mcp-enregistrer_lecture.db"));
+    assert!(
+        resultat["sauvegarde"]
+            .as_str()
+            .unwrap()
+            .contains("_avant-mcp-enregistrer_lecture.db")
+    );
     assert_eq!(base.compte("sources"), 2);
     assert_eq!(base.compte("readings"), 2);
     assert_eq!(base.compte("reading_targets"), 3);
@@ -252,7 +260,9 @@ fn une_seule_copie_de_la_base_par_heure() {
     // Une base au nom plus long ne compte pas pour celle-ci.
     let stem = base.chemin.file_stem().unwrap().to_str().unwrap();
     std::fs::create_dir_all(&base.dossier_tmp).unwrap();
-    let etrangere = base.dossier_tmp.join(format!("{stem}_bis_20261231_100000_avant-mcp-x.db"));
+    let etrangere = base
+        .dossier_tmp
+        .join(format!("{stem}_bis_20261231_100000_avant-mcp-x.db"));
     std::fs::write(&etrangere, b"").unwrap();
 
     let premiere = ecrire();
@@ -261,7 +271,9 @@ fn une_seule_copie_de_la_base_par_heure() {
     assert_eq!(base.compte("research_log"), 2);
 
     // Vieillie d'une heure, elle ne suffit plus.
-    let ancienne = base.dossier_tmp.join(format!("{stem}_20261231_100000_avant-mcp-x.db"));
+    let ancienne = base
+        .dossier_tmp
+        .join(format!("{stem}_20261231_100000_avant-mcp-x.db"));
     std::fs::rename(&premiere, &ancienne).unwrap();
     std::fs::File::options()
         .write(true)

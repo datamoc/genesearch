@@ -230,5 +230,3 @@ pub(crate) fn verify_records(records: &[GedNode]) -> Result<()> {
     }
     Ok(())
 }
-
-

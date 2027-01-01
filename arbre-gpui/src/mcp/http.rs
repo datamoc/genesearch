@@ -2,12 +2,7 @@
 //! avec middleware d'authentification par jeton, service streamable rmcp,
 //! arrêt propre. Le thread est détaché de l'UI GPUI.
 
-use std::{
-    net::SocketAddr,
-    path::PathBuf,
-    sync::Arc,
-    thread::JoinHandle,
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, thread::JoinHandle};
 
 use anyhow::{Context, Result};
 use axum::{
@@ -100,8 +95,8 @@ fn servir(
         .build()
         .context("création du runtime tokio du serveur MCP")?;
     runtime.block_on(async move {
-        let listener = tokio::net::TcpListener::from_std(listener)
-            .context("listener tokio du serveur MCP")?;
+        let listener =
+            tokio::net::TcpListener::from_std(listener).context("listener tokio du serveur MCP")?;
         let mut config = StreamableHttpServerConfig::default();
         config.json_response = true;
         let service = StreamableHttpService::new(
@@ -109,12 +104,13 @@ fn servir(
             Arc::new(LocalSessionManager::default()),
             config,
         );
-        let app = Router::new()
-            .fallback_service(service)
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::new(jeton),
-                authentifier,
-            ));
+        let app =
+            Router::new()
+                .fallback_service(service)
+                .layer(axum::middleware::from_fn_with_state(
+                    Arc::new(jeton),
+                    authentifier,
+                ));
         axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = arrêt.await;
@@ -134,7 +130,8 @@ mod tests {
     /// POST JSON-RPC brut sur le serveur de test ; retourne (statut, réponse brute).
     fn post(port: u16, jeton: Option<&str>, session: Option<&str>, corps: &str) -> (u16, String) {
         let mut flux = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        flux.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        flux.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         let mut requete = format!(
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n\
              Accept: application/json, text/event-stream\r\nMCP-Protocol-Version: 2025-06-18\r\n\
@@ -173,10 +170,8 @@ mod tests {
     #[test]
     fn serveur_complet_initialize_puis_outils_puis_appel() {
         // Base jetable minimale.
-        let chemin = std::env::temp_dir().join(format!(
-            "arbre-mcp-http-test-{}.db",
-            std::process::id()
-        ));
+        let chemin =
+            std::env::temp_dir().join(format!("arbre-mcp-http-test-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&chemin);
         {
             let conn = rusqlite::Connection::open(&chemin).unwrap();
@@ -219,16 +214,30 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
         );
         assert_eq!(statut, 200, "tools/list doit réussir : {brut}");
-        assert!(brut.contains("base_stats"), "outil base_stats attendu : {brut}");
+        assert!(
+            brut.contains("base_stats"),
+            "outil base_stats attendu : {brut}"
+        );
         assert!(
             brut.contains("search_persons"),
             "outil search_persons attendu : {brut}"
         );
         for outil in [
-            "get_family", "get_ancestors", "get_descendants", "find_relationship_path",
-            "audit_lignee", "detacher_branche", "rattacher_branche", "ajouter_relation",
-            "creer_personne", "modifier_personne", "ajouter_evenement", "modifier_evenement",
-            "supprimer_evenement", "supprimer_personne", "fusionner_personnes",
+            "get_family",
+            "get_ancestors",
+            "get_descendants",
+            "find_relationship_path",
+            "audit_lignee",
+            "detacher_branche",
+            "rattacher_branche",
+            "ajouter_relation",
+            "creer_personne",
+            "modifier_personne",
+            "ajouter_evenement",
+            "modifier_evenement",
+            "supprimer_evenement",
+            "supprimer_personne",
+            "fusionner_personnes",
             "annuler_ecriture",
         ] {
             assert!(brut.contains(outil), "outil {outil} attendu : {brut}");
@@ -242,7 +251,10 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"base_stats\",\"arguments\":{}}}",
         );
         assert_eq!(statut, 200, "tools/call doit réussir : {brut}");
-        assert!(brut.contains("personnes"), "statistiques attendues : {brut}");
+        assert!(
+            brut.contains("personnes"),
+            "statistiques attendues : {brut}"
+        );
 
         // Parcours du graphe de bout en bout : la base jetable n'a pas de table relations, l'appel doit être refusé proprement.
         let (statut, brut) = post(
@@ -252,7 +264,10 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"get_family\",\"arguments\":{\"id\":99}}}",
         );
         assert_eq!(statut, 200, "tools/call get_family : {brut}");
-        assert!(brut.contains("\"isError\":true"), "appel refusé attendu : {brut}");
+        assert!(
+            brut.contains("\"isError\":true"),
+            "appel refusé attendu : {brut}"
+        );
 
         // Mauvais jeton sur un appel d'outil : 401.
         let (statut, _) = post(

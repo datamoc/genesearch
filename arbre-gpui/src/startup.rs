@@ -9,8 +9,9 @@ use anyhow::{Result, bail};
 
 use crate::{
     config::AppConfig,
-    connectors, filae, mcp, services,
+    connectors, filae, mcp,
     model::{PersonId, Tree},
+    services,
     ui::ViewMode,
 };
 
@@ -33,11 +34,7 @@ pub(crate) struct StartupResult {
     pub(crate) view: Option<ViewMode>,
 }
 
-fn empty_result(
-    config: AppConfig,
-    view: Option<ViewMode>,
-    error: Option<String>,
-) -> StartupResult {
+fn empty_result(config: AppConfig, view: Option<ViewMode>, error: Option<String>) -> StartupResult {
     StartupResult {
         tree: Arc::new(Tree::empty()),
         database: None,
@@ -93,11 +90,7 @@ pub(crate) fn load_startup(request: StartupRequest) -> Result<StartupResult> {
             })
         }
         Err(error) if explicit => Err(error),
-        Err(error) => Ok(empty_result(
-            config,
-            view,
-            Some(format!("{error:#}")),
-        )),
+        Err(error) => Ok(empty_result(config, view, Some(format!("{error:#}")))),
     }
 }
 
@@ -108,7 +101,10 @@ fn recover_and_start_mcp(db: &Path) {
                 let _ = filae::sync::clear_progress(db);
             }
             for site in recovered {
-                eprintln!("Synchronisation {} récupérée après redémarrage", site.label());
+                eprintln!(
+                    "Synchronisation {} récupérée après redémarrage",
+                    site.label()
+                );
             }
         }
         Err(error) => eprintln!("Récupération des synchronisations impossible : {error:#}"),

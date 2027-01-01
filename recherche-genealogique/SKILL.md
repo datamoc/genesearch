@@ -3,7 +3,7 @@ name: recherche-genealogique
 description: Genealogy and family-history research with proof levels (A record read, B notice or tree, C deduction), named sources and human help for hard-to-read records. Use when the user researches ancestors, a person's death, spouse or children, verifies a record or an AI answer that looks unsourced, backs up, imports or rebuilds a family tree (Geneanet, GEDCOM), asks "what do we do today?", wants to prove facts, go back a branch, find missing people, spot patterns in occupations or places, estimate kinship, or look for the heirs of an estate. / Enquête généalogique (état civil, actes, recensements, hypothèques, presse, Léonore, Geneanet, Gallica, archives, arbre, GEDCOM, sauvegarde, preuves, parenté, recherche d'héritiers, succession, dévolution). Répondre dans la langue de l'utilisateur.
 license: MIT
 metadata:
-  version: "0.14.1"
+  version: "0.15.0"
 compatibility: Fonctionne avec tout assistant IA (conversation seule, document partagé, poste de travail). Facultatif - navigateur piloté, exécution de Python 3.8+ (scripts à bibliothèque standard, reportlab pour le PDF).
 ---
 
@@ -88,13 +88,18 @@ Où chercher, par période et par lieu (Paris et ses particularités, Rhône, L�
 
 ## Base SQLite et migrations
 
-- Le schéma courant est **v0.14.0**. À l'ouverture d'une base existante, lis la table
+- Le schéma courant est **v0.15.0** (v0.14.0 plus les lieux et récits). À l'ouverture d'une base existante, lis la table
   `schema_version` (`version`, `applied_at`) et le journal ; ne te fie pas à
   `PRAGMA user_version`, qui n'est pas la référence de version dans ce projet.
 - Les tables historiques `persons`, `events`, `relations`, `sources`, `evidence`,
   `readings`, `claims` et `research_log` restent les tables d'écriture. Les vues
   françaises `personnes`, `unions`, `citations`, etc. sont **en lecture seule**.
   Le modèle détaillé est dans `references/schema-hybride-v0.14.0.md`.
+- Un fait partagé (bataille, pèlerinage), l'histoire d'une maison ou qui l'a
+  habitée va dans les tables de la v0.15.0 (`stories`, `place_details`,
+  `person_places`, `chronicle_evidence`…), pas dans les notes d'une personne :
+  voir `references/schema-v0.15.0.md`. Mêmes niveaux de preuve ; une tradition
+  familiale y est notée C.
 - Avant toute migration : accord de l'utilisateur, agents écrivains arrêtés,
   sauvegarde SQLite vérifiée, puis répétition de toute la chaîne sur une copie.
   Ne lance jamais une migration sur une version inconnue et ne modifie jamais
@@ -145,6 +150,20 @@ N'envoie jamais de données de vivants, de notes privées ou de documents sans
 accord explicite ; ne publie jamais par défaut, même si une documentation
 externe le recommande. La configuration locale `mcp.servers.json` est ignorée
 par Git.
+
+### Avec ou sans l'application arbre-gpui
+
+Teste d'abord si le connecteur répond (`http://127.0.0.1:8765/mcp`), puis choisis une seule voie pour écrire :
+
+| | Application ouverte | Application fermée |
+|---|---|---|
+| Lire la base | outils MCP (`search_persons`, `get_person`, `get_chronique`…) | `genealogie.py analyse`, `fiche_detail.py ID`, `grep_base.py MOTS`, `genealogie.py places` |
+| Écrire | outils MCP seulement : droit de l'agent, sauvegarde, journal, `annuler_ecriture` | `genealogie.py agents … checkout` puis `merge`, ou les scripts du projet |
+| Lieux et récits | `creer_lieu`, `creer_recit`, `relier_chronique`, `prouver_chronique`… | `genealogie.py recits` : `liste`, `lieu`, `recit`, `creer-lieu`, `creer`, `relier`, `prouver`, `illustrer`, `supprimer` |
+| Fusionner ou supprimer une personne, supprimer un événement, annuler | `fusionner_personnes`, `supprimer_personne`, `supprimer_evenement`, `annuler_ecriture` | pas de commande : attends l'application |
+
+- Connecteur ouvert : n'écris pas en SQL, même pour aller vite. S'il échoue ou s'il lui manque une fonction, dis-le à l'utilisateur.
+- Connecteur muet : l'application est fermée. Demande à l'utilisateur de l'ouvrir, ou prends la voie de droite ; ne déduis pas que la base est en panne.
 
 ## Travail à plusieurs agents
 

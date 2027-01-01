@@ -61,12 +61,9 @@ impl GenealogyApp {
         owner: &'static str,
         label: &'static str,
         cx: &mut Context<Self>,
-        job: impl FnOnce(
-                &mut Client,
-                &mut dyn FnMut(&filae::SyncProgress),
-            ) -> Result<T, Failure>
-            + Send
-            + 'static,
+        job: impl FnOnce(&mut Client, &mut dyn FnMut(&filae::SyncProgress)) -> Result<T, Failure>
+        + Send
+        + 'static,
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         if self.filae.busy.is_some() {

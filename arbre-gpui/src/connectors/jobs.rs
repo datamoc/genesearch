@@ -380,8 +380,14 @@ mod tests {
         board.start_next(Site::Filae).expect("start");
         let queued = board.enqueue(Site::Filae, "queued").expect("enqueue");
         assert_eq!(board.cancel_queued(Site::Filae), 1);
-        assert_eq!(board.get(queued).expect("queued").status, JobStatus::Canceled);
-        assert_eq!(board.get(running).expect("running").status, JobStatus::Running);
+        assert_eq!(
+            board.get(queued).expect("queued").status,
+            JobStatus::Canceled
+        );
+        assert_eq!(
+            board.get(running).expect("running").status,
+            JobStatus::Running
+        );
         assert_eq!(board.running(Site::Filae).expect("running").id, running);
         board.finish(running, Ok("ok".to_string())).expect("finish");
     }

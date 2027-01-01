@@ -71,7 +71,7 @@ en lecture seule, avec double opt-in, et les tests ne contactent aucun service r
 
 ## Schéma de la base
 
-Les nouvelles bases sont créées en **v0.14.0**. La table `schema_version` conserve les versions et leurs dates d'application ; `PRAGMA user_version` n'est pas la référence. Les tables historiques restent les tables d'écriture, tandis que les vues `personnes`, `unions`, `citations`, etc. sont en lecture seule. Pour une base ancienne, fais une sauvegarde vérifiée et suis la chaîne de migration documentée dans [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md), après répétition sur une copie.
+Les nouvelles bases sont créées en **v0.15.0** ([lieux et récits](references/schema-v0.15.0.md) ajoutés à la v0.14.0). La table `schema_version` conserve les versions et leurs dates d'application ; `PRAGMA user_version` n'est pas la référence. Les tables historiques restent les tables d'écriture, tandis que les vues `personnes`, `unions`, `citations`, etc. sont en lecture seule. Pour une base ancienne, fais une sauvegarde vérifiée et suis la chaîne de migration documentée dans [`references/schema-hybride-v0.14.0.md`](references/schema-hybride-v0.14.0.md), après répétition sur une copie.
 
 ## Licence
 

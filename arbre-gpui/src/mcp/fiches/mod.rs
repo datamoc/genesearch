@@ -28,11 +28,19 @@ pub(super) fn table_presente(conn: &Connection, table: &str) -> bool {
 
 /// Accepte `id` ou son alias métier, mais jamais les deux à la fois.
 pub(super) fn id_unique(args: &Option<JsonObject>, principal: &str, alias: &str) -> Result<i64> {
-    let premier = args.as_ref().and_then(|a| a.get(principal)).and_then(Value::as_i64);
-    let second = args.as_ref().and_then(|a| a.get(alias)).and_then(Value::as_i64);
+    let premier = args
+        .as_ref()
+        .and_then(|a| a.get(principal))
+        .and_then(Value::as_i64);
+    let second = args
+        .as_ref()
+        .and_then(|a| a.get(alias))
+        .and_then(Value::as_i64);
     match (premier, second) {
         (Some(id), None) | (None, Some(id)) if id > 0 => Ok(id),
-        (Some(_), Some(_)) => bail!("fournir exactement un des deux identifiants : {principal} ou {alias}"),
+        (Some(_), Some(_)) => {
+            bail!("fournir exactement un des deux identifiants : {principal} ou {alias}")
+        }
         _ => bail!("paramètre entier requis : {principal} ou {alias}"),
     }
 }
@@ -132,7 +140,9 @@ fn lectures_affirmation(conn: &Connection, claim_id: i64) -> Result<Vec<Value>> 
         return Ok(Vec::new());
     }
     let liens: Vec<(i64, String, Option<String>)> = conn
-        .prepare("SELECT reading_id, stance, note FROM claim_readings WHERE claim_id = ?1 ORDER BY id")?
+        .prepare(
+            "SELECT reading_id, stance, note FROM claim_readings WHERE claim_id = ?1 ORDER BY id",
+        )?
         .query_map([claim_id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?
@@ -247,10 +257,12 @@ pub fn get_lecture(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
     } else {
         Vec::new()
     };
-    lecture["lectures_remplaçantes"] = json!(remplacantes
-        .into_iter()
-        .map(|id| lecture_json(&conn, id))
-        .collect::<Result<Vec<_>>>()?);
+    lecture["lectures_remplaçantes"] = json!(
+        remplacantes
+            .into_iter()
+            .map(|id| lecture_json(&conn, id))
+            .collect::<Result<Vec<_>>>()?
+    );
     Ok(lecture)
 }
 

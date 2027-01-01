@@ -92,6 +92,8 @@ pub struct GenealogyApp {
     kinship_target: Option<PersonId>,
     kinship_target_pinned: bool,
     selected_place: Option<String>,
+    /// The map frames every town, however far.
+    map_shows_all: bool,
     /// Index in the map's periods; none shows every date.
     map_period: Option<usize>,
     proof_index: crate::view_model::ProofIndex,
@@ -100,6 +102,8 @@ pub struct GenealogyApp {
     records: crate::records::Records,
     records_state: views::RecordsState,
     wall_images: Entity<RetainAllImageCache>,
+    /// Place or story whose page is open.
+    chronicle_open: Option<crate::chronicle::Subject>,
     open_images: Entity<RetainAllImageCache>,
     /// Keyboard shortcuts are received while the focus is inside the window.
     focus: FocusHandle,
@@ -262,9 +266,11 @@ impl GenealogyApp {
             kinship_target_pinned: false,
             selected_place: None,
             map_period: None,
+            map_shows_all: false,
             records,
             records_state: Default::default(),
             wall_images: RetainAllImageCache::new(cx),
+            chronicle_open: None,
             open_images: RetainAllImageCache::new(cx),
             proof_index,
             coherence_alerts,
@@ -294,7 +300,10 @@ impl GenealogyApp {
         };
         let mut codes: Vec<&'static str> = Vec::new();
         for place in crate::view_model::raw_place_counts(&self.tree).keys() {
-            if !matches!(self.geo.locate(place), crate::geo::GeoMatch::NotFound { .. }) {
+            if !matches!(
+                self.geo.locate(place),
+                crate::geo::GeoMatch::NotFound { .. }
+            ) {
                 continue;
             }
             let Some(code) = crate::geo::country_hint(place) else {
@@ -336,8 +345,9 @@ impl GenealogyApp {
                     }
                 }
                 if !added.is_empty() {
-                    app.geo = crate::geo::GeoData::load_default()
-                        .unwrap_or_else(|error| crate::geo::GeoData::unavailable(error.to_string()));
+                    app.geo = crate::geo::GeoData::load_default().unwrap_or_else(|error| {
+                        crate::geo::GeoData::unavailable(error.to_string())
+                    });
                     // La carte est recalculée avec les nouvelles localités.
                     app.map_data = OnceCell::new();
                 }
@@ -345,7 +355,10 @@ impl GenealogyApp {
                 app.geo_download_note = Some(if failed.is_empty() {
                     format!("GeoNames : {} ajouté(s) à la carte.", added.join(", "))
                 } else if added.is_empty() {
-                    format!("GeoNames : téléchargement impossible ({}).", failed.join(" ; "))
+                    format!(
+                        "GeoNames : téléchargement impossible ({}).",
+                        failed.join(" ; ")
+                    )
                 } else {
                     format!(
                         "GeoNames : {} ajouté(s) ; échecs : {}.",

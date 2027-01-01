@@ -6,7 +6,11 @@ use serde_json::json;
 use super::*;
 use crate::mcp::graphe::tests::{BaseGraphe, args};
 
-fn jouer(base: &BaseGraphe, outil: fn(&Path, &Option<JsonObject>) -> Result<Value>, valeur: Value) -> Result<Value> {
+fn jouer(
+    base: &BaseGraphe,
+    outil: fn(&Path, &Option<JsonObject>) -> Result<Value>,
+    valeur: Value,
+) -> Result<Value> {
     outil(&base.0, &args(valeur))
 }
 
@@ -39,7 +43,12 @@ fn list_affirmations_filtre_et_compte() {
     let source = jouer(&base, list_affirmations, json!({"source_id": 1})).unwrap();
     assert_eq!(source["total"], 1);
     assert_eq!(source["affirmations"][0]["id"], 1);
-    let agent = jouer(&base, list_affirmations, json!({"agent": "MCP (approuvé dans arbre-gpui)"})).unwrap();
+    let agent = jouer(
+        &base,
+        list_affirmations,
+        json!({"agent": "MCP (approuvé dans arbre-gpui)"}),
+    )
+    .unwrap();
     assert_eq!(agent["total"], 2);
     assert!(jouer(&base, list_affirmations, json!({"statut": "invalide"})).is_err());
     assert!(jouer(&base, list_affirmations, json!({"certitude": "D"})).is_err());
@@ -79,19 +88,56 @@ fn verifier_identite_recoupe_les_deux_fiches() {
                 (6, 'décès', '1760', 'Nancy', NULL);",
         )
         .unwrap();
-    let r = jouer(&base, verifier_identite, json!({"personne_a": 1, "personne_b": 6})).unwrap();
+    let r = jouer(
+        &base,
+        verifier_identite,
+        json!({"personne_a": 1, "personne_b": 6}),
+    )
+    .unwrap();
     // Naissance date + lieu, décès date et profession commune concordent ;
     // décès lieu diverge (Metz vs Nancy). Aucune conclusion n'est rendue.
     assert_eq!(r["a_conclure"], false);
     let indices = r["indices"].as_array().unwrap();
     assert_eq!(indices.len(), 5);
-    assert_eq!(indices.iter().filter(|i| i["concordant"] == true).count(), 4);
-    assert!(indices.iter().any(|i| i["element"] == "décès lieu" && i["concordant"] == false));
+    assert_eq!(
+        indices.iter().filter(|i| i["concordant"] == true).count(),
+        4
+    );
+    assert!(
+        indices
+            .iter()
+            .any(|i| i["element"] == "décès lieu" && i["concordant"] == false)
+    );
     assert_eq!(r["personne_a"]["nom"], "Enfant TEST");
-    assert!(jouer(&base, verifier_identite, json!({"personne_a": 1, "personne_b": 1})).is_err());
-    assert!(jouer(&base, verifier_identite, json!({"personne_a": 1, "personne_b": 999})).is_err());
+    assert!(
+        jouer(
+            &base,
+            verifier_identite,
+            json!({"personne_a": 1, "personne_b": 1})
+        )
+        .is_err()
+    );
+    assert!(
+        jouer(
+            &base,
+            verifier_identite,
+            json!({"personne_a": 1, "personne_b": 999})
+        )
+        .is_err()
+    );
     // 1 et 7 : naissance date et lieu sont connues des deux côtés, divergentes.
-    let r = jouer(&base, verifier_identite, json!({"personne_a": 1, "personne_b": 7})).unwrap();
+    let r = jouer(
+        &base,
+        verifier_identite,
+        json!({"personne_a": 1, "personne_b": 7}),
+    )
+    .unwrap();
     assert_eq!(r["indices"].as_array().unwrap().len(), 2);
-    assert!(r["indices"].as_array().unwrap().iter().all(|i| i["concordant"] == false));
+    assert!(
+        r["indices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["concordant"] == false)
+    );
 }

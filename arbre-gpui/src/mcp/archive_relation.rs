@@ -64,8 +64,15 @@ pub fn archiver(tx: &Transaction, relation: i64) -> Result<Value> {
         if colonnes(tx, table)?.is_empty() {
             continue;
         }
-        let ids = identifiants(tx, &format!("SELECT id FROM {table} WHERE {colonne} = ?1"), relation)?;
-        tx.execute(&format!("UPDATE {table} SET {colonne} = NULL WHERE {colonne} = ?1"), [relation])?;
+        let ids = identifiants(
+            tx,
+            &format!("SELECT id FROM {table} WHERE {colonne} = ?1"),
+            relation,
+        )?;
+        tx.execute(
+            &format!("UPDATE {table} SET {colonne} = NULL WHERE {colonne} = ?1"),
+            [relation],
+        )?;
         deliees.insert(format!("{table}.{colonne}"), json!(ids));
     }
     let mut copiees = Map::new();
@@ -75,7 +82,10 @@ pub fn archiver(tx: &Transaction, relation: i64) -> Result<Value> {
             continue;
         }
         let lignes: Vec<Value> = tx
-            .prepare(&format!("SELECT {} FROM {table} WHERE {colonne} = ?1", noms.join(", ")))?
+            .prepare(&format!(
+                "SELECT {} FROM {table} WHERE {colonne} = ?1",
+                noms.join(", ")
+            ))?
             .query_map([relation], |r| {
                 let mut ligne = Map::new();
                 for (i, nom) in noms.iter().enumerate() {
@@ -84,7 +94,10 @@ pub fn archiver(tx: &Transaction, relation: i64) -> Result<Value> {
                 Ok(Value::Object(ligne))
             })?
             .collect::<rusqlite::Result<_>>()?;
-        tx.execute(&format!("DELETE FROM {table} WHERE {colonne} = ?1"), [relation])?;
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE {colonne} = ?1"),
+            [relation],
+        )?;
         copiees.insert(format!("{table}.{colonne}"), json!(lignes));
     }
     // `claims` n'a pas de clé étrangère : un numéro négatif garde la trace du
@@ -105,7 +118,12 @@ pub fn archiver(tx: &Transaction, relation: i64) -> Result<Value> {
 /// archives d'avant cette fonction n'ont rien à restaurer.
 pub fn restaurer(tx: &Transaction, archive: &Value, relation: i64) -> Result<()> {
     let ids = |valeur: &Value| -> Vec<i64> {
-        valeur.as_array().into_iter().flatten().filter_map(Value::as_i64).collect()
+        valeur
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .collect()
     };
     for (table, colonne) in DELIEES {
         for id in ids(&archive["deliees"][format!("{table}.{colonne}")]) {
@@ -121,16 +139,28 @@ pub fn restaurer(tx: &Transaction, archive: &Value, relation: i64) -> Result<()>
             let mut ligne = ligne.as_object().context("archive illisible")?.clone();
             ligne.insert(colonne.to_string(), json!(relation));
             if table == "reading_targets" {
-                let genre = if colonne == "relation_id" { "relation" } else { "union" };
-                ligne.insert("target_key".to_string(), json!(format!("{genre}:{relation}")));
+                let genre = if colonne == "relation_id" {
+                    "relation"
+                } else {
+                    "union"
+                };
+                ligne.insert(
+                    "target_key".to_string(),
+                    json!(format!("{genre}:{relation}")),
+                );
                 ligne.remove("id"); // référencé nulle part, peut avoir été repris
             }
             // Seuls des noms de colonnes lus dans le schéma entrent dans la requête.
-            let noms: Vec<String> =
-                colonnes(tx, table)?.into_iter().filter(|nom| ligne.contains_key(nom)).collect();
+            let noms: Vec<String> = colonnes(tx, table)?
+                .into_iter()
+                .filter(|nom| ligne.contains_key(nom))
+                .collect();
             let marques = vec!["?"; noms.len()].join(", ");
             tx.execute(
-                &format!("INSERT OR IGNORE INTO {table} ({}) VALUES ({marques})", noms.join(", ")),
+                &format!(
+                    "INSERT OR IGNORE INTO {table} ({}) VALUES ({marques})",
+                    noms.join(", ")
+                ),
                 params_from_iter(noms.iter().map(|nom| en_sql(&ligne[nom]))),
             )?;
         }

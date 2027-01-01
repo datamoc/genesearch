@@ -85,9 +85,7 @@ pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
                 .person(parent.person_id)
                 .and_then(|person| person.sex.as_deref())
                 .map(str::trim);
-            let est_mere = sexe
-                .map(|s| s.eq_ignore_ascii_case("f"))
-                .unwrap_or(false);
+            let est_mere = sexe.map(|s| s.eq_ignore_ascii_case("f")).unwrap_or(false);
             let sexe_connu = sexe.map(|s| !s.is_empty()).unwrap_or(false);
             let delai_posthume = if est_mere { 0 } else { 1 };
             let parent_events = tree.events(parent.person_id);
@@ -102,9 +100,7 @@ pub fn coherence_alerts(tree: &Tree) -> Vec<CoherenceAlert> {
                         continue;
                     };
                     match normalize(&parent_event.kind).as_str() {
-                        "deces" | "death" | "deat"
-                            if child_year > parent_year + delai_posthume =>
-                        {
+                        "deces" | "death" | "deat" if child_year > parent_year + delai_posthume => {
                             let qualite = match (est_mere, sexe_connu) {
                                 (true, _) => "sa mère",
                                 (false, true) => "son père",
@@ -295,4 +291,3 @@ fn gedcom_month(month: &str) -> Option<u8> {
         _ => None,
     }
 }
-

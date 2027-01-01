@@ -237,4 +237,3 @@ fn avuncular_label(base: &str, removal: usize) -> String {
         format!("{base} (éloignement {removal})")
     }
 }
-

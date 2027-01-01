@@ -47,7 +47,9 @@ use crate::{
     services::now_iso,
 };
 
-use super::{BatchReport, Client, Failure, SyncProgress, compare_linked, load_links, may_be_sent, read_sheet};
+use super::{
+    BatchReport, Client, Failure, SyncProgress, compare_linked, load_links, may_be_sent, read_sheet,
+};
 
 /// One document attached to a person of the online tree, as captured from a
 /// real `tree/media/by-person` response on 2026-12-31 (scripts/filae-api.md §4.6).
@@ -117,24 +119,29 @@ pub fn sync_tree(
     save_path(&session, db_path)?;
 
     let mut stopped: Option<String> = None;
-    let mut report = compare_linked(&tree, &links, |id| {
-        if stopped.is_some() {
-            // The session is dead: fail fast without touching the network.
-            return Err(Failure::SignedOut);
-        }
-        match read_sheet(client, id) {
-            Ok(sheet) => Ok(sheet),
-            Err(failure) => {
-                if matches!(
-                    failure,
-                    Failure::Stopped(_) | Failure::SignedOut | Failure::Control(_)
-                ) {
-                    stopped = Some(failure.to_string());
-                }
-                Err(failure)
+    let mut report = compare_linked(
+        &tree,
+        &links,
+        |id| {
+            if stopped.is_some() {
+                // The session is dead: fail fast without touching the network.
+                return Err(Failure::SignedOut);
             }
-        }
-    }, progress);
+            match read_sheet(client, id) {
+                Ok(sheet) => Ok(sheet),
+                Err(failure) => {
+                    if matches!(
+                        failure,
+                        Failure::Stopped(_) | Failure::SignedOut | Failure::Control(_)
+                    ) {
+                        stopped = Some(failure.to_string());
+                    }
+                    Err(failure)
+                }
+            }
+        },
+        progress,
+    );
     report.recents = recents;
     // Horodatage des fiches lues avec succès — y compris si la session
     // s'est arrêtée ensuite : les personnes non lues seront reprises au
@@ -251,11 +258,11 @@ pub fn sync_documents(
                     }
                 };
                 // Unicité, couche 2 : page ou acte déjà connu — ne pas télécharger.
-                if let Some(resolved) = &resolved {
-                    if identity_known(db_path, &document, resolved)? {
-                        report.already += 1;
-                        break 'document;
-                    }
+                if let Some(resolved) = &resolved
+                    && identity_known(db_path, &document, resolved)?
+                {
+                    report.already += 1;
+                    break 'document;
                 }
                 let transferred = match &resolved {
                     Some(resolved) => client.get_act_image(&resolved.image),
@@ -325,20 +332,22 @@ use progression::{filtrer_recents, marquer_fait};
 
 pub use envoi::send_document;
 pub use media::{marquer_source, send_event_and_document};
-pub use progression::{clear_progress, documents_folder, load_progress, save_progress, VUE_PREFIX, DOCS_PREFIX};
+pub use progression::{
+    DOCS_PREFIX, VUE_PREFIX, clear_progress, documents_folder, load_progress, save_progress,
+};
 
 // Ré-exports réservés aux tests (sync_tests.rs utilisait le module monolithique
 // via `use super::*`) : helpers des sous-modules restés privés.
 #[cfg(test)]
 pub(crate) use crate::filae::Line;
 #[cfg(test)]
-pub(crate) use rusqlite::Connection;
-#[cfg(test)]
 pub(crate) use envoi::file_name;
 #[cfg(test)]
 pub(crate) use media::{MediaFilae, filae_has_image, lire_media, mark_media_source};
 #[cfg(test)]
 pub(crate) use progression::est_frais;
+#[cfg(test)]
+pub(crate) use rusqlite::Connection;
 
 #[cfg(test)]
 #[path = "../sync_tests.rs"]

@@ -91,7 +91,12 @@ impl GenealogyApp {
         );
     }
 
-    pub(super) fn filae_copy_here(&mut self, line: &Line, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn filae_copy_here(
+        &mut self,
+        line: &Line,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (Some(database), Some((person, sheet))) = (&self.database_path, &self.filae.sheet)
         else {
             return;
@@ -158,7 +163,12 @@ impl GenealogyApp {
 
     /// Envoie le document choisi : avec la valeur de l'événement quand un
     /// changement est en attente, seul lié à l'événement distant sinon.
-    pub(super) fn filae_send_document(&mut self, path: PathBuf, target: SendTarget, cx: &mut Context<Self>) {
+    pub(super) fn filae_send_document(
+        &mut self,
+        path: PathBuf,
+        target: SendTarget,
+        cx: &mut Context<Self>,
+    ) {
         let Some(database) = self.database_path.clone() else {
             return;
         };
@@ -206,14 +216,7 @@ impl GenealogyApp {
                         let tree = Tree::load(&database)
                             .map_err(|error| Failure::Other(format!("{error:#}")))?;
                         filae::sync::send_document(
-                            client,
-                            &database,
-                            &tree,
-                            person,
-                            &remote_id,
-                            &path,
-                            event_id,
-                            false,
+                            client, &database, &tree, person, &remote_id, &path, event_id, false,
                         )
                         .map_err(|error| Failure::Other(format!("{error:#}")))
                     },

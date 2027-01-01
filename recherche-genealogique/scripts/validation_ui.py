@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local interface to validate proofs (in the browser, on this machine only).
 
-Usage: python validation_ui.py <db> [--racine "Name or no."] [--port 8765] [--lecteur "First name"].
+Usage: python validation_ui.py <db> [--racine "Name or no."] [--port 8766] [--lecteur "First name"].
 Run with --help for the full text in the chosen language. The server listens on 127.0.0.1 only and
 requires a random token (shown at launch); data never leaves the machine. Standard library only.
 """
@@ -40,6 +40,8 @@ def render_page(reader):
     texts_json = json.dumps(texts, ensure_ascii=False).replace("</", "<\\/")
     return (PAGE.replace("__LANG__", i18n.current()).replace("__TITLE__", html.escape(texts["title"]))
             .replace("__I18N__", texts_json).replace("__LECTEUR__", json.dumps(reader)))
+DEFAULT_PORT = 8766
+
 PAGE = r"""<!doctype html><html lang="__LANG__"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>__TITLE__</title>
 <style>
@@ -227,6 +229,24 @@ def make_handler(db_path, token, default_root, default_reader):
     return Handler
 
 
+class LocalServer(ThreadingHTTPServer):
+    # On Windows, address reuse would let two programs share one port.
+    allow_reuse_address = sys.platform != "win32"
+
+
+def open_server(port, handler):
+    """Serve on `port`, or on 8766 or any free port when none was asked for.
+
+    8765 is not used: the connector of arbre-gpui listens there.
+    """
+    if port is not None:
+        return LocalServer(("127.0.0.1", int(port)), handler)
+    try:
+        return LocalServer(("127.0.0.1", DEFAULT_PORT), handler)
+    except OSError:
+        return LocalServer(("127.0.0.1", 0), handler)
+
+
 def main():
     args = i18n.init(sys.argv[1:])
     if not args or args[0] in ("-h", "--help"):
@@ -241,10 +261,12 @@ def main():
             return v
         return default
 
-    root, port, reader = opt("--racine"), int(opt("--port", "8765")), opt("--lecteur", "")
+    root, port, reader = opt("--racine"), opt("--port"), opt("--lecteur", "")
     db_path = args[0]
     token = secrets.token_urlsafe(16)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(db_path, token, root, reader))
+    handler = make_handler(db_path, token, root, reader)
+    server = open_server(port, handler)
+    port = server.server_address[1]
     url = f"http://127.0.0.1:{port}/?t={token}" + (f"&racine={root}" if root else "")
     print(tr("ui.launch", url=url), flush=True)
     if "--no-browser" not in args:

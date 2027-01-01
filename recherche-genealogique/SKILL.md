@@ -29,6 +29,13 @@ Les scripts parlent français, anglais et allemand : ajoute `--lang fr|en|de` (o
 
    Un arbre en ligne nommé **qui cite une source vérifiable** (registre, cote, livre, transcription) peut étayer **B**, mais ne devient jamais **A** sans lecture de la pièce originale. Plusieurs arbres en ligne **sans source citée** qui convergent (souvent par copie mutuelle) comptent pour **une seule allégation** et restent de niveau **C** (piste à vérifier), pas **B**. La **tradition familiale** se consigne comme piste à recouper dans le journal ou les notes, pas comme preuve A/B autonome ; une notice secondaire nommée qui la rapporte peut, elle, être **B**. La connaissance directe de l'utilisateur (ou d'un proche vivant) sur ses propres parents et grands-parents compte comme **B**, sauf contradiction.
 
+   **Exception possible pour les personnes vivantes.** Pour un lien dont l'enfant est vivant (ou l'était au moment où l'utilisateur l'a connu), l'utilisateur peut décider que son attestation directe vaut **A**, sans qu'aucun acte soit lu ni versé : c'est ce qui évite de réclamer une pièce d'identité, un livret de famille ou un acte récent. Conditions :
+   - l'utilisateur est une des personnes du lien, leur parent, enfant, conjoint ou petit-enfant, et il confirme **nommément** chaque filiation (parent → enfant) en réponse à une question explicite ; un silence ou un accord général ne suffit pas ;
+   - c'est **lui** qui fixe le niveau A ; l'agent peut le proposer, jamais l'appliquer d'office (sans décision, le lien reste **B**) ;
+   - la preuve est enregistrée comme « attestation directe de [qui], [date] », avec la mention que **l'acte n'a pas été vu** : ne la présente jamais comme un acte lu, y compris dans un rapport ;
+   - l'exception s'arrête aux liens connus personnellement, en pratique jusqu'aux grands-parents de l'utilisateur ; elle ne couvre ni une tradition familiale, ni un arbre en ligne, ni les dates et lieux non confirmés ;
+   - une contradiction (acte, second témoin) la fait tomber à **C** jusqu'à résolution ; les règles de confidentialité des vivants (règle 7) restent entières.
+
    Des sources qui se recopient (Wikipédia, Wikidata, notices reprenant la même étude) comptent pour **une seule** source. Deux notices concordantes ne valent pas deux preuves.
 
    Pour chaque **lien parent-enfant**, pose deux questions : *(1) l'acte dit-il que X est l'enfant de Y ? (2) ce X est-il bien notre X, et non un homonyme ?* Le niveau du lien est celui de la réponse la plus faible. Précise si le lien est **biologique ou adoptif**. Tant qu'un maillon reste de niveau **C** (ou repose sur un conflit non expliqué), **tout ce qui se trouve au-dessus est non prouvé**, même si ses propres actes sont excellents.

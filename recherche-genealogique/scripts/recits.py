@@ -12,7 +12,7 @@ import sqlite3
 import sys
 import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).parent))
 import i18n  # noqa: E402
@@ -203,6 +203,10 @@ def prove(conn, args):
 def illustrate(conn, args):
     need(conn, ELEMENTS[args.element][0], args.id)
     folder = Path(args.db).resolve().parent
+    # Checked as text first: opening a network path would already connect to it.
+    asked = PureWindowsPath(args.fichier)
+    if asked.drive or asked.root or ".." in asked.parts:
+        refuse("err_image", file=args.fichier)
     image = (folder / args.fichier).resolve()
     if folder not in image.parents or not image.is_file() or image.suffix.lower() not in IMAGES:
         refuse("err_image", file=args.fichier)

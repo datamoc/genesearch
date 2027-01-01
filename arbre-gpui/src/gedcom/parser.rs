@@ -153,6 +153,10 @@ impl<'a> Iterator for GedLineIter<'a> {
     }
 }
 
+/// Deepest level of the GEDCOM standard. Records are read recursively: without
+/// a limit, a crafted file would exhaust the stack.
+const MAX_LEVEL: i32 = 99;
+
 fn parse_line(line: &str) -> Option<(i32, Option<String>, &str, &str)> {
     let mut parts = line.splitn(2, char::is_whitespace);
     let level_str = parts.next()?;
@@ -160,6 +164,9 @@ fn parse_line(line: &str) -> Option<(i32, Option<String>, &str, &str)> {
         return None;
     }
     let level: i32 = level_str.parse().ok()?;
+    if level > MAX_LEVEL {
+        return None;
+    }
     let mut rest = parts.next()?.trim_start();
     if rest.is_empty() {
         return None;
@@ -172,17 +179,12 @@ fn parse_line(line: &str) -> Option<(i32, Option<String>, &str, &str)> {
     } else {
         None
     };
-    let tag_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let tag = &rest[..tag_end];
+    // The separator can take several bytes, such as a no-break space.
+    let (tag, value) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return None;
     }
-    let value = if tag_end < rest.len() {
-        rest[tag_end + 1..].trim_end()
-    } else {
-        ""
-    };
-    Some((level, xref, tag, value))
+    Some((level, xref, tag, value.trim_end()))
 }
 
 pub(crate) fn is_pointer(value: &str) -> bool {

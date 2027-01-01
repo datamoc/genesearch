@@ -180,3 +180,17 @@ fn import_merge_creates_backup_before_writing() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_crafted_file_neither_panics_nor_exhausts_the_stack() {
+    // A no-break space takes two bytes: it must not be cut in the middle.
+    let (records, _) = parse_records("0 @I1@ INDI\n1 NAME\u{a0}Paul /EXEMPLE/\n");
+    assert_eq!(records[0].children[0].value, "Paul /EXEMPLE/");
+
+    let deep = (0..50_000)
+        .map(|level| format!("{level} NOTE x\n"))
+        .collect::<String>();
+    let (records, warnings) = parse_records(&deep);
+    assert_eq!(records.len(), 1);
+    assert_eq!(warnings.len(), 50_000 - 100);
+}

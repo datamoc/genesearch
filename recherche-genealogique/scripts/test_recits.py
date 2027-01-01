@@ -108,6 +108,7 @@ class RecitsTest(unittest.TestCase):
             ["prouver", "recit", 1, "--affirmation", "x", "--certitude", "A", "--source", 1],
             ["prouver", "recit", 1, "--affirmation", "x", "--certitude", "B"],
             ["illustrer", "lieu", 2, "--fichier", "../outside.jpg"],
+            ["illustrer", "lieu", 2, "--fichier", r"\\server\share\view.jpg"],
             ["supprimer", "lieu", 2, "--motif", "x"],
         ):
             self.assertEqual(self.run_tool(*words).returncode, 1, words)

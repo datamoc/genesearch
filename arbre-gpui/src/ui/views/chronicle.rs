@@ -419,7 +419,7 @@ impl GenealogyApp {
                         .flex_col()
                         .gap_1()
                         .child(
-                            img(folder.join(&image.file))
+                            img(crate::inside_folder(&folder, &image.file).unwrap_or_default())
                                 .w_full()
                                 .h(px(230.))
                                 .object_fit(ObjectFit::Contain)

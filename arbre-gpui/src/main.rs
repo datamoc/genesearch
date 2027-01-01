@@ -17,7 +17,7 @@ mod startup;
 mod ui;
 mod view_model;
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use model::{PersonId, Tree};
@@ -88,6 +88,18 @@ pub(crate) fn database_folder(database: &Path) -> &Path {
         Some(folder) if !folder.as_os_str().is_empty() => folder,
         _ => Path::new("."),
     }
+}
+
+/// A file of the database folder named by the database itself. Refuses anything
+/// that could lead elsewhere (`..`, other drive, network path) without touching
+/// the disk: opening `\\\\server\\share` would already send the Windows login.
+pub(crate) fn inside_folder(folder: &Path, file: &str) -> Option<PathBuf> {
+    let file = file.trim().replace('\\', "/");
+    let path = Path::new(&file);
+    let plain = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    (!file.is_empty() && !file.contains(':') && plain).then(|| folder.join(path))
 }
 
 /// Folder first shown when saving next to `file`.
@@ -273,4 +285,33 @@ fn run_check(db_path: &Path, requested_root: Option<PersonId>) -> Result<()> {
         Err(error) => eprintln!("Géodonnées indisponibles : {error:#}"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_named_by_the_database_stays_in_its_folder() {
+        let folder = Path::new("base");
+        let inside = |file| inside_folder(folder, file);
+        assert_eq!(
+            inside(" travail\\acte 1.jpg "),
+            Some(folder.join("travail/acte 1.jpg"))
+        );
+        assert!(inside("./vue.jpg").is_some());
+        for file in [
+            "",
+            "../secret.jpg",
+            "travail/../../secret.jpg",
+            "/etc/vue.jpg",
+            "C:\\vue.jpg",
+            "C:vue.jpg",
+            "\\\\serveur\\partage\\vue.jpg",
+            "//serveur/partage/vue.jpg",
+            "\\\\?\\C:\\vue.jpg",
+        ] {
+            assert_eq!(inside(file), None, "{file}");
+        }
+    }
 }

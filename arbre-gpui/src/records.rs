@@ -253,7 +253,7 @@ fn images(source: &Source, folder: &Path) -> Vec<PathBuf> {
         .local_file
         .iter()
         .flat_map(|files| files.split(';'))
-        .map(|file| folder.join(file.trim().replace('\\', "/")))
+        .filter_map(|file| crate::inside_folder(folder, file))
         .filter(|path| {
             path.extension()
                 .and_then(|extension| extension.to_str())

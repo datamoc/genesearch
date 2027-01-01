@@ -124,6 +124,10 @@ fn les_demandes_incoherentes_sont_refusees_sans_rien_ecrire() {
             json!({"element": "lieu", "id": 2, "fichier": "../ailleurs.jpg"}),
         ),
         (
+            "illustrer_chronique",
+            json!({"element": "lieu", "id": 2, "fichier": "\\\\serveur\\partage\\vue.jpg"}),
+        ),
+        (
             "supprimer_chronique",
             json!({"element": "lieu", "id": 2, "motif": "x"}),
         ),

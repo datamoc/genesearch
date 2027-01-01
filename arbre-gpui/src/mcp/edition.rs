@@ -908,12 +908,13 @@ fn contrer(
 pub(super) fn image_de_la_base(db: &Path, fichier: &str) -> Result<String> {
     let dossier = std::fs::canonicalize(crate::database_folder(db))
         .context("dossier de la base introuvable")?;
-    let candidat = Path::new(fichier);
-    let absolu = if candidat.is_absolute() {
-        candidat.to_path_buf()
-    } else {
-        crate::database_folder(db).join(candidat)
-    };
+    // Contrôle du texte d'abord : ouvrir un chemin réseau ferait déjà sortir
+    // une connexion du poste.
+    let racine = std::path::absolute(crate::database_folder(db))?;
+    let demande = Path::new(fichier);
+    let interne = demande.strip_prefix(&racine).unwrap_or(demande);
+    let absolu = crate::inside_folder(&racine, &interne.to_string_lossy())
+        .with_context(|| format!("fichier hors du dossier de la base : {fichier}"))?;
     let image = std::fs::canonicalize(&absolu)
         .with_context(|| format!("fichier image introuvable : {fichier}"))?;
     if !image.starts_with(&dossier) {

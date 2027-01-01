@@ -51,10 +51,10 @@ Si l'assistant ne dispose pas d'outil navigateur intégré (session CLI, etc.), 
 Sous Windows PowerShell (le `&` initial est obligatoire devant un chemin entre guillemets) :
 
 ```powershell
-& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="C:\dev\genesearch\tmp\chrome-profile" https://www.filae.com/
+& "C:\Program Files\Google\Chrome\Application\chrome.exe" --remote-debugging-port=9222 --user-data-dir="C:\Users\miche\dev\genesearch\tmp\chrome-profile" https://www.filae.com/
 ```
 
-L'utilisateur se connecte lui-même dans la fenêtre visible (un seul onglet web ouvert), puis l'assistant utilise `scripts/chrome_cdp.py` (dépendances locales : `requests` et `websocket-client`) :
+L'utilisateur se connecte lui-même dans la fenêtre visible (un seul onglet web ouvert), puis l'assistant utilise `scripts/chrome_cdp.py` (script **à la racine du dépôt genesearch, hors package du skill** — les commandes ci-dessous sont relatives à cette racine ; dépendances locales : `requests` et `websocket-client`) :
 
 ```
 python scripts/chrome_cdp.py resources                 # titre, URL, texte, liens, images de l'onglet

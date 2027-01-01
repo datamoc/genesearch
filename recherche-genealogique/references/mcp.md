@@ -238,7 +238,8 @@ pour Python). Sans droit, un outil d'écriture est refusé net ; avec l'accord d
 l'utilisateur, une modale « Autoriser un agent à écrire » dans l'application
 accorde une fois les portées MCP, révocables à tout moment dans l'onglet
 « Agents » (fichier `<base>.droits-agents.json`, format partagé avec
-`scripts/droits_agents.py`, portée « scripts » pour les scripts Python).
+`scripts/droits_agents.py` (script à la racine du dépôt genesearch, hors
+package du skill), portée « scripts » pour les scripts Python).
 Limites documentées : les noms d'agents sont **déclarés par les agents
 eux-mêmes** — n'autoriser que des agents lancés soi-même ; le serveur sert la
 base ouverte au démarrage (changer de base ne re-cible pas le serveur) ;
@@ -258,7 +259,7 @@ l'application, et inversement.
 
 **Configuration client** : voir `mcp.servers.example.json` (entrée
 `arbre-gpui`, transport Streamable HTTP, en-tête `Authorization: Bearer …` :
-coller le contenu d'`arbre-gpui.mcp-token`). Tests réels :
+coller le contenu d'`arbre-gpui.mcp-token`). Tests réels (scripts à la racine du dépôt genesearch, hors package du skill) :
 `python scripts/test_mcp_serveur.py`, `python scripts/test_mcp_ecriture.py`
 (modale requise), `python scripts/test_mcp_filae.py` (session Filae requise
 pour `filae_compare_person`).

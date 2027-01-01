@@ -117,6 +117,11 @@ impl GenealogyApp {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
+                                // min_w_0 + flex_1 : la colonne doit pouvoir
+                                // rétrécir pour que la liste des portées passe
+                                // à la ligne au lieu de déborder horizontalement.
+                                .min_w_0()
+                                .flex_1()
                                 .child(div().text_sm().child(agent.nom.clone()))
                                 .child(
                                     div()
@@ -143,8 +148,11 @@ impl GenealogyApp {
                 }))
         };
 
+        // Hauteur automatique : un size_full figerait la vue à la taille de la
+        // fenêtre et annulerait la plage de défilement du conteneur
+        // overflow_scroll (views.rs), coupant la liste des agents.
         div()
-            .size_full()
+            .w_full()
             .p_5()
             .flex()
             .flex_col()

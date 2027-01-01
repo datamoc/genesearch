@@ -18,6 +18,7 @@ MIGRATIONS = (
     "migrate_v0110_to_v0120.py",
     "migrate_v0120_to_v0130.py",
     "migrate_v0130_to_v0140.py",
+    "migrate_v0140_to_v0150.py",
 )
 
 
@@ -57,7 +58,7 @@ class MigrationPreflightTests(unittest.TestCase):
                 row[0] for row in conn.execute("SELECT version FROM schema_version")
             }
             self.assertEqual(versions, {
-                "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0"
+                "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0", "0.15.0"
             })
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
@@ -68,17 +69,24 @@ class MigrationPreflightTests(unittest.TestCase):
             "evidence": 2, "readings": 2, "claims": 2, "claim_readings": 2
         })
 
-        for script in MIGRATIONS[:-1]:
+        for script in MIGRATIONS[:-2]:
             with self.subTest(rerun=script):
                 result = run_script(script, self.db)
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertEqual(self.counts(), before)
-        result = run_script(MIGRATIONS[-1], self.db)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.counts(), before)
+        # The last two report « already done » instead of refusing.
+        for script in MIGRATIONS[-2:]:
+            with self.subTest(rerun=script):
+                result = run_script(script, self.db)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.counts(), before)
 
         conn = sqlite3.connect(str(self.db))
         conn.execute("INSERT INTO schema_version(version) VALUES ('0.99.0')")
+        conn.commit()
+        conn.close()
+        conn = sqlite3.connect(str(self.db))
+        conn.execute("DELETE FROM schema_version WHERE version = '0.15.0'")
         conn.commit()
         conn.close()
         unknown = run_script(MIGRATIONS[-1], self.db)

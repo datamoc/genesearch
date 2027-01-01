@@ -267,7 +267,7 @@ def test_publish_snapshot_v0140_fts():
         rc, out, err = run_script("publish.py", db_path, "snapshot", "--output", output)
         assert rc == 0, f"snapshot v0.14/FTS failed: {err}"
         data = json.loads(Path(output).read_text(encoding="utf-8"))
-        assert data["version"] == "0.14.0", data["version"]
+        assert data["version"] == "0.15.0", data["version"]
         assert "persons" in data["tables"]
         assert not any(name.startswith("recherche_fts") for name in data["tables"])
         print("  OK publish snapshot v0.14 avec FTS")

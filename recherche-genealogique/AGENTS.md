@@ -26,6 +26,7 @@ Les scripts de `scripts/` n'utilisent que la bibliothèque standard de Python (P
 ### Schéma SQLite et migrations
 
 - Le schéma courant est **v0.14.0**. Lis `schema_version` (`version`, `applied_at`) avant de conclure sur l'état d'une base ; `PRAGMA user_version` n'est pas la référence. Ne modifie jamais cette table à la main.
+- L'extension **v0.15.0** (lieux, récits et faits partagés) est additive : voir `references/schema-v0.15.0.md`. Une base existante la reçoit par `migrate_v0140_to_v0150.py`.
 - Écris dans les tables historiques (`persons`, `events`, `relations`, `sources`, `evidence`, `readings`, `claims`, `research_log`). Les vues `personnes`, `unions`, `citations`, etc. sont en lecture seule.
 - Avant une migration, arrête les agents écrivains, fais une sauvegarde SQLite vérifiée et répète toute la chaîne sur une copie. La chaîne v0.8.x → v0.14.0, les précontrôles et les limites de conversion sont dans `references/schema-hybride-v0.14.0.md`. Ne lance aucun script sur une version inconnue.
 

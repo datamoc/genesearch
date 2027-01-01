@@ -40,6 +40,7 @@ COMMANDS = {
     "publier": "publish.py",
     "migrer5": "migrate_v0120_to_v0130.py",
     "migrer6": "migrate_v0130_to_v0140.py",
+    "migrer7": "migrate_v0140_to_v0150.py",
     "mcp": "mcp_client.py",
     "agents": "agents.py",
     "coordonne": "agents.py",

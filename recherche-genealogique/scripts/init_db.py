@@ -30,6 +30,7 @@ def main() -> int:
     with sqlite3.connect(db_path) as conn:
         conn.execute("PRAGMA foreign_keys = ON")
         execute_script(conn, schema)
+        execute_script(conn, (schema_dir / "schema_v0150.sql").read_text(encoding="utf-8"))
         if fts_path.exists():
             fts_status = apply_optional_fts(
                 conn, fts_path.read_text(encoding="utf-8"))

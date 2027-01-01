@@ -1,6 +1,12 @@
 //! Tests de gedcom, extraits du module inline.
+use std::fs;
+use std::path::Path;
+
+use rusqlite::Connection;
+
 use super::*;
 use crate::model::Tree;
+use crate::services;
 
 fn temp_dir(label: &str) -> PathBuf {
     let dir =

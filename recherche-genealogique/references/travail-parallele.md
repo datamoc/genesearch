@@ -112,9 +112,19 @@ Chaque ajout revalide toute la chaîne sous le registre global : c'est volontair
 ne jamais prolonger un journal invalide, mais le coût croît avec la taille du journal.
 Le verrou de thread est en outre commun à toutes les bases du processus. Sur un très
 long historique, prévoyez une maintenance humaine plutôt que de désactiver cette
-vérification. Les sauvegardes ne sont jamais purgées automatiquement :
-après revue, leur rétention et leur suppression manuelles restent à la charge de
-l'utilisateur. Sur Unix, le remplacement atomique ne fait pas de `fsync` du répertoire :
+vérification.
+
+Après chaque fusion réussie, une purge automatique libère le disque :
+
+- `base.db` et `work.db` du checkout fusionné sont supprimés ; `meta.json` et le
+  journal restent ;
+- parmi les sauvegardes automatiques (`*.avant-merge-*.bak`), sont gardées les 3 plus
+  récentes, la dernière de chacun des 7 derniers jours, et celles dont dépend un
+  checkout non fusionné (`merging`, `uncertain`).
+
+Les checkouts non fusionnés ou abandonnés et les copies faites avec `--backup` ne sont
+jamais purgés : leur suppression reste à la charge de l'utilisateur. Le résultat JSON
+donne le bilan dans `purge` ; un échec de purge n'annule pas la fusion. Sur Unix, le remplacement atomique ne fait pas de `fsync` du répertoire :
 pour une durabilité physique après crash du système, conservez aussi une sauvegarde
 externe adaptée à votre politique de confidentialité.
 
@@ -188,7 +198,7 @@ sauvegarde créée avant l'application est conservée.
 - `merging` : fusion en cours, ou interruption pendant la préparation/le commit ;
 - `uncertain` : erreur pendant ou après une tentative de commit ; la canonique a
   pu changer ;
-- `merged` : fusion terminée ;
+- `merged` : fusion terminée, bases du checkout purgées ;
 - `abandoned` : copie conservée mais fusion interdite.
 
 **Ne lancez pas `merge` directement sur un checkout `merging` ou `uncertain`.**

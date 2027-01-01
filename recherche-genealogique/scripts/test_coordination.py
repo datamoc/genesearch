@@ -1066,5 +1066,80 @@ coord.abandon('alice', {meta['checkout_id']!r})
         self.assertEqual(json.loads(bad.stdout)["code"], "agents.bad_ttl")
 
 
+class PurgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.db = Path(self.temporary.name) / "base.sqlite"
+        create_minimal(self.db)
+        self.coord = Coordination(self.db)
+        self.backups = self.coord.root / "backups"
+
+    def merge_one_change(self, agent, name):
+        checkout = self.coord.checkout(agent)
+        conn = sqlite3.connect(checkout["work_path"])
+        conn.execute("INSERT INTO items(name) VALUES(?)", (name,))
+        conn.commit()
+        conn.close()
+        return checkout, self.coord.merge(agent, checkout["checkout_id"])
+
+    def old_backup(self, day, hour="120000", mark="0" * 8):
+        self.backups.mkdir(parents=True, exist_ok=True)
+        path = self.backups / "{}.avant-merge-{}-{}-{}.bak".format(
+            self.db.name, day, hour, mark)
+        path.write_bytes(b"old")
+        return path
+
+    def test_merge_removes_only_its_own_databases(self):
+        pending = self.coord.checkout("bob")
+        checkout, result = self.merge_one_change("alice", "three")
+        directory = Path(checkout["work_path"]).parent
+        self.assertEqual(result["status"], "merged")
+        self.assertEqual([path.name for path in directory.iterdir()], ["meta.json"])
+        self.assertEqual(result["purge"]["errors"], [])
+        self.assertGreater(result["purge"]["freed_bytes"], 0)
+        self.assertTrue(Path(result["backup"]).is_file())
+        self.assertTrue(Path(pending["base_path"]).is_file())
+        self.assertTrue(Path(pending["work_path"]).is_file())
+        self.assertEqual(verify_log(self.coord)["status"], "ok")
+
+    def test_dry_run_and_abandon_keep_databases(self):
+        checkout = self.coord.checkout("alice")
+        self.coord.merge("alice", checkout["checkout_id"], dry_run=True)
+        self.coord.abandon("alice", checkout["checkout_id"])
+        self.assertTrue(Path(checkout["base_path"]).is_file())
+        self.assertTrue(Path(checkout["work_path"]).is_file())
+
+    def test_backup_rotation(self):
+        days = ["202001{:02d}".format(day) for day in range(1, 11)]
+        last = {day: self.old_backup(day, "180000") for day in days}
+        morning = {day: self.old_backup(day, "080000") for day in days}
+        manual = self.backups / "copie-manuelle.bak"
+        manual.write_bytes(b"manual")
+        needed = morning[days[0]]
+        interrupted = self.coord.checkout("bob")
+        meta = self.coord.load_meta("bob", interrupted["checkout_id"])
+        meta.update(status="uncertain", backup=str(needed))
+        self.coord.save_meta(meta)
+        _checkout, result = self.merge_one_change("alice", "three")
+        kept = set(self.backups.glob("*.bak"))
+        # New backup's day + the six previous days, then the three latest files.
+        expected = {last[day] for day in days[-6:]}
+        expected |= {morning[days[-1]], Path(result["backup"]), manual, needed}
+        self.assertEqual(kept, expected)
+
+    def test_purge_failure_does_not_fail_the_merge(self):
+        with mock.patch.object(Path, "unlink", autospec=True,
+                               side_effect=PermissionError("busy")):
+            report = self.coord.purge_after_merge(self.coord.checkout("alice"))
+        self.assertEqual(report["removed_files"], 0)
+        self.assertEqual(len(report["errors"]), 2)
+        with mock.patch.object(self.coord, "obsolete_backups",
+                               side_effect=ValueError("bad meta")):
+            _checkout, result = self.merge_one_change("bob", "three")
+        self.assertEqual(result["status"], "merged")
+        self.assertEqual(result["purge"]["errors"], ["bad meta"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

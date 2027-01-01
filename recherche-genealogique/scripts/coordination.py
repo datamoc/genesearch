@@ -707,6 +707,12 @@ def repair_log(coordination, accepted=False, backup_path=None):
         release_lock(coordination, "repair-log", "@merge", internal=True)
 
 
+# Automatic backups kept after a merge: the most recent ones, whatever their
+# date, plus the last one of each of the most recent days.
+BACKUPS_KEPT = 3
+BACKUP_DAYS_KEPT = 7
+
+
 class Coordination:
     def __init__(self, db_path):
         try:
@@ -843,6 +849,56 @@ class Coordination:
         finally:
             release_lock(self, agent, "@merge", internal=True)
 
+    def purge_after_merge(self, meta):
+        """Free the disk space a finished merge no longer needs.
+
+        Only the databases of this merged checkout and automatic backups are
+        removed: meta.json, the log and every unmerged checkout stay. The merge
+        is already committed, so a failure here is reported, never raised.
+        """
+        report = {"removed_files": 0, "freed_bytes": 0, "errors": []}
+        try:
+            directory = self.checkout_path(meta["agent"], meta["checkout_id"])
+            obsolete = [directory / (name + suffix)
+                        for name in ("base.db", "work.db")
+                        for suffix in ("", "-wal", "-shm")]
+            obsolete += self.obsolete_backups()
+        except Exception as error:
+            report["errors"].append(str(error))
+            return report
+        for path in obsolete:
+            try:
+                size = path.stat().st_size
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                report["errors"].append(str(error))
+                continue
+            report["removed_files"] += 1
+            report["freed_bytes"] += size
+        return report
+
+    def obsolete_backups(self):
+        pattern = re.compile(re.escape(self.db_path.name) +
+                             r"\.avant-merge-(\d{8})-\d{6}-[0-9a-f]{8}\.bak")
+        dated = []
+        for path in (self.root / "backups").glob("*.bak"):
+            match = pattern.fullmatch(path.name)
+            if match:
+                dated.append((path.name, match.group(1), path))
+        dated.sort()
+        last_of_day = {day: path for _name, day, path in dated}
+        kept = {path for _name, _day, path in dated[-BACKUPS_KEPT:]}
+        kept.update(last_of_day[day]
+                    for day in sorted(last_of_day)[-BACKUP_DAYS_KEPT:])
+        # An interrupted merge may still need its own backup.
+        for meta_path in self.root.glob("checkouts/*/*/meta.json"):
+            other = read_json(meta_path)
+            if other.get("status") != "merged" and other.get("backup"):
+                kept.add(Path(other["backup"]))
+        return [path for _name, _day, path in dated if path not in kept]
+
     def merge(self, agent, checkout_id=None, dry_run=False, backup_path=None):
         meta = self.select_checkout(agent, checkout_id)
         checkout_id = meta["checkout_id"]
@@ -959,6 +1015,7 @@ class Coordination:
                 meta["after_hash"] = after["hash"]
                 meta["updated_at"] = iso_time()
                 self.save_meta(meta)
+                result["purge"] = self.purge_after_merge(meta)
                 return result
             except Exception:
                 canonical.rollback()

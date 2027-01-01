@@ -27,10 +27,11 @@ use crate::mcp::graphe::Graphe;
 use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, tronque};
 use crate::model::{PersonId, Tree};
 
-pub const OUTILS_EDITION: [&str; 12] = [
+pub const OUTILS_EDITION: [&str; 13] = [
     "detacher_branche",
     "rattacher_branche",
     "valider_affirmation",
+    "contrer_affirmation",
     "ajouter_relation",
     "creer_personne",
     "modifier_personne",
@@ -47,7 +48,8 @@ const PREFIXE_DETACHE: &str = "DÉTACHÉ :";
 pub enum Edition {
     Detacher { cible: Cible, motif: String },
     Rattacher { affirmation_id: i64 },
-    Valider { affirmation_id: i64 },
+    Valider { affirmation_ids: Vec<i64> },
+    Contrer { affirmation_id: i64, statut: String, motif: String },
     Relation { genre: String, a: i64, b: i64 },
     Personne { prenoms: String, nom: String, sexe: Option<String>, notes: Option<String> },
     Modifier { id: i64, prenoms: Option<String>, nom: Option<String>, sexe: Option<String>, notes: Option<String> },
@@ -85,7 +87,46 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
             Ok(Edition::Detacher { cible, motif: texte(args, "motif", 500)? })
         }
         "rattacher_branche" => Ok(Edition::Rattacher { affirmation_id: entier(args, "affirmation_id")? }),
-        "valider_affirmation" => Ok(Edition::Valider { affirmation_id: entier(args, "affirmation_id")? }),
+        "valider_affirmation" => {
+            if args
+                .as_ref()
+                .and_then(|a| a.get("affirmation_ids"))
+                .is_some_and(|v| !v.is_array())
+            {
+                bail!("valider_affirmation : affirmation_ids doit être un tableau d'entiers");
+            }
+            let unique = entier_optionnel(args, "affirmation_id")?;
+            let multiple = args
+                .as_ref()
+                .and_then(|a| a.get("affirmation_ids"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| v.as_i64().context("affirmation_ids : entiers requis"))
+                        .collect::<Result<Vec<i64>>>()
+                })
+                .transpose()?;
+            let ids = match (unique, multiple) {
+                (Some(id), None) => vec![id],
+                (None, Some(ids)) if !ids.is_empty() && ids.len() <= 100 => ids,
+                (None, Some(_)) => {
+                    bail!("valider_affirmation : affirmation_ids vide ou plus de 100 ids")
+                }
+                _ => bail!("valider_affirmation : exactement un de affirmation_id ou affirmation_ids"),
+            };
+            Ok(Edition::Valider { affirmation_ids: ids })
+        }
+        "contrer_affirmation" => {
+            let statut = texte(args, "statut", 20)?;
+            if !matches!(statut.as_str(), "disputed" | "rejected") {
+                bail!("contrer_affirmation : statut doit valoir disputed ou rejected");
+            }
+            Ok(Edition::Contrer {
+                affirmation_id: entier(args, "affirmation_id")?,
+                statut,
+                motif: texte(args, "motif", 500)?,
+            })
+        }
         "ajouter_relation" => {
             let genre = match texte(args, "type", 20)?.as_str() {
                 "parent" => "parent",
@@ -155,6 +196,7 @@ impl Edition {
             Edition::Detacher { .. } => "detacher_branche",
             Edition::Rattacher { .. } => "rattacher_branche",
             Edition::Valider { .. } => "valider_affirmation",
+            Edition::Contrer { .. } => "contrer_affirmation",
             Edition::Relation { .. } => "ajouter_relation",
             Edition::Personne { .. } => "creer_personne",
             Edition::Modifier { .. } => "modifier_personne",
@@ -178,6 +220,7 @@ impl Edition {
                 | Edition::SupprimerPersonne { .. }
                 | Edition::Fusion { .. }
                 | Edition::Valider { .. }
+                | Edition::Contrer { .. }
         )
     }
 
@@ -204,7 +247,18 @@ impl Edition {
                 format!("Détacher la filiation parent #{parent} → enfant #{enfant} — {}", tronque(motif, 200))
             }
             Edition::Rattacher { affirmation_id } => format!("Rattacher la branche archivée (affirmation #{affirmation_id})"),
-            Edition::Valider { affirmation_id } => format!("Valider l'affirmation #{affirmation_id} (proposed → supported, certitude inchangée)"),
+            Edition::Valider { affirmation_ids } => format!(
+                "Valider {} affirmation(s) : {} (proposed → supported, certitude inchangée)",
+                affirmation_ids.len(),
+                tronque(
+                    &affirmation_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(", "),
+                    200
+                )
+            ),
+            Edition::Contrer { affirmation_id, statut, motif } => format!(
+                "Contredire l'affirmation #{affirmation_id} (« {statut} ») — {}",
+                tronque(motif, 200)
+            ),
             Edition::Relation { genre, a, b } => format!("Ajouter une relation « {genre} » : #{a} → #{b}"),
             Edition::Personne { prenoms, nom, .. } => format!("Créer la personne « {prenoms} {nom} »"),
             Edition::Modifier { id, .. } => format!("Modifier la personne #{id}"),
@@ -276,7 +330,22 @@ fn appliquer(tx: &Transaction, edition: &Edition) -> Result<(Value, Option<Strin
     match edition {
         Edition::Detacher { cible, motif } => detacher(tx, cible, motif),
         Edition::Rattacher { affirmation_id } => rattacher(tx, *affirmation_id),
-        Edition::Valider { affirmation_id } => valider(tx, *affirmation_id),
+        Edition::Valider { affirmation_ids } => {
+            // Lot atomique : toute affirmation inéligible annule toute la transaction.
+            let mut validees = Vec::new();
+            for &id in affirmation_ids {
+                let (resultat, _) = valider(tx, id)?;
+                validees.push(resultat);
+            }
+            let nombre = validees.len();
+            Ok((
+                json!({ "validees": validees, "nombre": nombre }),
+                Some(format!("Validation de {nombre} affirmation(s) : proposed → supported")),
+            ))
+        }
+        Edition::Contrer { affirmation_id, statut, motif } => {
+            contrer(tx, *affirmation_id, statut, motif)
+        }
         Edition::Relation { genre, a, b } => relier(tx, genre, *a, *b),
         Edition::Personne { prenoms, nom, sexe, notes } => creer(tx, prenoms, nom, sexe, notes),
         Edition::Modifier { id, prenoms, nom, sexe, notes } => modifier(tx, *id, prenoms, nom, sexe, notes),
@@ -444,6 +513,33 @@ fn valider(tx: &Transaction, id: i64) -> Result<(Value, Option<String>)> {
             "Validation de l'affirmation #{id} : proposed → supported (certitude {} inchangée)",
             certitude.as_deref().unwrap_or("?")
         )),
+    ))
+}
+
+/// Marque une affirmation « disputed » ou « rejected » avec un motif
+/// (contradiction de source ou erreur d'identité). Le motif est ajouté aux
+/// notes. Les archives de détachement (« DÉTACHÉ : … ») sont protégées : leur
+/// sort se règle par rattacher_branche.
+fn contrer(tx: &Transaction, id: i64, statut: &str, motif: &str) -> Result<(Value, Option<String>)> {
+    let (proposition, actuel): (String, String) = tx
+        .query_row("SELECT proposition, status FROM claims WHERE id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?
+        .with_context(|| format!("affirmation introuvable : #{id}"))?;
+    if proposition.starts_with(PREFIXE_DETACHE) {
+        bail!("affirmation #{id} : archive de détachement — utiliser rattacher_branche");
+    }
+    if actuel == statut {
+        bail!("affirmation #{id} : déjà au statut {statut}");
+    }
+    tx.execute(
+        "UPDATE claims SET status = ?2, notes = trim(coalesce(notes, '') || ' | ' || ?3) WHERE id = ?1",
+        params![id, statut, motif],
+    )?;
+    Ok((
+        json!({ "affirmation_id": id, "ancien_statut": actuel, "nouveau_statut": statut }),
+        Some(format!("Affirmation #{id} : {actuel} → {statut} — {motif}")),
     ))
 }
 

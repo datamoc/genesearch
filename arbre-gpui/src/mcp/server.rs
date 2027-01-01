@@ -20,7 +20,7 @@ use rmcp::{
 use serde_json::{Map, Value, json};
 
 use crate::mcp::{
-    approbation, droits, ecriture, edition, filae as filae_tools, filae_jobs, graphe, tools,
+    approbation, droits, ecriture, edition, filae as filae_tools, filae_jobs, graphe, rapports, tools,
 };
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
@@ -167,6 +167,34 @@ fn definitions() -> Vec<Tool> {
                 &["id"],
             ),
         ),
+        // ---- Rapports de lecture ----
+        Tool::new(
+            "list_affirmations",
+            "Liste les affirmations (claims) avec filtres facultatifs : statut (proposed/supported/disputed/rejected), certitude (A/B/C), sujet_type (person/event/relation) et sujet_id. Rend total (avant limite) et les affirmations (proposition tronquée, nombre de lectures liées).",
+            schema(
+                json!({
+                    "statut": { "type": "string", "enum": ["proposed", "supported", "disputed", "rejected"] },
+                    "certitude": { "type": "string", "enum": ["A", "B", "C"] },
+                    "sujet_type": { "type": "string", "enum": ["person", "event", "relation"] },
+                    "sujet_id": { "type": "integer" },
+                    "limite": schema_limite(),
+                }),
+                &[],
+            ),
+        ),
+        Tool::new(
+            "bilan_preuves",
+            "Tableau de bord de preuve : liens de filiation sans preuve A (même règle de niveau que le graphe), affirmations par statut, lectures sans transcription. `limite` borne la liste des liens sans A.",
+            schema(json!({ "limite": schema_limite() }), &[]),
+        ),
+        Tool::new(
+            "verifier_identite",
+            "Recoupement factuel de deux personnes (personne_a, personne_b) pour écarter les homonymes : dates et lieux de naissance/décès, professions, conjoints, parents ; indices concordants/divergents quand les deux côtés ont une valeur connue. Ne décide pas d'une fusion.",
+            schema(
+                json!({ "personne_a": { "type": "integer" }, "personne_b": { "type": "integer" } }),
+                &["personne_a", "personne_b"],
+            ),
+        ),
         // ---- Édition du graphe (écriture, droit d'agent requis) ----
         Tool::new(
             "detacher_branche",
@@ -188,8 +216,26 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "valider_affirmation",
-            "ÉCRITURE — valide une affirmation « proposed » en la passant à « supported » (même règle que scripts/valider_affirmations.py : certitude A ou B, au moins une lecture « supports » avec transcription à l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et la même lecture). La certitude et la proposition ne changent pas ; réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
-            schema(json!({ "affirmation_id": { "type": "integer" } }), &["affirmation_id"]),
+            "ÉCRITURE — valide une ou plusieurs affirmations « proposed » en les passant à « supported » (affirmation_id unique ou affirmation_ids, tableau de 1 à 100 ids ; exactement un des deux). Même règle que scripts/valider_affirmations.py : certitude A ou B, au moins une lecture « supports » avec transcription à l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et la même lecture. Lot atomique : toute affirmation inéligible annule tout. Certitude et proposition inchangées ; réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "affirmation_id": { "type": "integer" },
+                    "affirmation_ids": { "type": "array", "items": { "type": "integer" }, "maxItems": 100 },
+                }),
+                &[],
+            ),
+        ),
+        Tool::new(
+            "contrer_affirmation",
+            "ÉCRITURE — marque une affirmation « disputed » ou « rejected » avec un motif (contradiction de source ou erreur d'identité) ; le motif est ajouté aux notes. Refuse les archives de détachement. Réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "affirmation_id": { "type": "integer" },
+                    "statut": { "type": "string", "enum": ["disputed", "rejected"] },
+                    "motif": { "type": "string", "maxLength": 500 },
+                }),
+                &["affirmation_id", "statut", "motif"],
+            ),
         ),
         Tool::new(
             "ajouter_relation",
@@ -405,6 +451,9 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "get_descendants" => graphe::get_descendants(db_path, args),
         "find_relationship_path" => graphe::find_relationship_path(db_path, args),
         "audit_lignee" => graphe::audit_lignee(db_path, args),
+        "list_affirmations" => rapports::list_affirmations(db_path, args),
+        "bilan_preuves" => rapports::bilan_preuves(db_path, args),
+        "verifier_identite" => rapports::verifier_identite(db_path, args),
         "filae_sync_state" => filae_tools::sync_state(db_path, args),
         "filae_linked_persons" => filae_tools::linked_persons(db_path, args),
         "filae_compare_person" => filae_tools::compare_person(db_path, args),

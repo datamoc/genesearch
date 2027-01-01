@@ -32,7 +32,7 @@ pub const PORTEE_SCRIPTS: &str = "scripts";
 /// d'écriture de la base, les 2 outils de jobs Filae asynchrones et les 11
 /// outils d'édition du graphe). Une autorisation unique dans l'UI couvre
 /// toutes ces portées.
-pub const PORTEES_MCP: [&str; 17] = [
+pub const PORTEES_MCP: [&str; 18] = [
     "mcp:enregistrer_lecture",
     "mcp:ajouter_affirmation",
     "mcp:journaliser_recherche",
@@ -41,6 +41,7 @@ pub const PORTEES_MCP: [&str; 17] = [
     "mcp:detacher_branche",
     "mcp:rattacher_branche",
     "mcp:valider_affirmation",
+    "mcp:contrer_affirmation",
     "mcp:ajouter_relation",
     "mcp:creer_personne",
     "mcp:modifier_personne",

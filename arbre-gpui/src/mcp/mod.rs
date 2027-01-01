@@ -22,6 +22,7 @@ mod fusion;
 pub mod graphe;
 pub mod http;
 mod preparation;
+pub mod rapports;
 pub mod server;
 pub mod tools;
 pub mod verrou;

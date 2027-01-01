@@ -35,7 +35,7 @@ fn rang(certitude: &str) -> u8 {
     }
 }
 
-fn lettre(niveau: u8) -> Value {
+pub(crate) fn lettre(niveau: u8) -> Value {
     match niveau {
         3 => json!("A"),
         2 => json!("B"),
@@ -114,7 +114,7 @@ impl Graphe {
         self.noms.get(&id).map(String::as_str).unwrap_or("?")
     }
 
-    fn niveau(&self, relation: i64) -> u8 {
+    pub(crate) fn niveau(&self, relation: i64) -> u8 {
         self.niveaux.get(&relation).copied().unwrap_or(0)
     }
 

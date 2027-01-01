@@ -355,9 +355,10 @@ fn base_avec_claims() -> BaseGraphe {
 fn valider_affirmation_applique_la_regle_et_est_annulable() {
     let base = base_avec_claims();
     let r = jouer(&base, "valider_affirmation", json!({"affirmation_id": 1})).unwrap();
-    assert_eq!(r["nouveau_statut"], "supported");
-    assert_eq!(r["certitude"], "A");
-    assert_eq!(r["lecture_id"], 1);
+    assert_eq!(r["nombre"], 1);
+    assert_eq!(r["validees"][0]["nouveau_statut"], "supported");
+    assert_eq!(r["validees"][0]["certitude"], "A");
+    assert_eq!(r["validees"][0]["lecture_id"], 1);
     assert!(r["pour_annuler"]["annulation_id"].is_i64());
     assert_eq!(
         compte(&base, "SELECT COUNT(*) FROM claims WHERE id = 1 AND status = 'supported' AND certainty = 'A'"),
@@ -382,4 +383,45 @@ fn valider_affirmation_refuse_les_cas_non_eligibles() {
     }
     // Aucune de ces affirmations n'a été validée.
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM claims WHERE status = 'supported' AND id <> 13"), 0);
+}
+
+#[test]
+fn valider_affirmation_en_lot_estatomique() {
+    let base = base_avec_claims();
+    let r = jouer(&base, "valider_affirmation", json!({"affirmation_ids": [1]})).unwrap();
+    assert_eq!(r["nombre"], 1);
+    // Annuler pour repartir de « proposed ».
+    jouer(&base, "annuler_ecriture", json!({"annulation_id": r["pour_annuler"]["annulation_id"]})).unwrap();
+    // Lot avec un id inéligible (10, certitude C) : toute la transaction est annulée.
+    assert!(jouer(&base, "valider_affirmation", json!({"affirmation_ids": [1, 10]})).is_err());
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM claims WHERE id = 1 AND status = 'proposed'"), 1);
+    // Les deux paramètres ensemble : refus de préparation.
+    assert!(jouer(&base, "valider_affirmation", json!({"affirmation_id": 1, "affirmation_ids": [1]})).is_err());
+}
+
+#[test]
+fn contrer_affirmation_change_le_statut_avec_motif_et_est_annulable() {
+    let base = base_avec_claims();
+    let r = jouer(
+        &base,
+        "contrer_affirmation",
+        json!({"affirmation_id": 1, "statut": "disputed", "motif": "acte contraire"}),
+    )
+    .unwrap();
+    assert_eq!(r["nouveau_statut"], "disputed");
+    assert_eq!(
+        compte(&base, "SELECT COUNT(*) FROM claims WHERE id = 1 AND status = 'disputed' AND notes LIKE '%acte contraire%'"),
+        1
+    );
+    // Déjà au même statut : refus.
+    assert!(jouer(&base, "contrer_affirmation", json!({"affirmation_id": 1, "statut": "disputed", "motif": "x"})).is_err());
+    // Annulation : retour à « proposed ».
+    jouer(&base, "annuler_ecriture", json!({"annulation_id": r["pour_annuler"]["annulation_id"]})).unwrap();
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM claims WHERE id = 1 AND status = 'proposed'"), 1);
+    // Statut invalide : refus de préparation.
+    assert!(jouer(&base, "contrer_affirmation", json!({"affirmation_id": 1, "statut": "supported", "motif": "x"})).is_err());
+    // Archive de détachement protégée.
+    let detache = jouer(&base, "detacher_branche", json!({"relation_id": 3, "motif": "test"})).unwrap();
+    let archive = detache["affirmation_id"].as_i64().unwrap();
+    assert!(jouer(&base, "contrer_affirmation", json!({"affirmation_id": archive, "statut": "rejected", "motif": "x"})).is_err());
 }

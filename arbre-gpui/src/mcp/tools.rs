@@ -26,7 +26,7 @@ pub(crate) fn connect(db: &Path) -> Result<Connection> {
 }
 
 /// Valide un paramètre texte : non vide, borné en longueur.
-fn clean_text(raw: &str) -> Result<String> {
+pub(crate) fn clean_text(raw: &str) -> Result<String> {
     let text = raw.trim();
     if text.is_empty() {
         bail!("paramètre texte vide");

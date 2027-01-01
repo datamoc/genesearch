@@ -6,10 +6,11 @@
 //! `ecritures_annulables` ; `annuler` les remet en place, en refusant si l'une
 //! d'elles a changé depuis.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
+use crate::filae;
 use crate::services;
 
 /// Une ligne touchée. `avant` et `apres` sont les colonnes en JSON, telles
@@ -144,11 +145,32 @@ pub fn annuler(tx: &Transaction, id: i64) -> Result<(String, usize)> {
             changement.ligne
         );
     }
+    verifier_liens_filae(tx)?;
     tx.execute(
         "UPDATE ecritures_annulables SET annulee_le = ?2 WHERE id = ?1",
         params![id, services::today_iso()],
     )?;
     Ok((outil, changements.len()))
+}
+
+/// Une fiche Filae ne désigne qu'une personne : elle a pu être reliée à une
+/// autre depuis l'écriture qu'on annule.
+fn verifier_liens_filae(tx: &Transaction) -> Result<()> {
+    if !tables(tx)?.iter().any(|t| t.nom == "parametres") {
+        return Ok(());
+    }
+    let partagee: Option<String> = tx
+        .query_row(
+            "SELECT valeur FROM parametres WHERE cle LIKE ?1 || '%'
+             GROUP BY lower(valeur) HAVING COUNT(*) > 1 LIMIT 1",
+            [filae::LINK_PREFIX],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(fiche) = partagee {
+        bail!("annulation refusée : la fiche Filae {fiche} est maintenant reliée à une autre personne");
+    }
+    Ok(())
 }
 
 /// Défait un changement ; 0 si la ligne n'est plus dans l'état laissé.

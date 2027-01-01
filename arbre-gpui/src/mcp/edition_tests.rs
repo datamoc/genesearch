@@ -306,3 +306,17 @@ fn annuler_ne_leve_pas_non_plus_la_protection() {
     assert!(erreur.contains("protégée"), "{erreur}");
     assert_eq!(compte(&base, "SELECT COUNT(*) FROM persons WHERE id = 10 AND notes = '[privé]'"), 1);
 }
+
+#[test]
+fn annuler_refuse_si_la_fiche_filae_a_change_de_personne() {
+    let base = base_a_annuler();
+    let r = jouer(&base, "supprimer_personne", json!({"id": 7, "motif": "x"})).unwrap();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute("INSERT INTO parametres (rowid, cle, valeur) VALUES (50, 'filae.personne.4', 'guid-7')", [])
+        .unwrap();
+    let annulation = json!({"annulation_id": r["pour_annuler"]["annulation_id"]});
+    let erreur = jouer(&base, "annuler_ecriture", annulation).unwrap_err().to_string();
+    assert!(erreur.contains("Filae"), "{erreur}");
+    assert_eq!(compte(&base, "SELECT COUNT(*) FROM persons WHERE id = 7"), 0);
+}

@@ -19,17 +19,7 @@ use crate::model::Tree;
 /// État de la machine à états de synchronisation Filae
 /// (`connecteur.filae.*` dans `parametres`) et texte de progression courant.
 pub fn sync_state(db: &Path, _args: &Option<JsonObject>) -> Result<Value> {
-    let etat = load_path(db, Site::Filae)?;
-    let progression = filae::sync::load_progress(db);
-    Ok(json!({
-        "site": Site::Filae.label(),
-        "statut": etat.status.as_str(),
-        "dernier_debut": etat.last_started,
-        "derniere_fin": etat.last_completed,
-        "derniere_erreur": etat.last_error,
-        "dernier_rapport": etat.last_report,
-        "progression": progression,
-    }))
+    crate::mcp::sync_control::etat(db, Site::Filae)
 }
 
 /// Personnes liées à Filae (`filae.personne.<id>` → GUID distant), avec leur

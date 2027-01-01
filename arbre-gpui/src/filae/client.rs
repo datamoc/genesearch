@@ -36,6 +36,8 @@ const MAX_IMAGE: u64 = 64 * 1024 * 1024;
 pub enum Failure {
     /// Filae asks to stop, or wants a human in a browser: nothing more is sent.
     Stopped(String),
+    /// Suspension/arrêt demandé par l'utilisateur via l'application ou MCP.
+    Control(String),
     /// The session has ended: sign in again.
     SignedOut,
     Other(String),
@@ -48,6 +50,7 @@ impl fmt::Display for Failure {
                 out,
                 "{reason} Le connecteur s’est arrêté : ouvrez Filae dans votre navigateur avant de vous reconnecter."
             ),
+            Self::Control(message) => out.write_str(message),
             Self::SignedOut => write!(out, "La session Filae est terminée : reconnectez-vous."),
             Self::Other(message) => write!(out, "{message}"),
         }
@@ -160,7 +163,7 @@ impl Client {
         let code = match first {
             Some(address) => address,
             None => {
-                self.wait();
+                self.wait()?;
                 let response = self
                     .agent
                     .post(format!("{}/account/login", self.connect))
@@ -221,7 +224,7 @@ impl Client {
                     "La connexion renvoie vers un autre site : abandon.".to_string(),
                 ));
             }
-            self.wait();
+            self.wait()?;
             let response = self.agent.get(&address).call().map_err(network)?;
             self.check(&response)?;
             if !response.status().is_redirection() {
@@ -250,7 +253,7 @@ impl Client {
     }
 
     fn exchange(&mut self, form: &[(&str, &str)]) -> Outcome<()> {
-        self.wait();
+        self.wait()?;
         let response = self
             .agent
             .post(format!("{}/connect/token", self.connect))
@@ -275,6 +278,8 @@ impl Client {
     }
 
     fn bearer(&mut self) -> Outcome<String> {
+        crate::connectors::checkpoint(Site::Filae)
+            .map_err(|error| Failure::Control(error.to_string()))?;
         let expired = match &self.access {
             None => return Err(Failure::SignedOut),
             Some(access) => access.until <= Instant::now(),
@@ -291,7 +296,7 @@ impl Client {
     /// `path` starts after `/api2/`.
     pub fn get(&mut self, path: &str) -> Outcome<Value> {
         let bearer = self.bearer()?;
-        self.wait();
+        self.wait()?;
         let response = self
             .agent
             .get(format!("{}/api2/{path}", self.site))
@@ -303,7 +308,7 @@ impl Client {
 
     pub fn post(&mut self, path: &str, body: &Value) -> Outcome<()> {
         let bearer = self.bearer()?;
-        self.wait();
+        self.wait()?;
         let response = self
             .agent
             .post(format!("{}/api2/{path}", self.site))
@@ -317,7 +322,7 @@ impl Client {
     /// par exemple — un POST en lecture, voir scripts/filae-api.md §3.3).
     pub fn post_json(&mut self, path: &str, body: &Value) -> Outcome<Value> {
         let bearer = self.bearer()?;
-        self.wait();
+        self.wait()?;
         let response = self
             .agent
             .post(format!("{}/api2/{path}", self.site))
@@ -352,7 +357,7 @@ impl Client {
         bytes: &[u8],
     ) -> Outcome<Value> {
         let bearer = self.bearer()?;
-        self.wait_document();
+        self.wait_document()?;
         let boundary = format!("----arbregpui{}", random_text()?);
         // Nom de fichier sûr pour l'en-tête Content-Disposition.
         let safe_name: String = filename
@@ -404,7 +409,7 @@ impl Client {
     /// de fichier comme titre).
     pub fn add_media(&mut self, person_guid: &str, body: &Value) -> Outcome<Value> {
         let bearer = self.bearer()?;
-        self.wait();
+        self.wait()?;
         let response = self
             .agent
             .post(format!(
@@ -441,7 +446,7 @@ impl Client {
             ));
         }
         let bearer = self.bearer()?;
-        self.wait_document();
+        self.wait_document()?;
         let mut response = self
             .agent
             .get(url)
@@ -520,20 +525,26 @@ impl Client {
         Failure::Stopped(reason.to_string())
     }
 
-    fn wait(&mut self) {
+    fn wait(&mut self) -> Outcome<()> {
         if let Some(last) = self.last {
             std::thread::sleep(self.pace.saturating_sub(last.elapsed()));
         }
+        crate::connectors::checkpoint(Site::Filae)
+            .map_err(|error| Failure::Control(error.to_string()))?;
         self.last = Some(Instant::now());
+        Ok(())
     }
 
     /// The pace between two document transfers (downloads today, uploads
     /// tomorrow): one document every `document_pace`.
-    fn wait_document(&mut self) {
+    fn wait_document(&mut self) -> Outcome<()> {
         if let Some(last) = self.last_document {
             std::thread::sleep(self.document_pace.saturating_sub(last.elapsed()));
         }
+        crate::connectors::checkpoint(Site::Filae)
+            .map_err(|error| Failure::Control(error.to_string()))?;
         self.last_document = Some(Instant::now());
+        Ok(())
     }
 }
 

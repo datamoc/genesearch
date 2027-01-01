@@ -5,27 +5,21 @@ mod filae;
 mod gedcom;
 mod geneanet;
 mod geo;
+mod loading;
 mod mcp;
 mod model;
 mod portable;
 mod privacy;
 mod records;
 mod services;
+mod startup;
 mod ui;
 mod view_model;
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use gpui::{
-    App, AppContext, Bounds, TaskExt, TitlebarOptions, WindowBounds, WindowOptions, px, size,
-};
-use gpui_platform::application;
 use model::{PersonId, Tree};
-use ui::GenealogyApp;
 
 struct CliOptions {
     database: Option<PathBuf>,
@@ -138,7 +132,7 @@ fn run() -> Result<()> {
     let Some(cli) = CliOptions::parse(std::env::args().skip(1))? else {
         return Ok(());
     };
-    let (mut app_config, config_warning) = config::AppConfig::load();
+    let (app_config, config_warning) = config::AppConfig::load();
     let env_database = std::env::var_os("CHEMIN_DB")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
@@ -163,107 +157,14 @@ fn run() -> Result<()> {
         return run_check(&db_path, cli.root);
     }
 
-    let (startup_db, startup_tree, startup_root, startup_error) = match resolved_db {
-        Some(path) if explicit_db && !path.is_file() => {
-            bail!(
-                "Base introuvable : {}\n\nPlacez votre base arbre.db à côté de l’application, ou \
-                 glissez un fichier .db sur elle. Pour en créer une :\n  \
-                 python recherche-genealogique/scripts/genealogie.py init arbre.db\n  \
-                 python recherche-genealogique/scripts/genealogie.py importer mon_arbre.ged arbre.db",
-                path.display()
-            );
-        }
-        Some(path) if path.is_file() => {
-            match services::validate_database(&path).and_then(|()| Tree::load(&path)) {
-                Ok(tree) => {
-                    let root = match cli.root {
-                        Some(id) => {
-                            if tree.person(id).is_none() {
-                                bail!("La personne racine {id} n’existe pas dans la base");
-                            }
-                            Some(id)
-                        }
-                        None => tree.default_racine().or_else(|| tree.first_person_id()),
-                    };
-                    app_config.record_opened(&path);
-                    let _ = app_config.save();
-                    (Some(path), Arc::new(tree), root, None)
-                }
-                Err(error) if explicit_db => return Err(error),
-                Err(error) => (
-                    None,
-                    Arc::new(Tree::empty()),
-                    None,
-                    Some(format!("{error:#}")),
-                ),
-            }
-        }
-        _ => (None, Arc::new(Tree::empty()), None, None),
-    };
-
-    let startup_error = startup_error.or(config_warning);
-    let initial_view = cli.view;
-    // Phase 1 MCP : serveur de lecture seule actif tant que le processus
-    // tourne avec une base ouverte (handle conservé dans un statique du
-    // module mcp). Un échec (port occupé…) ne bloque pas l'UI.
-    if let Some(db) = startup_db.as_deref() {
-        if let Err(erreur) = mcp::start(db) {
-            eprintln!("Serveur MCP non démarré : {erreur:#}");
-        }
-    }
-    portable::close_own_console();
-    application().run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        ui::init(cx);
-        let bounds = Bounds::centered(None, size(px(1280.), px(860.)), cx);
-        let tree = Arc::clone(&startup_tree);
-        let startup_db = startup_db.clone();
-        let app_config = app_config.clone();
-        let startup_error = startup_error.clone();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Maximized(bounds)),
-                window_min_size: Some(size(px(960.), px(640.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Arbre généalogique".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                // Windows maximizes the window while GPUI is still creating it and
-                // that resize is missed: read the size again on the first frame,
-                // otherwise a window opened in the background keeps a blank band.
-                window.on_next_frame(|window, cx| window.bounds_changed(cx));
-                let tree = Arc::clone(&tree);
-                let startup_db = startup_db.clone();
-                let app_config = app_config.clone();
-                let startup_error = startup_error.clone();
-                cx.new(|cx| {
-                    let app = cx.new(|cx| {
-                        let mut app = GenealogyApp::new(
-                            window,
-                            cx,
-                            tree,
-                            startup_db,
-                            startup_root,
-                            app_config,
-                        );
-                        if let Some(error) = startup_error {
-                            app.set_status_error(error);
-                        }
-                        app
-                    });
-                    if let Some(view) = initial_view {
-                        app.update(cx, |app, cx| app.show_view(view, cx));
-                    }
-                    gpui_component::Root::new(app, window, cx)
-                })
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+    loading::run(loading::StartupRequest {
+        database: resolved_db,
+        explicit: explicit_db,
+        root: cli.root,
+        view: cli.view,
+        config: app_config,
+        warning: config_warning,
+    })?;
     Ok(())
 }
 

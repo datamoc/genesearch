@@ -238,7 +238,6 @@ impl GenealogyApp {
         }
     }
 
-    /// First click: shows what would be sent. Nothing leaves before the second.
     /// Retire le lien Filae d'une personne (correction d'un appariement erroné).
     pub(super) fn filae_unlink(&mut self, person: PersonId, cx: &mut Context<Self>) {
         let Some(database) = self.database_path.clone() else {

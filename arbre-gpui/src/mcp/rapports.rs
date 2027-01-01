@@ -64,6 +64,18 @@ pub fn list_affirmations(db: &Path, args: &Option<JsonObject>) -> Result<Value> 
     let source_id = id_optionnel(args, "source_id")?;
     let agent = texte_optionnel(args, "agent")?;
     let limite = limit_arg(args, "limite", 20)?;
+    let page = args
+        .as_ref()
+        .and_then(|a| a.get("page"))
+        .and_then(Value::as_i64)
+        .unwrap_or(1)
+        .max(1);
+    let texte_complet = args
+        .as_ref()
+        .and_then(|a| a.get("texte_complet"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let offset = (page - 1).saturating_mul(limite);
     let conn = connect(db)?;
     let filtres = "WHERE (?1 IS NULL OR c.status = ?1)
         AND (?2 IS NULL OR c.certainty = ?2)
@@ -80,28 +92,41 @@ pub fn list_affirmations(db: &Path, args: &Option<JsonObject>) -> Result<Value> 
     )?;
     let mut statement = conn.prepare(&format!(
         "SELECT c.id, c.subject_type, c.subject_id, c.proposition, c.status, c.certainty,
-                (SELECT COUNT(*) FROM claim_readings cr WHERE cr.claim_id = c.id)
+                (SELECT COUNT(*) FROM claim_readings cr WHERE cr.claim_id = c.id), c.notes
          FROM claims c {filtres}
-         ORDER BY c.id DESC LIMIT ?7"
+         ORDER BY c.id DESC LIMIT ?7 OFFSET ?8"
     ))?;
     let affirmations = statement
         .query_map(
-            params![statut, certitude, sujet_type, sujet_id, source_id, agent, limite],
+            params![statut, certitude, sujet_type, sujet_id, source_id, agent, limite, offset],
             |row| {
                 let proposition: String = row.get(3)?;
-                Ok(json!({
+                let notes: Option<String> = row.get(7)?;
+                let mut affirmation = json!({
                     "id": row.get::<_, i64>(0)?,
                     "sujet_type": row.get::<_, String>(1)?,
                     "sujet_id": row.get::<_, i64>(2)?,
-                    "proposition": tronquer(&proposition, 200),
+                    "proposition": if texte_complet { proposition.clone() } else { tronquer(&proposition, 200) },
                     "statut": row.get::<_, String>(4)?,
                     "certitude": row.get::<_, Option<String>>(5)?,
                     "nb_lectures": row.get::<_, i64>(6)?,
-                }))
+                });
+                if texte_complet {
+                    affirmation["notes"] = json!(notes);
+                }
+                Ok(affirmation)
             },
         )?
         .collect::<rusqlite::Result<Vec<Value>>>()?;
-    Ok(json!({ "total": total, "affirmations": affirmations }))
+    let pages = if total == 0 { 0 } else { (total + limite - 1) / limite };
+    Ok(json!({
+        "total": total,
+        "page": page,
+        "limite": limite,
+        "pages": pages,
+        "texte_complet": texte_complet,
+        "affirmations": affirmations,
+    }))
 }
 
 fn comptes(conn: &Connection, sql: &str) -> Result<HashMap<String, i64>> {

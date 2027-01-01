@@ -205,6 +205,28 @@ impl JobBoard {
         Ok(())
     }
 
+    /// Cancels every job still waiting for a site and returns how many were
+    /// removed. Running jobs are left to their cooperative stop checkpoint.
+    pub fn cancel_queued(&self, site: Site) -> usize {
+        let mut inner = self.lock();
+        let ids: Vec<JobId> = inner
+            .queues
+            .get(&site)
+            .map(|queue| queue.iter().copied().collect())
+            .unwrap_or_default();
+        let count = ids.len();
+        for id in ids {
+            if let Some(job) = inner.jobs.get_mut(&id) {
+                job.status = JobStatus::Canceled;
+                job.message = Some("Annulé par l'arrêt de la synchronisation du site.".to_string());
+            }
+        }
+        if let Some(queue) = inner.queues.get_mut(&site) {
+            queue.clear();
+        }
+        count
+    }
+
     pub fn get(&self, id: JobId) -> Option<JobSnapshot> {
         self.lock().jobs.get(&id).cloned()
     }
@@ -349,6 +371,19 @@ mod tests {
             snapshots.iter().map(|job| job.id).collect::<Vec<_>>(),
             vec![second, first]
         );
+    }
+
+    #[test]
+    fn cancel_queued_removes_only_waiting_jobs() {
+        let board = JobBoard::new();
+        let running = board.enqueue(Site::Filae, "running").expect("enqueue");
+        board.start_next(Site::Filae).expect("start");
+        let queued = board.enqueue(Site::Filae, "queued").expect("enqueue");
+        assert_eq!(board.cancel_queued(Site::Filae), 1);
+        assert_eq!(board.get(queued).expect("queued").status, JobStatus::Canceled);
+        assert_eq!(board.get(running).expect("running").status, JobStatus::Running);
+        assert_eq!(board.running(Site::Filae).expect("running").id, running);
+        board.finish(running, Ok("ok".to_string())).expect("finish");
     }
 
     #[test]

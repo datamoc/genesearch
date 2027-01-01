@@ -20,7 +20,8 @@ use rmcp::{
 use serde_json::{Map, Value, json};
 
 use crate::mcp::{
-    approbation, droits, ecriture, edition, filae as filae_tools, filae_jobs, graphe, rapports, tools,
+    approbation, droits, ecriture, edition, filae as filae_tools, filae_jobs, fiches, graphe, rapports,
+    sync_control, tools,
 };
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
@@ -98,8 +99,36 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "get_source",
-            "Notice d'une source par identifiant (label, référence, fichier local…).",
-            schema(json!({ "id": { "type": "integer" } }), &["id"]),
+            "Notice de source enrichie (id ou source_id) : lectures complètes avec personnes liées, affirmations et images/médias.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "source_id": { "type": "integer" }
+                }),
+                &[],
+            ),
+        ),
+        Tool::new(
+            "get_affirmation",
+            "Affirmation complète (id ou affirmation_id) : proposition et notes sans troncature, sujet et lectures liées avec stance.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "affirmation_id": { "type": "integer" }
+                }),
+                &[],
+            ),
+        ),
+        Tool::new(
+            "get_lecture",
+            "Lecture complète (id ou lecture_id) : transcription, observation, personnes liées, affirmations, lecture remplacée et lectures remplaçantes.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "lecture_id": { "type": "integer" }
+                }),
+                &[],
+            ),
         ),
         Tool::new(
             "search_research_log",
@@ -167,10 +196,23 @@ fn definitions() -> Vec<Tool> {
                 &["id"],
             ),
         ),
+        Tool::new(
+            "liens_a_prouver",
+            "Filiations de l'ascendance d'une racine (id ou racine_id), classées par nombre d'ancêtres qui en dépendent, avec niveau de preuve et date/lieu de naissance de l'enfant. Par défaut les liens sans preuve A ; `tout: true` les inclut tous ; `limite` borne la liste.",
+            schema(
+                json!({
+                    "id": { "type": "integer" },
+                    "racine_id": { "type": "integer" },
+                    "tout": { "type": "boolean" },
+                    "limite": schema_limite()
+                }),
+                &[],
+            ),
+        ),
         // ---- Rapports de lecture ----
         Tool::new(
             "list_affirmations",
-            "Liste les affirmations (claims) avec filtres facultatifs : statut (proposed/supported/disputed/rejected), certitude (A/B/C), sujet_type (person/event/relation), sujet_id, source_id (affirmations liées à une lecture de cette source) et agent (created_by). Rend total (avant limite) et les affirmations (proposition tronquée, nombre de lectures liées).",
+            "Liste les affirmations avec filtres facultatifs et pagination (page, limite). `texte_complet: true` retourne la proposition et les notes sans troncature ; par défaut la proposition est tronquée à 200 caractères. Rend total, page, pages et les affirmations.",
             schema(
                 json!({
                     "statut": { "type": "string", "enum": ["proposed", "supported", "disputed", "rejected"] },
@@ -180,6 +222,8 @@ fn definitions() -> Vec<Tool> {
                     "source_id": { "type": "integer" },
                     "agent": { "type": "string", "maxLength": 200 },
                     "limite": schema_limite(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "texte_complet": { "type": "boolean" },
                 }),
                 &[],
             ),
@@ -195,6 +239,17 @@ fn definitions() -> Vec<Tool> {
             schema(
                 json!({ "personne_a": { "type": "integer" }, "personne_b": { "type": "integer" } }),
                 &["personne_a", "personne_b"],
+            ),
+        ),
+        Tool::new(
+            "controler_coherence",
+            "Signaux de cohérence des dates exactes (même moteur que la vue Preuves) : contradictions et points à revoir, avec personnes, relations, dates et lieux. `severite` : toutes (défaut), contradiction ou revue ; `limite` borne la liste. Aucune conclusion automatique.",
+            schema(
+                json!({
+                    "severite": { "type": "string", "enum": ["toutes", "contradiction", "revue"] },
+                    "limite": schema_limite()
+                }),
+                &[],
             ),
         ),
         // ---- Édition du graphe (écriture, droit d'agent requis) ----
@@ -379,6 +434,23 @@ fn definitions() -> Vec<Tool> {
             "Compare une personne liée avec sa fiche Filae distante (réseau, session reprise du coffre Windows). Refuse si une synchronisation tourne dans l'application ou si la session est absente.",
             schema(json!({ "personne_id": { "type": "integer" } }), &["personne_id"]),
         ),
+        // ---- Synchronisations des connecteurs ----
+        Tool::new(
+            "sync_state",
+            "État local d'une synchronisation (site filae ou geneanet) : machine à états, contrôle suspendu/arrêt demandé, job MCP en cours et progression. Lecture seule.",
+            schema(json!({ "site": { "type": "string", "enum": ["filae", "geneanet"] } }), &["site"]),
+        ),
+        Tool::new(
+            "sync_control",
+            "ÉCRITURE — suspend (suspend), reprend (resume) ou arrête (stop) la synchro d'un site (filae ou geneanet). L'arrêt des workers en cours est coopératif au prochain point de contrôle réseau, sans déconnexion ; les jobs en file sont annulés. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "site": { "type": "string", "enum": ["filae", "geneanet"] },
+                    "action": { "type": "string", "enum": ["suspend", "resume", "stop"] }
+                }),
+                &["site", "action"],
+            ),
+        ),
         // ---- Jobs Filae asynchrones (phase 3d) ----
         Tool::new(
             "filae_job_start",
@@ -403,7 +475,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "filae_job_cancel",
-            "ÉCRITURE — annule un job Filae encore en file (job_id). Nécessite un droit d'écriture de l'agent.",
+            "ÉCRITURE — annule un job Filae en file, ou demande l'arrêt coopératif d'un job en cours (job_id). Nécessite un droit d'écriture de l'agent.",
             schema(json!({ "job_id": { "type": "integer" } }), &["job_id"]),
         ),
         // ---- Outils d'écriture (phases 2/2b) : droit permanent par agent ----
@@ -471,6 +543,10 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "search_full_text" => tools::search_full_text(db_path, args),
         "list_events_at_place" => tools::list_events_at_place(db_path, args),
         "get_source" => tools::get_source(db_path, args),
+        "get_affirmation" => fiches::get_affirmation(db_path, args),
+        "get_lecture" => fiches::get_lecture(db_path, args),
+        "controler_coherence" => fiches::coherence::controler_coherence(db_path, args),
+        "liens_a_prouver" => graphe::liens_a_prouver(db_path, args),
         "search_research_log" => tools::search_research_log(db_path, args),
         "get_family" => graphe::get_family(db_path, args),
         "get_ancestors" => graphe::get_ancestors(db_path, args),
@@ -481,6 +557,8 @@ fn dispatch(db_path: &std::path::Path, nom: &str, args: &Option<JsonObject>) -> 
         "bilan_preuves" => rapports::bilan_preuves(db_path, args),
         "verifier_identite" => rapports::verifier_identite(db_path, args),
         "filae_sync_state" => filae_tools::sync_state(db_path, args),
+        "sync_state" => sync_control::site(args)
+            .and_then(|site| sync_control::etat(db_path, site)),
         "filae_linked_persons" => filae_tools::linked_persons(db_path, args),
         "filae_compare_person" => filae_tools::compare_person(db_path, args),
         "filae_job_status" => filae_jobs::statut(args),
@@ -496,6 +574,40 @@ fn resultat_succes(valeur: &Value) -> CallToolResult {
     CallToolResult::success(texte.into_contents())
 }
 
+/// Signale immédiatement à l'agent qu'une autorisation UI est en attente,
+/// au lieu de laisser son appel sans aucun message pendant le délai.
+async fn notifier_approbation(
+    peer: &rmcp::service::Peer<RoleServer>,
+    progress_token: Option<rmcp::model::ProgressToken>,
+    nom: &str,
+    resume: &str,
+) {
+    let message = format!(
+        "Autorisation requise dans arbre-gpui pour {nom} : {resume}. Réponse attendue sous 180 s."
+    );
+    #[allow(deprecated)]
+    let notification = rmcp::model::LoggingMessageNotification::new(
+        rmcp::model::LoggingMessageNotificationParam::new(
+            rmcp::model::LoggingLevel::Info,
+            Value::String(message.clone()),
+        ),
+    );
+    let _ = peer
+        .send_notification(rmcp::model::ServerNotification::LoggingMessageNotification(
+            notification,
+        ))
+        .await;
+    if let Some(token) = progress_token {
+        let params = rmcp::model::ProgressNotificationParam::new(token, 0.0)
+            .with_message(message);
+        let _ = peer
+            .send_notification(rmcp::model::ServerNotification::ProgressNotification(
+                rmcp::model::ProgressNotification::new(params),
+            ))
+            .await;
+    }
+}
+
 /// Vérifie le droit d'écriture de l'agent pour cet outil ; si absent, demande
 /// une autorisation unique dans l'UI (modale) et l'enregistre.
 /// Retourne Ok(()) si l'action est autorisée, Err(réponse d'erreur) sinon.
@@ -504,11 +616,14 @@ async fn droit_action(
     nom: &str,
     agent: &str,
     resume: String,
+    peer: &rmcp::service::Peer<RoleServer>,
+    progress_token: Option<rmcp::model::ProgressToken>,
 ) -> Result<(), CallToolResult> {
     if droits::est_autorise(db_path, agent, &droits::portee_mcp(nom)) {
         droits::marquer_utilisation(db_path, agent);
         return Ok(());
     }
+    notifier_approbation(peer, progress_token, nom, &resume).await;
     match approbation::demander(agent, nom, resume).await {
         Ok(true) => {
             droits::accorder(db_path, agent, &droits::PORTEES_MCP).map_err(|erreur| {
@@ -535,6 +650,8 @@ async fn reponse_ecriture(
     nom: &str,
     args: &Option<JsonObject>,
     agent: &str,
+    peer: &rmcp::service::Peer<RoleServer>,
+    progress_token: Option<rmcp::model::ProgressToken>,
 ) -> CallToolResult {
     let operation = match ecriture::preparer(nom, args) {
         Ok(operation) => operation,
@@ -544,7 +661,7 @@ async fn reponse_ecriture(
             );
         }
     };
-    if let Err(reponse) = droit_action(db_path, nom, agent, operation.resume()).await {
+    if let Err(reponse) = droit_action(db_path, nom, agent, operation.resume(), peer, progress_token).await {
         return reponse;
     }
     match ecriture::executer(db_path, &operation) {
@@ -562,6 +679,8 @@ async fn reponse_edition(
     nom: &str,
     args: &Option<JsonObject>,
     agent: &str,
+    peer: &rmcp::service::Peer<RoleServer>,
+    progress_token: Option<rmcp::model::ProgressToken>,
 ) -> CallToolResult {
     let edition = match edition::preparer(nom, args) {
         Ok(edition) => edition,
@@ -571,7 +690,7 @@ async fn reponse_edition(
             );
         }
     };
-    if let Err(reponse) = droit_action(db_path, nom, agent, edition.resume()).await {
+    if let Err(reponse) = droit_action(db_path, nom, agent, edition.resume(), peer, progress_token).await {
         return reponse;
     }
     match edition::executer(db_path, &edition) {
@@ -590,6 +709,8 @@ async fn reponse_job(
     nom: &str,
     args: &Option<JsonObject>,
     agent: &str,
+    peer: &rmcp::service::Peer<RoleServer>,
+    progress_token: Option<rmcp::model::ProgressToken>,
 ) -> CallToolResult {
     let demande = match filae_jobs::preparer(nom, args) {
         Ok(demande) => demande,
@@ -599,7 +720,7 @@ async fn reponse_job(
             );
         }
     };
-    if let Err(reponse) = droit_action(db_path, nom, agent, demande.resume().to_string()).await {
+    if let Err(reponse) = droit_action(db_path, nom, agent, demande.resume().to_string(), peer, progress_token).await {
         return reponse;
     }
     match filae_jobs::executer(db_path, &demande) {
@@ -607,6 +728,32 @@ async fn reponse_job(
         Err(erreur) => {
             CallToolResult::error(format!("job impossible : {erreur:#}").into_contents())
         }
+    }
+}
+
+/// Chemin des outils de contrôle des synchronisations : validation, droit de
+/// l'agent, puis suspension/reprise/arrêt coopératif du site.
+async fn reponse_control(
+    db_path: &Path,
+    args: &Option<JsonObject>,
+    agent: &str,
+    peer: &rmcp::service::Peer<RoleServer>,
+    progress_token: Option<rmcp::model::ProgressToken>,
+) -> CallToolResult {
+    let demande = match sync_control::preparer(args) {
+        Ok(demande) => demande,
+        Err(erreur) => {
+            return CallToolResult::error(
+                format!("paramètres invalides : {erreur:#}").into_contents(),
+            );
+        }
+    };
+    if let Err(reponse) = droit_action(db_path, "sync_control", agent, demande.resume().to_string(), peer, progress_token).await {
+        return reponse;
+    }
+    match sync_control::executer(db_path, &demande) {
+        Ok(valeur) => resultat_succes(&valeur),
+        Err(erreur) => CallToolResult::error(format!("contrôle impossible : {erreur:#}").into_contents()),
     }
 }
 
@@ -622,7 +769,7 @@ impl ServerHandler for ArbreMcp {
              find_relationship_path, audit_lignee) avec niveau de preuve par lien. \
              Écriture : exige un droit permanent de l'agent, accordé une fois \
              dans l'application (onglet Agents pour gérer et révoquer) ; \
-             chaque écriture reste journalisée (research_log) et sauvegardée."
+             chaque écriture reste journalisée (research_log), au plus une sauvegarde par heure."
                 .into(),
         );
         config
@@ -653,13 +800,17 @@ impl ServerHandler for ArbreMcp {
             .map(|info| info.client_info.name.clone())
             .filter(|nom| !nom.trim().is_empty())
             .unwrap_or_else(|| "client-mcp-sans-nom".to_string());
+        let peer = context.peer.clone();
+        let progress_token = context.meta.get_progress_token();
         async move {
             let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
-                reponse_ecriture(&db_path, &nom, &args, &agent).await
+                reponse_ecriture(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
             } else if edition::OUTILS_EDITION.contains(&nom.as_str()) {
-                reponse_edition(&db_path, &nom, &args, &agent).await
+                reponse_edition(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
             } else if filae_jobs::OUTILS_JOBS.contains(&nom.as_str()) {
-                reponse_job(&db_path, &nom, &args, &agent).await
+                reponse_job(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
+            } else if sync_control::OUTILS_CONTROL.contains(&nom.as_str()) {
+                reponse_control(&db_path, &args, &agent, &peer, progress_token.clone()).await
             } else {
                 match dispatch(&db_path, &nom, &args) {
                     Ok(valeur) => resultat_succes(&valeur),

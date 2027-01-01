@@ -152,3 +152,32 @@ fn une_affirmation_proposee_ne_compte_que_si_une_lecture_la_soutient() {
     conn.execute("UPDATE claims SET status = 'rejected'", []).unwrap();
     assert_eq!(niveau(), 1);
 }
+
+#[test]
+fn liens_a_prouver_est_classes_par_dependance_et_date() {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO events (id, person_id, kind, date, place)
+             VALUES (100, 2, 'naissance', '1700', 'Metz');",
+        )
+        .unwrap();
+    let tous = liens_a_prouver(&base.0, &args(json!({"id": 1, "tout": true}))).unwrap();
+    assert_eq!(tous["total_liens"], 4);
+    let liens = tous["liens"].as_array().unwrap();
+    assert_eq!(liens[0]["relation_id"], 1, "le lien le plus dépendant vient en premier");
+    let relation3 = liens.iter().find(|l| l["relation_id"] == 3).unwrap();
+    assert_eq!(relation3["date"], "1700");
+    assert_eq!(relation3["lieu"], "Metz");
+
+    let sans_a = liens_a_prouver(&base.0, &args(json!({"id": 1}))).unwrap();
+    let ids: Vec<i64> = sans_a["liens"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["relation_id"].as_i64().unwrap())
+        .collect();
+    assert!(ids.contains(&3));
+    assert!(!ids.contains(&1));
+}

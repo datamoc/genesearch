@@ -52,6 +52,7 @@ impl SyncStatus {
             (Idle, Queued)
                 | (Queued, Running)
                 | (Queued, Idle)
+                | (Queued, Failed)
                 | (Running, Success)
                 | (Running, Failed)
                 | (Running, Idle)
@@ -195,6 +196,37 @@ pub fn save_path(session: &SiteSession, path: &Path) -> Result<()> {
     session.save(&mut connection)
 }
 
+/// Au démarrage, un ancien `QUEUED`/`RUNNING` ne peut plus correspondre à un
+/// worker de ce processus : la base a survécu à un redémarrage. On le marque
+/// FAILED avec une erreur explicite au lieu de bloquer les gardes-fous pendant
+/// des heures. Retourne `true` si un état a été récupéré.
+pub fn recover_interrupted(path: &Path, site: Site) -> Result<bool> {
+    let mut session = load_path(path, site)?;
+    if !matches!(session.status, SyncStatus::Queued | SyncStatus::Running) {
+        return Ok(false);
+    }
+    let ancien = session.status;
+    session.move_to(SyncStatus::Failed)?;
+    session.last_completed = Some(crate::services::now_iso());
+    session.last_error = Some(format!(
+        "Synchronisation {} interrompue par un redémarrage de l'application.",
+        ancien.as_str().to_lowercase()
+    ));
+    save_path(&session, path)?;
+    Ok(true)
+}
+
+/// Récupère tous les sites d'une base au démarrage.
+pub fn recover_all(path: &Path) -> Result<Vec<Site>> {
+    let mut recoveres = Vec::new();
+    for site in Site::ALL {
+        if recover_interrupted(path, site)? {
+            recoveres.push(site);
+        }
+    }
+    Ok(recoveres)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +344,35 @@ mod tests {
             .expect("insert");
         let loaded = SiteSession::load(&connection, Site::Filae).expect("load");
         assert_eq!(loaded.status, SyncStatus::Idle);
+    }
+
+    #[test]
+    fn recovery_marks_an_interrupted_sync_as_failed() {
+        let uniques = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "arbre-recovery-test-{}-{uniques}.db",
+            std::process::id()
+        ));
+        crate::services::create_database(&path, None).expect("base");
+        let mut session = SiteSession::new(Site::Filae);
+        session.move_to(SyncStatus::Queued).expect("queued");
+        session.move_to(SyncStatus::Running).expect("running");
+        save_path(&session, &path).expect("save running");
+
+        assert!(recover_interrupted(&path, Site::Filae).expect("recovery"));
+        let loaded = load_path(&path, Site::Filae).expect("loaded");
+        assert_eq!(loaded.status, SyncStatus::Failed);
+        assert!(
+            loaded
+                .last_error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("redémarrage")
+        );
+        assert!(!recover_interrupted(&path, Site::Filae).expect("second recovery"));
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -125,7 +125,10 @@ pub fn sync_tree(
         match read_sheet(client, id) {
             Ok(sheet) => Ok(sheet),
             Err(failure) => {
-                if matches!(failure, Failure::Stopped(_) | Failure::SignedOut) {
+                if matches!(
+                    failure,
+                    Failure::Stopped(_) | Failure::SignedOut | Failure::Control(_)
+                ) {
                     stopped = Some(failure.to_string());
                 }
                 Err(failure)

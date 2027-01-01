@@ -6,16 +6,23 @@
 //! Wired into the site modules in phases 2–3 and into the views in phase 4.
 #![allow(dead_code, unused_imports)]
 
+mod control;
 mod jobs;
 mod seams;
 mod session;
 mod vault;
 
+pub use control::{
+    ControlError, ControlStatus, checkpoint, reset as reset_control, resume as resume_control,
+    status as control_status, stop as stop_control, suspend as suspend_control,
+};
 pub use jobs::{JobBoard, JobError, JobId, JobSnapshot, JobStatus};
 pub use seams::{
     DefaultPrivacyGate, DefaultProofSink, Direction, Exchange, PrivacyGate, ProofSink, Seams,
 };
-pub use session::{SiteSession, SyncStatus, load_path, save_path};
+pub use session::{
+    SiteSession, SyncStatus, load_path, recover_all, recover_interrupted, save_path,
+};
 pub use vault::{
     MemoryVault, VAULT_PART, VAULT_PARTS, Vault, WindowsVault, part_name, split_parts,
 };

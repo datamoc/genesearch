@@ -16,7 +16,8 @@ use rmcp::model::JsonObject;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use crate::mcp::tools::{connect, id_arg};
+use crate::mcp::tools::{connect, id_arg, limit_arg};
+use crate::model::is_birth_kind;
 
 const NIVEAU_A: u8 = 3;
 const MAX_NOEUDS: i64 = 500;
@@ -434,6 +435,90 @@ pub fn audit_lignee(db: &std::path::Path, args: &Option<JsonObject>) -> Result<V
             "id": p, "nom": g.nom(*p), "extrait": extraits[p] })).collect::<Vec<_>>(),
         "liens_a_prouver_ou_detacher": liens,
         "conseil": "Prouver chaque lien par une lecture d'acte (ajouter_affirmation A avec lecture_id) ; à défaut, detacher_branche (réversible par rattacher_branche).",
+    }))
+}
+
+/// Naissance d'une personne, pour dater une filiation sans inventer de date.
+fn naissance(conn: &Connection, person: i64) -> Result<Option<(i64, Option<String>, Option<String>)>> {
+    let evenements: Vec<(i64, String, Option<String>, Option<String>)> = conn
+        .prepare("SELECT id, kind, date, place FROM events WHERE person_id = ?1 ORDER BY id")?
+        .query_map([person], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(evenements
+        .into_iter()
+        .find(|(_, kind, _, _)| is_birth_kind(kind))
+        .map(|(id, _, date, place)| (id, date, place)))
+}
+
+/// Filiations de l'ascendance d'une racine, classées par nombre d'ancêtres
+/// de cette racine qui dépendent du lien. Par défaut, seuls les liens sans
+/// preuve A sont retournés ; `tout: true` les inclut tous.
+pub fn liens_a_prouver(db: &std::path::Path, args: &Option<JsonObject>) -> Result<Value> {
+    let id_present = args.as_ref().and_then(|a| a.get("id")).is_some();
+    let racine_present = args.as_ref().and_then(|a| a.get("racine_id")).is_some();
+    if id_present && racine_present {
+        bail!("fournir exactement un des deux identifiants : id ou racine_id");
+    }
+    let cle = if racine_present { "racine_id" } else { "id" };
+    let (g, id) = charger_personne(db, args, cle)?;
+    let conn = connect(db)?;
+    let tous = g.ancetres(&[id], 0, None);
+    let limite = limit_arg(args, "limite", 100)?;
+    let tout = args
+        .as_ref()
+        .and_then(|a| a.get("tout"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut liens = Vec::new();
+    for enfant in &tous {
+        for &(parent, relation) in g.voisins(*enfant, true) {
+            let niveau = g.niveau(relation);
+            let dependants = g
+                .ancetres(&[parent], 0, None)
+                .intersection(&tous)
+                .count();
+            let (evenement, date, lieu) = naissance(&conn, *enfant)?
+                .map(|(id, date, place)| (Some(id), date, place))
+                .unwrap_or((None, None, None));
+            liens.push((
+                dependants,
+                relation,
+                json!({
+                    "relation_id": relation,
+                    "enfant_id": enfant,
+                    "enfant": g.nom(*enfant),
+                    "parent_id": parent,
+                    "parent": g.nom(parent),
+                    "certitude_lien": lettre(niveau),
+                    "nb_ancestres_dependants": dependants,
+                    "evenement_naissance_id": evenement,
+                    "date": date,
+                    "lieu": lieu,
+                }),
+                niveau,
+            ));
+        }
+    }
+    let total = liens.len();
+    let sans_a = liens.iter().filter(|(_, _, _, niveau)| *niveau < NIVEAU_A).count();
+    liens.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let liste: Vec<Value> = liens
+        .into_iter()
+        .filter(|(_, _, _, niveau)| tout || *niveau < NIVEAU_A)
+        .take(limite as usize)
+        .map(|(_, _, valeur, _)| valeur)
+        .collect();
+    Ok(json!({
+        "racine": { "id": id, "nom": g.nom(id) },
+        "total_liens": total,
+        "sans_preuve_A": sans_a,
+        "retournes": liste.len(),
+        "limite": limite,
+        "tout": tout,
+        "liens": liste,
+        "regle": "Classement par nombre d'ancêtres de la racine dépendant du lien ; date et lieu de la naissance de l'enfant.",
     }))
 }
 

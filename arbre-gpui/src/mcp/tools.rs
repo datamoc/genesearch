@@ -238,30 +238,9 @@ pub fn list_events_at_place(db: &Path, args: &Option<JsonObject>) -> Result<Valu
     Ok(json!({ "evenements": evenements, "limite": limite }))
 }
 
-/// Notice d'une source par identifiant.
+/// Notice d'une source enrichie : lectures, affirmations et images.
 pub fn get_source(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
-    let id = id_arg(args, "id")?;
-    let conn = connect(db)?;
-    let source = conn
-        .query_row(
-            "SELECT id, label, url, reference, local_file, consulted, published
-             FROM sources WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok(json!({
-                    "id": row.get::<_, i64>(0)?,
-                    "label": row.get::<_, String>(1)?,
-                    "url": row.get::<_, Option<String>>(2)?,
-                    "reference": row.get::<_, Option<String>>(3)?,
-                    "fichier_local": row.get::<_, Option<String>>(4)?,
-                    "consultee": row.get::<_, Option<String>>(5)?,
-                    "publiee": row.get::<_, i64>(6)?,
-                }))
-            },
-        )
-        .optional()?
-        .with_context(|| format!("source {id} introuvable"))?;
-    Ok(json!({ "source": source }))
+    crate::mcp::fiches::sources::get_source(db, args)
 }
 
 /// Recherche dans le journal de recherche (query / result).

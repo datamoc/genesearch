@@ -384,7 +384,10 @@ pub(crate) fn param_value(connection: &Connection, key: &str) -> Result<Option<S
 /// A failure that ends the session (Filae asked to stop, or the session is
 /// over) aborts the run ; any other error only fails its own document.
 pub(crate) fn is_fatal(failure: &Failure) -> bool {
-    matches!(failure, Failure::Stopped(_) | Failure::SignedOut)
+    matches!(
+        failure,
+        Failure::Stopped(_) | Failure::SignedOut | Failure::Control(_)
+    )
 }
 
 /// The local media a previous run synced for this document, if any.

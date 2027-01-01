@@ -182,10 +182,15 @@ de la base (aussi dans le coffre Windows), comparaison à temps constant, 401
 sans jeton ; filtrage anti-DNS-rebinding côté transport. Les lectures ouvrent
 la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées bornées.
 
-**Outils (39 au 01/01/2027).**
+**Outils (45 au 01/01/2027).**
 - Lecture base : `base_stats`, `search_persons`, `get_person`,
-  `search_full_text`, `list_events_at_place`, `get_source`,
-  `search_research_log`.
+  `search_full_text`, `list_events_at_place`, `get_source` (notice enrichie :
+  lectures complètes, affirmations liées et images/médias, avec les fichiers
+  locaux de la notice), `search_research_log`.
+- Fiches de preuve : `get_affirmation` (id ou `affirmation_id` : proposition et
+  notes complètes, sujet, lectures liées avec leur stance) et `get_lecture`
+  (id ou `lecture_id` : transcription, observation, personnes et affirmations
+  liées, lecture remplacée et lectures remplaçantes).
 - Parcours du graphe (lecture, niveau de preuve de chaque lien : A, B, C ou
   `null` = aucune preuve ; une chaîne vaut son maillon le plus faible ; une
   affirmation d'agent compte dès qu'elle est liée à une lecture) :
@@ -195,14 +200,21 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   personnes), `audit_lignee` (liens sans preuve A menant à des personnes dont
   les notes ou événements contiennent des mots-clés — noblesse par défaut ;
   `racines_prouvees` pour admettre la filiation d'un probant vivant).
+  `liens_a_prouver` (id ou `racine_id` : filiations de l'ascendance classées
+  par nombre d'ancêtres dépendants, avec date et lieu de naissance de
+  l'enfant ; par défaut les liens sans preuve A, `tout: true` pour tous).
 - Rapports de lecture : `list_affirmations` (filtres facultatifs statut,
-  certitude, sujet, `source_id`, `agent`/created_by ; rend le total avant
-  limite), `bilan_preuves` (liens de filiation sans preuve A — niveau
+  certitude, sujet, `source_id`, `agent`/created_by ; pagination `page` et
+  `limite`, `texte_complet: true` pour la proposition et les notes sans
+  troncature ; rend le total, la page et le nombre de pages), `bilan_preuves` (liens de filiation sans preuve A — niveau
   combinant la table `evidence` et les affirmations —, compteurs `evidence`
   et affirmations par statut et par certitude, lectures sans
   transcription), `verifier_identite` (recoupement factuel de deux personnes
   pour écarter les homonymes : concordances et écarts, **sans conclure** à
-  la place du lecteur).
+  la place du lecteur), `controler_coherence` (signaux du même moteur que la
+  vue Preuves : dates exactes contredites ou à revoir, avec personnes,
+  relations, dates et lieux ; `severite` = `toutes`, `contradiction` ou
+  `revue`, `limite` borne la liste ; **aucune conclusion automatique**).
 - Édition du graphe (droit d'agent requis ; mêmes garde-fous que ci-dessous) :
   `detacher_branche` (retire UN lien de filiation, `relation_id` ou
   `parent_id` + `enfant_id`, avec `motif` ; les personnes restent en base, la
@@ -249,14 +261,20 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   `journaliser_recherche`.
 - Filae lecture : `filae_sync_state`, `filae_linked_persons`,
   `filae_compare_person` (réseau, session du coffre ; refus si synchro en
-  cours ou session absente), `filae_job_status`.
+  cours ou session absente), `filae_job_status`. `sync_state` donne le même
+  état pour Filae ou Geneanet, avec le contrôle coopératif et le job MCP en
+  cours.
 - Jobs Filae asynchrones (règle du 31/12/2026 : une action longue ne bloque
   jamais l'appel) : `filae_job_start` (écriture ; opérations
   `comparer_fiches`, `telecharger_documents` avec `force`,
   `envoyer_evenement_document` avec `personne_id` + `evenement_id` local +
   `fichier` (jpg, png ou pdf rangé dans `travail/`), `marquer_source` avec `personne_id` + `media_guid` + `titre` +
   `evenement_id` local optionnel — marque un média déjà présent chez Filae
-  comme source inSource, liaisons conservées), `filae_job_cancel` (écriture).
+  comme source inSource, liaisons conservées), `filae_job_cancel` (écriture :
+  annulation en file ou arrêt coopératif d'un job en cours). `sync_control`
+  (écriture) suspend (`suspend`), reprend (`resume`) ou arrête (`stop`) la
+  synchro de Filae ou Geneanet ; l'arrêt prend effet au prochain point de
+  contrôle réseau, sans déconnexion, et annule les jobs en file.
   Le worker tourne en arrière-plan,
   un seul à la fois par site ; progression et résultat via
   `filae_job_status`.
@@ -268,16 +286,19 @@ l'utilisateur, une modale « Autoriser un agent à écrire » dans l'application
 accorde une fois les portées MCP, révocables à tout moment dans l'onglet
 « Agents » (fichier `<base>.droits-agents.json`, format partagé avec
 `scripts/droits_agents.py` (script à la racine du dépôt genesearch, hors
-package du skill), portée « scripts » pour les scripts Python).
+package du skill), portée « scripts » pour les scripts Python). Une notification
+MCP signale immédiatement à l’agent que cette autorisation est en attente.
 Limites documentées : les noms d'agents sont **déclarés par les agents
 eux-mêmes** — n'autoriser que des agents lancés soi-même ; le serveur sert la
 base ouverte au démarrage (changer de base ne re-cible pas le serveur) ;
-l'annulation d'un job ne vaut que pour les jobs en file, pas ceux en cours.
+l'annulation d'un job en file est immédiate ; pour un job en cours, l'arrêt est
+coopératif au prochain point de contrôle réseau (une requête HTTP en cours ne
+peut pas être interrompue).
 
 **Garde-fous des écritures.** Verrou « un seul writer » (fichier `.verrou`,
-miroir Python/Rust), sauvegarde dans `tmp/` (une copie de la base au plus par heure),
-transaction unique, validation explicite des références (le schéma n'a pas de
-clés étrangères), ligne `research_log` par opération. Pour Filae : porte vie
+miroir Python/Rust), **au plus une sauvegarde par heure** dans `tmp/`,
+transaction unique, validation explicite des références et clés étrangères
+SQLite, ligne `research_log` par opération. Pour Filae : porte vie
 privée (`may_be_sent`), unicité des images dans les deux sens
 (`filae_has_image` avant tout envoi), cadence 10 s par document, et **fenêtre
 de fraîcheur de 7 jours glissants** (`filae.vue.<id>` / `filae.docs.<id>` dans

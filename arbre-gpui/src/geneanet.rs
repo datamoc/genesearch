@@ -39,6 +39,8 @@ fn vault_service() -> String {
 pub enum Failure {
     /// Geneanet asks to stop, shows a captcha, or rate-limits (HTTP 429).
     Stopped(String),
+    /// Suspension/arrêt demandé par l'utilisateur via l'application ou MCP.
+    Control(String),
     /// The session is not authenticated or has expired.
     SignedOut,
     Other(String),
@@ -51,6 +53,7 @@ impl fmt::Display for Failure {
                 out,
                 "{reason} Le connecteur Geneanet s’est arrêté : vérifiez votre compte dans le navigateur."
             ),
+            Self::Control(message) => out.write_str(message),
             Self::SignedOut => write!(out, "La session Geneanet est terminée : reconnectez-vous."),
             Self::Other(message) => write!(out, "{message}"),
         }
@@ -132,18 +135,21 @@ impl Client {
         self.vault.load(&vault_service(), VAULT_KEY_LOGIN)
     }
 
-    fn wait_pace(&mut self) {
+    fn wait_pace(&mut self) -> Outcome<()> {
         if let Some(last) = self.last {
             let elapsed = last.elapsed();
             if elapsed < self.pace {
                 std::thread::sleep(self.pace - elapsed);
             }
         }
+        crate::connectors::checkpoint(Site::Geneanet)
+            .map_err(|error| Failure::Control(error.to_string()))?;
         self.last = Some(Instant::now());
+        Ok(())
     }
 
     fn get_text(&mut self, url: &str) -> Outcome<(u16, String)> {
-        self.wait_pace();
+        self.wait_pace()?;
         let response = self
             .agent
             .get(url)
@@ -170,7 +176,7 @@ impl Client {
         }
 
         let csrf = extract_csrf_token(&html);
-        self.wait_pace();
+        self.wait_pace()?;
         let mut form: Vec<(&str, &str)> = vec![
             ("_username", username.trim()),
             ("_password", password),
@@ -226,7 +232,7 @@ impl Client {
 
     /// Downloads a binary document to `dest`, respecting the configured pacing.
     pub fn download_file(&mut self, url: &str, dest: &Path) -> Outcome<u64> {
-        self.wait_pace();
+        self.wait_pace()?;
         let response = self
             .agent
             .get(url)

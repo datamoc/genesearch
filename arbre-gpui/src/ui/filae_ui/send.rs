@@ -10,6 +10,7 @@ use crate::{
 };
 
 impl GenealogyApp {
+    /// First click: shows what would be sent. Nothing leaves before the second.
     pub(super) fn filae_prepare(&mut self, line: &Line, cx: &mut Context<Self>) {
         let Some((person, sheet)) = &self.filae.sheet else {
             return;

@@ -15,6 +15,7 @@ pub mod droits;
 pub mod ecriture;
 pub mod edition;
 pub mod fichier_preuve;
+pub mod fiches;
 pub mod filae;
 pub mod filae_jobs;
 pub mod filae_operations;
@@ -24,6 +25,7 @@ pub mod http;
 mod preparation;
 pub mod rapports;
 pub mod server;
+pub mod sync_control;
 pub mod tools;
 pub mod verrou;
 

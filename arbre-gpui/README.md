@@ -54,6 +54,7 @@ L’application fonctionne avec une base SQLite au schéma `data/schema.sql` (em
 - **Statistiques** : âge au décès calculé sur dates exactes uniquement (médiane masquée si `n < 5`, rappel du biais des ancêtres directs) et regroupement en **familles de métiers** avec effectifs `(x/N)`.
 - **Sauvegardes** : rotation GFS (`src/services.rs`, mêmes règles que `recherche-genealogique/scripts/rotation_sauvegardes.py`) signalée après **Sauvegarder une copie…**.
 - **Fichier › Définir la personne racine…** : recherche une personne et enregistre `parametres.racine_person_id` dans la base (transaction unique + trace dans `research_log`). La base fait seule foi : rien n’est gardé dans `arbre-gpui.json`.
+- **Chargement initial** : un splash screen avec le logo de l’application reste affiché pendant la lecture de la base SQLite, puis l’application existante prend sa place dans la même fenêtre. Aucun texte ni barre de progression factice n’est affiché.
 - **Écran d’accueil** : affiché lorsqu’aucune base n’est trouvée au démarrage (actions Ouvrir / Nouvelle base, liste des bases récentes et rappel CLI/Python).
 
 Ordre de résolution du chemin au démarrage :
@@ -247,12 +248,14 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   `SQLITE_OPEN_READ_ONLY`, requêtes paramétrées, entrées validées et bornées
   (textes ≤ 200 caractères, limites ≤ 100 lignes), métacaractères LIKE échappés.
   Le serveur n’écoute que sur le loopback et rmcp filtre les hôtes (anti-DNS-rebinding).
-- **Outils exposés (39 au 01/01/2027)** : lecture de base (`base_stats`,
+- **Outils exposés (45 au 01/01/2027)** : lecture de base (`base_stats`,
   `search_persons`, `get_person`, `search_full_text` (index FTS5),
-  `list_events_at_place`, `get_source`, `search_research_log`), parcours du
+  `list_events_at_place`, `get_source` (enrichie : lectures, affirmations et
+  images), `get_affirmation`, `get_lecture`, `search_research_log`), parcours du
   graphe (`get_family`, `get_ancestors`, `get_descendants`,
-  `find_relationship_path`, `audit_lignee`), rapports (`list_affirmations`,
-  `bilan_preuves`, `verifier_identite`), outils Filae (`filae_sync_state` —
+  `find_relationship_path`, `audit_lignee`, `liens_a_prouver`), rapports
+  (`list_affirmations` avec pagination et texte complet, `bilan_preuves`,
+  `verifier_identite`, `controler_coherence`), outils Filae (`filae_sync_state` —
   machine à états de synchronisation, dernier rapport, progression —
   `filae_linked_persons` — personnes liées, GUID distants — et
   `filae_compare_person` — comparaison d'une personne liée avec sa fiche
@@ -277,7 +280,11 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   appartenance du média vérifiée, liaisons et description conservées,
   audit `research_log`). 
   `filae_job_status` (lecture) donne la progression et le message de résultat ;
-  `filae_job_cancel` (écriture) annule un job en file. Garde-fous
+  `filae_job_cancel` (écriture) annule un job en file ou demande l'arrêt
+  coopératif d'un job en cours. `sync_state` (lecture) donne l'état de Filae ou
+  Geneanet, et `sync_control` (écriture) suspend (`suspend`), reprend (`resume`)
+  ou arrête (`stop`) une synchro d'un site au prochain point de contrôle réseau,
+  sans déconnexion. Garde-fous
   anti-chevauchement dans les deux sens : un job ne démarre pas pendant une
   synchro de l'application, et les boutons de la vue Filae refusent de lancer
   une synchro pendant qu'un job MCP tourne.
@@ -299,7 +306,7 @@ Le jeton se lit dans le fichier `arbre-gpui.mcp-token` à côté de `arbre.db`.
 
 ### Phases 2/2b : outils d’écriture avec droits permanents par agent
 
-Les outils d'**écriture** (20 au total) exigent un droit permanent par agent :
+Les outils d'**écriture** (21 au total) exigent un droit permanent par agent :
 `enregistrer_lecture` (source + lecture + cibles person/events),
 `ajouter_affirmation` (claim, certitude A/B/C — la certitude **A** « acte lu »
 est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
@@ -309,7 +316,8 @@ est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
 `modifier_personne`, `ajouter_evenement`, `modifier_evenement`,
 `supprimer_evenement`, `supprimer_personne`, `fusionner_personnes` et
 `annuler_ecriture` pour les éditions ; `filae_job_start` et
-`filae_job_cancel` pour les jobs Filae.
+`filae_job_cancel` pour les jobs Filae et `sync_control` pour suspendre, reprendre
+ou arrêter une synchro Filae/Geneanet.
 
 Le flux d’une écriture est le suivant :
 
@@ -321,11 +329,11 @@ Le flux d’une écriture est le suivant :
    l’écriture s’exécute directement. Sinon, une modale « Autoriser un agent à
    écrire » s’ouvre une **seule fois** : l’utilisateur autorise l’agent (tous
    les outils MCP ou les scripts Python) ou refuse ; sans décision sous 180 s, la demande est refusée.
+   Une notification MCP signale immédiatement cette attente à l’agent.
 3. **Exécution sécurisée** (dans tous les cas) : verrou Windows « un seul
    writer » sur la base (miroir du verrou Python du socle, refus si un autre
-   processus écrit), **sauvegarde** dans
-   `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db` si la dernière a plus
-   d’une heure, transaction unique, validation explicite des références, puis entrée `research_log` traçant l’écriture. Le chemin de
+   processus écrit), **au plus une sauvegarde par heure** dans
+   `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db`, transaction unique, validation explicite des références, puis entrée `research_log` traçant l’écriture. Le chemin de
    la sauvegarde est retourné au client.
 
 **Gestion des droits — onglet « Agents »** : les droits sont stockés dans
@@ -348,7 +356,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **247 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **262 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 
@@ -359,6 +367,8 @@ Aucune vue partagée n’est fournie ; les captures et exports peuvent contenir 
 ## Organisation
 
 - `src/config.rs` : configuration `arbre-gpui.json`, bases récentes (MRU) et résolution du chemin au démarrage ;
+- `src/loading.rs` : splash screen statique pendant le chargement ;
+- `src/startup.rs` : lecture SQLite en arrière-plan et reprise des connecteurs ;
 - `src/services.rs` : validation, copie, rotation GFS et création de base à partir de `data/schema.sql` embarqué, écriture de `parametres.racine_person_id` et horodatage ISO ;
 - `src/gedcom.rs` : import/export GEDCOM 5.5.1 (parseur `CONC`/`CONT`, restauration des niveaux, masquage des vivants et contrôle anti-fuite indépendant) ;
 - `src/atlas.rs` : export Atlas HTML statique autonome et livrets factuels avec masquage obligatoire des vivants ;

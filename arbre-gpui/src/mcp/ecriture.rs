@@ -118,6 +118,7 @@ pub(crate) fn executer_en_transaction(
     let sauvegarde = sauvegarde(db, outil)?;
     let mut conn = Connection::open(db)
         .with_context(|| format!("ouverture en écriture de {}", db.display()))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     let tx = conn.transaction()?;
     let (mut resultat, journal) = travail(&tx)?;
     if let Some(resume) = journal {

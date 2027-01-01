@@ -122,7 +122,7 @@ impl GenealogyApp {
                         "En autorisant, cet agent pourra écrire sans nouvelle demande \
                          (outils d'écriture MCP : base et jobs Filae asynchrones). \
                          Droit révocable à tout moment dans l'onglet « Agents ». \
-                         Chaque écriture reste verrouillée, sauvegardée et journalisée. \
+                         Chaque écriture reste verrouillée et journalisée, au plus une sauvegarde par heure. \
                          Sans décision sous 180 s, la demande est refusée.",
                     ),
             )

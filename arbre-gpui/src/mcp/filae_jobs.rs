@@ -6,7 +6,8 @@
 //! (`connectors::jobs`, un seul worker par site) et rend la main
 //! immédiatement avec un `job_id` ; le travail s'exécute sur un thread de
 //! fond ; `filae_job_status` interroge l'avancement et le résultat ;
-//! `filae_job_cancel` annule un job encore en file.
+//! `filae_job_cancel` annule un job en file ou demande l'arrêt coopératif d'un
+//! job en cours (au prochain point de contrôle réseau, sans déconnexion).
 //!
 //! Opérations de lot : `comparer_fiches`, `telecharger_documents` (paramètre
 //! `force` pour ignorer la fenêtre de 7 jours). Opération d'envoi :
@@ -35,7 +36,10 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use rmcp::model::JsonObject;
 use serde_json::{Value, json};
 
-use crate::connectors::{JobId, JobSnapshot, Site, SyncStatus, jobs, load_path};
+use crate::connectors::{
+    JobId, JobSnapshot, JobStatus, Site, SyncStatus, checkpoint, control_status, jobs, load_path,
+    stop_control,
+};
 use crate::filae::sync;
 use crate::filae::{Client, SyncProgress};
 use crate::mcp::{fichier_preuve, filae_operations};
@@ -180,7 +184,7 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<DemandeJob> {
             let job_id = tools::id_arg(args, "job_id")? as JobId;
             Ok(DemandeJob {
                 params: Params::Annulation { job_id },
-                resume: format!("Annulation du job Filae #{job_id} (s'il est encore en file)"),
+                resume: format!("Annulation ou arrêt coopératif du job Filae #{job_id}"),
             })
         }
         autre => bail!("outil de job inconnu : {autre}"),
@@ -248,17 +252,32 @@ fn enfiler(params: &Params) -> Result<JobId> {
     Ok(job_id)
 }
 
-/// Annule un job encore en file.
+/// Annule un job en file, ou demande l'arrêt coopératif d'un job en cours.
 fn annuler(job_id: JobId) -> Result<Value> {
-    jobs()
-        .cancel(job_id)
-        .map_err(|e| anyhow!("{e}"))?;
-    PARAMS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&job_id);
-    let snapshot = jobs().get(job_id).context("job introuvable après annulation")?;
-    Ok(snapshot_json(&snapshot))
+    let snapshot = jobs().get(job_id).with_context(|| format!("job {job_id} inconnu"))?;
+    match snapshot.status {
+        JobStatus::Queued => {
+            jobs()
+                .cancel(job_id)
+                .map_err(|e| anyhow!("{e}"))?;
+            PARAMS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&job_id);
+            let snapshot = jobs().get(job_id).context("job introuvable après annulation")?;
+            Ok(snapshot_json(&snapshot))
+        }
+        JobStatus::Running => {
+            let controle = stop_control(Site::Filae);
+            let mut valeur = snapshot_json(&snapshot);
+            valeur["controle"] = json!(controle.as_str());
+            valeur["message"] = json!(
+                "Arrêt demandé : le worker Filae s'arrêtera au prochain point de contrôle, sans déconnexion."
+            );
+            Ok(valeur)
+        }
+        autre => bail!("job {job_id} au statut {autre} : annulation impossible"),
+    }
 }
 
 /// Lance le thread worker. Le worker boucle sur la file : plusieurs threads
@@ -270,6 +289,9 @@ fn demarrer_worker(db_path: PathBuf) {
 fn worker(db_path: PathBuf) {
     let board = jobs();
     loop {
+        if checkpoint(Site::Filae).is_err() {
+            break; // arrêt demandé entre deux jobs
+        }
         match board.start_next(Site::Filae) {
             Ok(Some(job)) => executer_job(&db_path, &job),
             Ok(None) => break, // file vide : le thread s'arrête
@@ -286,6 +308,14 @@ fn worker(db_path: PathBuf) {
 /// `finish`.
 fn executer_job(db_path: &Path, job: &JobSnapshot) {
     let board = jobs();
+    if let Err(erreur) = checkpoint(Site::Filae) {
+        let _ = board.finish(job.id, Err(erreur.to_string()));
+        PARAMS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&job.id);
+        return;
+    }
     let params = PARAMS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -431,6 +461,7 @@ fn snapshot_json(job: &JobSnapshot) -> Value {
         "site": job.site.label(),
         "type": job.kind,
         "statut": job.status.as_str(),
+        "controle": control_status(job.site).as_str(),
         "progression": job.progress.map(|(fait, total)| json!({ "fait": fait, "total": total })),
         "message": job.message,
     })

@@ -26,7 +26,10 @@
                     base TEXT NOT NULL, query TEXT NOT NULL, period TEXT,
                     result TEXT NOT NULL, next_step TEXT);
                  CREATE TABLE places (id INTEGER PRIMARY KEY, nom TEXT);
-                 CREATE TABLE media (id INTEGER PRIMARY KEY, source_id INTEGER);
+                 CREATE TABLE media (id INTEGER PRIMARY KEY, source_id INTEGER,
+                    filename TEXT NOT NULL, original_filename TEXT, sha256 TEXT,
+                    media_type TEXT NOT NULL DEFAULT 'original', mime_type TEXT,
+                    notes TEXT);
                  CREATE TABLE readings (id INTEGER PRIMARY KEY, source_id INTEGER);
                  CREATE TABLE claims (id INTEGER PRIMARY KEY, subject_id INTEGER);
                  CREATE TABLE evidence (id INTEGER PRIMARY KEY, claim TEXT);",

@@ -122,6 +122,29 @@ fn enfiler_puis_statut_puis_annuler() {
 }
 
 #[test]
+fn annuler_un_job_en_cours_demande_un_arret_cooperatif() {
+    let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
+    crate::connectors::reset_control(Site::Filae);
+    let base = BaseJetable::nouvelle();
+    let demande = demande_start("comparer_fiches", false);
+    let job_id = enfiler(&demande.params).unwrap();
+    let snapshot = jobs().start_next(Site::Filae).unwrap().unwrap();
+    assert_eq!(snapshot.id, job_id);
+
+    let annulation = preparer("filae_job_cancel", &args(json!({"job_id": job_id}))).unwrap();
+    let resultat = executer(&base.base, &annulation).unwrap();
+    assert_eq!(resultat["controle"], "STOP_REQUESTED");
+    assert_eq!(jobs().get(job_id).unwrap().status, JobStatus::Running);
+
+    // Le checkpoint du worker consomme la demande ; on termine le job factice.
+    assert!(checkpoint(Site::Filae).is_err());
+    jobs()
+        .finish(job_id, Err("arrêt de test".to_string()))
+        .unwrap();
+    crate::connectors::reset_control(Site::Filae);
+}
+
+#[test]
 fn enfiler_marque_le_job_queued() {
     let _garde = SERIE.lock().unwrap_or_else(|e| e.into_inner());
     let base = BaseJetable::nouvelle();

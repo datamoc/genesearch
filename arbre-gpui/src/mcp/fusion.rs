@@ -22,10 +22,9 @@ const REFS_PERSONNE: [(&str, &str); 4] = [
 ];
 /// Liaisons à clé composite : un doublon est écarté plutôt que fusionné.
 const LIAISONS_PERSONNE: [(&str, &str); 1] = [("media_people", "person_id")];
-/// Tables dépendantes d'un événement (colonne `event_id`).
-const REFS_EVENEMENT: [&str; 5] =
-    ["evidence", "media_events", "event_date_bounds", "reading_targets", "suggestions_ia"];
-/// (table, colonne) pointant vers `relations.id`.
+/// Tables dépendantes d'un événement : découvertes via les clés étrangères
+/// déclarées dans la base, pour couvrir aussi les anciennes tables comme
+/// `evidence` sans liste codée en dur.
 const REFS_RELATION: [(&str, &str); 6] = [
     ("evidence", "relation_id"),
     ("reading_targets", "relation_id"),
@@ -69,6 +68,39 @@ fn supprimer_lignes(tx: &Transaction, table: &str, colonne: &str, id: i64) -> Re
     Ok(())
 }
 
+fn identifiant(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Supprime les lignes qui référencent un événement via n'importe quelle clé
+/// étrangère déclarée dans la base. Les noms sont lus dans SQLite, pas dans
+/// une liste de tables susceptible d'être obsolète.
+fn supprimer_dependances_evenement(tx: &Transaction, id: i64) -> Result<()> {
+    let tables: Vec<String> = tx
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    for table in tables {
+        let references: Vec<(String, String)> = tx
+            .prepare(&format!("PRAGMA foreign_key_list({})", identifiant(&table)))?
+            .query_map([], |row| Ok((row.get(2)?, row.get(3)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (cible, colonne) in references {
+            if cible.eq_ignore_ascii_case("events") {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM {} WHERE {} = ?1",
+                        identifiant(&table),
+                        identifiant(&colonne)
+                    ),
+                    [id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn nom(tx: &Transaction, id: i64) -> Result<String> {
     Ok(tx.query_row("SELECT full_name FROM persons WHERE id = ?1", [id], |r| r.get(0))?)
 }
@@ -86,9 +118,7 @@ fn oublier_lien_filae(tx: &Transaction, id: i64) -> Result<()> {
 
 /// Retire un événement et ce qui en dépend.
 fn effacer_evenement(tx: &Transaction, id: i64) -> Result<()> {
-    for table in REFS_EVENEMENT {
-        supprimer_lignes(tx, table, "event_id", id)?;
-    }
+    supprimer_dependances_evenement(tx, id)?;
     if table_presente(tx, "claims") {
         tx.execute("DELETE FROM claims WHERE subject_type = 'event' AND subject_id = ?1", [id])?;
     }

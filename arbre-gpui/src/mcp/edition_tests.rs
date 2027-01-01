@@ -131,6 +131,28 @@ fn supprimer_evenement_et_personne_avec_garde_fous() {
 }
 
 #[test]
+fn supprimer_evenement_nettoie_aussi_les_anciennes_references() {
+    let base = BaseGraphe::nouvelle();
+    let nouvelle = jouer(&base, "creer_personne", json!({"prenoms": "Test", "nom": "Legacy"})).unwrap();
+    let personne = nouvelle["personne_id"].as_i64().unwrap();
+    let ev = jouer(&base, "ajouter_evenement", json!({"personne_id": personne, "type": "naissance"})).unwrap();
+    let evenement = ev["evenement_id"].as_i64().unwrap();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TABLE legacy_event_refs (event_id INTEGER REFERENCES events(id));
+             INSERT INTO evidence (claim, event_id, certainty) VALUES ('ancien', {evenement}, 'A');
+             INSERT INTO legacy_event_refs (event_id) VALUES ({evenement});"
+        ))
+        .unwrap();
+
+    jouer(&base, "supprimer_evenement", json!({"id": evenement, "motif": "ancienne référence"})).unwrap();
+    assert_eq!(compte(&base, &format!("SELECT COUNT(*) FROM evidence WHERE event_id = {evenement}")), 0);
+    assert_eq!(compte(&base, &format!("SELECT COUNT(*) FROM legacy_event_refs WHERE event_id = {evenement}")), 0);
+    assert_eq!(compte(&base, &format!("SELECT COUNT(*) FROM events WHERE id = {evenement}")), 0);
+}
+
+#[test]
 fn detacher_garde_preuves_details_et_lectures_sans_les_ceder_a_une_autre_relation() {
     let base = BaseGraphe::nouvelle();
     // 6 est la dernière relation : son numéro sera repris par la suivante.

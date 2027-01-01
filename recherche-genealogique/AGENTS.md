@@ -77,6 +77,42 @@ est optionnel, en lecture seule, avec double opt-in (`allow_calls: true` et
 code ; ne publie et n'envoie aucune donnée privée sans accord explicite. La
 configuration locale `mcp.servers.json` ne doit pas être versionnée.
 
+### Inventaire des scripts du package
+
+`genealogie.py` reste le point d'entrée principal ; les scripts ci-dessous
+s'appellent directement (`python scripts/NOM.py`). Les scripts du socle
+(`outils_communs.py`, `droits_agents.py`, …) sont à la racine du dépôt
+genesearch, hors package (voir SKILL.md).
+
+| Script | Rôle |
+|---|---|
+| **Audits et contrôles** | |
+| `audit_0_1_parents.py` | Ancêtres avec 0 ou 1 parent connu. |
+| `audit_all_branches.py` | Cartographie des fins de lignées (feuilles sans parents) d'une racine. |
+| `audit_suspect_unsourced.py` | Relations parentales non sourcées et incohérences d'âge dans l'ascendance. |
+| `classer_alertes_ascendance.py` | Classe les alertes selon les parentés directes, conjugales et descendantes. |
+| `compare_controle.py` | Compare deux rapports de contrôle (console sans noms, JSON local sensible). |
+| `verifier_masquage_gedcom.py` | Vérifie qu'un export GEDCOM masqué ne contient aucun nom de vivant. |
+| **Parenté, statistiques, recherche** | |
+| `calcul_consanguinite.py` | Coefficient de consanguinité de Wright (F) d'une personne. |
+| `criblage_consanguinite.py` | Crible de parenté entre conjoints pour toute la base. |
+| `statistiques.py` | Statistiques démographiques complètes (parité avec arbre-gpui). |
+| `grep_base.py` | Recherche plein-texte multi-mots, insensible à la casse et aux accents. |
+| `fiche_detail.py` | Fiche détaillée d'une ou plusieurs personnes (événements, preuves, proches). |
+| **Imports / exports alternatifs** | |
+| `gedcom7_import.py` / `gedcom7_export.py` | GEDCOM 7.0 (.ged, archive .gdz). |
+| `gramps_import.py` / `gramps_export.py` | Gramps XML (.gramps, .xml, .gpkg). |
+| `csv_import.py` / `csv_export.py` | CSV d'arbre généalogique (UTF-8). |
+| `gedcom_masque.py` | Masque les personnes probablement vivantes dans un export GEDCOM, puis contrôle le fichier écrit. |
+| **Sauvegardes et utilitaires** | |
+| `rotation_sauvegardes.py` | Sauvegarde horodatée et rotation GFS de la base. |
+| `creer_instantane_sqlite.py` | Instantané SQLite cohérent sans modifier la source. |
+| `compter_tables.py` | Comptes et IDs maximaux d'une base (lecture seule). |
+| `check_locales.py` | Cohérence des catalogues de traduction fr/en/de. |
+| **Modules techniques (non autonomes)** | |
+| `gedcom_relation_evidence.py` | Citations GEDCOM directes pour les preuves de relations (importé). |
+| `semantic_dates.py` | Parsing et formatage des dates sémantiques (importé). |
+
 ## Travailler à plusieurs agents
 
 - Lis `references/travail-parallele.md` avant toute écriture partagée. Les lectures canoniques sont partagées ; les écritures passent uniquement par le `work_path` créé avec `genealogie.py agents ... checkout`.

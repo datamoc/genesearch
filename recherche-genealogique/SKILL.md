@@ -121,6 +121,7 @@ Où chercher, par période et par lieu (Paris et ses particularités, Rhône, L�
 
 ## Outils et limites
 
+- **Catalogue des documents** : `references/documents.md` documente `documents.db`, la recherche plain texte sans OCR et les deux accès : outils MCP avec arbre-gpui, ou `scripts/catalogue_documents.py` autonome pour une installation limitée au skill (`--base` ou `ARBRE_DOCUMENTS_DB`). Le catalogue ne remplace pas `arbre.db` pour les preuves ; relis toujours l'acte original.
 - **Mémoire des pages déjà lues** (poste de travail) : avant d'ouvrir le navigateur, `scripts/consulter.py chercher NOM` puis `page URL` ; les images de registres connus s'obtiennent avec `image ARK N`. Commun à tous les agents, détail dans `AGENTS.md`. Après une lecture, dépose la page.
 - **Recherche web et lecture de pages** : bonne pour les notices, la presse numérisée indexée en texte, les sites d'associations. Insuffisante pour les bases rendues en JavaScript (recherche data.bnf.fr, moteurs d'archives départementales, index nominatifs) : une page « vide » ne veut pas dire « pas de résultat ».
 - **Navigateur piloté** (extension de navigateur, Playwright ou équivalent) quand il existe : seul moyen d'interroger ces bases et d'utiliser les comptes déjà connectés de l'utilisateur. Privilégie-le dès que la recherche web tourne en rond.

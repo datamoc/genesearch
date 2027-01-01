@@ -66,6 +66,18 @@ fn sauvegarde_recente(dossier: &Path, stem: &str) -> Option<PathBuf> {
 
 /// Dernière copie de la base si elle a moins d'une heure, sinon une nouvelle.
 fn sauvegarde(db: &Path, outil: &str) -> Result<PathBuf> {
+    sauvegarde_avec(db, outil, |source, destination| {
+        services::backup_database(source, destination).map(|_| ())
+    })
+}
+
+/// Variante du socle de sauvegarde pour une base SQLite sans schéma arbre-gpui.
+/// La cadence et le nommage sont partagés avec les écritures de `arbre.db`.
+pub(crate) fn sauvegarde_avec(
+    db: &Path,
+    outil: &str,
+    copie: impl FnOnce(&Path, &Path) -> Result<()>,
+) -> Result<PathBuf> {
     let dossier = crate::database_folder(db).join("tmp");
     std::fs::create_dir_all(&dossier)
         .with_context(|| format!("création de {}", dossier.display()))?;
@@ -74,7 +86,7 @@ fn sauvegarde(db: &Path, outil: &str) -> Result<PathBuf> {
         return Ok(recente);
     }
     let destination = dossier.join(format!("{stem}_{}_avant-mcp-{outil}.db", horodatage()));
-    services::backup_database(db, &destination).with_context(|| {
+    copie(db, &destination).with_context(|| {
         format!(
             "sauvegarde avant écriture MCP dans {}",
             destination.display()

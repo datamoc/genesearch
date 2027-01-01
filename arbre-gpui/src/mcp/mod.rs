@@ -13,6 +13,7 @@ mod archive_relation;
 pub mod auth;
 pub mod chronique;
 pub mod droits;
+pub mod documents;
 pub mod ecriture;
 pub mod edition;
 pub mod fiches;

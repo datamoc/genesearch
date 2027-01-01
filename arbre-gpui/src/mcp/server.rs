@@ -21,8 +21,8 @@ use rmcp::{
 use serde_json::{Map, Value, json};
 
 use crate::mcp::{
-    approbation, chronique, droits, ecriture, edition, fiches, filae as filae_tools, filae_jobs,
-    graphe, rapports, sync_control, tools,
+    approbation, chronique, droits, documents, ecriture, edition, fiches, filae as filae_tools,
+    filae_jobs, graphe, rapports, sync_control, tools,
 };
 
 /// Serveur MCP adossé à un chemin de base SQLite (ouvert en lecture seule
@@ -546,6 +546,7 @@ fn definitions() -> Vec<Tool> {
         ),
     ];
     outils.extend(chronique::definitions());
+    outils.extend(documents::definitions());
     outils
 }
 
@@ -581,6 +582,8 @@ fn dispatch(
         "filae_compare_person" => filae_tools::compare_person(db_path, args),
         "filae_job_status" => filae_jobs::statut(args),
         "get_chronique" => chronique::get_chronique(db_path, args),
+        "chercher_documents" => documents::chercher_documents(db_path, args),
+        "documents_a_lire" => documents::documents_a_lire(db_path, args),
         autre => return Err(format!("outil inconnu : {autre}")),
     };
     resultat.map_err(|erreur| format!("{erreur:#}"))
@@ -696,6 +699,45 @@ async fn reponse_ecriture(
         Ok(valeur) => resultat_succes(&valeur),
         Err(erreur) => {
             CallToolResult::error(format!("écriture échouée : {erreur:#}").into_contents())
+        }
+    }
+}
+
+/// Chemin des outils du catalogue documents.db : le droit est celui de la base
+/// principale, tandis que le verrou, la copie et le journal restent dans le
+/// catalogue séparé.
+async fn reponse_documents(
+    db_path: &Path,
+    nom: &str,
+    args: &Option<JsonObject>,
+    agent: &str,
+    peer: &rmcp::service::Peer<RoleServer>,
+    progress_token: Option<rmcp::model::ProgressToken>,
+) -> CallToolResult {
+    let operation = match documents::preparer(nom, args) {
+        Ok(operation) => operation,
+        Err(erreur) => {
+            return CallToolResult::error(
+                format!("paramètres invalides : {erreur:#}").into_contents(),
+            );
+        }
+    };
+    if let Err(reponse) = droit_action(
+        db_path,
+        nom,
+        agent,
+        operation.resume(),
+        peer,
+        progress_token,
+    )
+    .await
+    {
+        return reponse;
+    }
+    match documents::executer(db_path, agent, &operation) {
+        Ok(valeur) => resultat_succes(&valeur),
+        Err(erreur) => {
+            CallToolResult::error(format!("écriture du catalogue échouée : {erreur:#}").into_contents())
         }
     }
 }
@@ -818,7 +860,8 @@ impl ServerHandler for ArbreMcp {
              find_relationship_path, audit_lignee) avec niveau de preuve par lien. \
              Écriture : exige un droit permanent de l'agent, accordé une fois \
              dans l'application (onglet Agents pour gérer et révoquer) ; \
-             chaque écriture reste journalisée (research_log), au plus une sauvegarde par heure."
+             chaque écriture de arbre.db reste journalisée (research_log), au plus une sauvegarde par heure ; \
+             le catalogue documents.db utilise son journal local journal_documents et sa propre copie horaire."
                 .into(),
         );
         config
@@ -852,6 +895,8 @@ impl ServerHandler for ArbreMcp {
         async move {
             let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
                 reponse_ecriture(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
+            } else if documents::OUTILS_ECRITURE.contains(&nom.as_str()) {
+                reponse_documents(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
             } else if edition::OUTILS_EDITION.contains(&nom.as_str())
                 || chronique::OUTILS.contains(&nom.as_str())
             {

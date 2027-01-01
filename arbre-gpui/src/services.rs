@@ -148,6 +148,47 @@ pub fn backup_database(source: &Path, destination: &Path) -> Result<Option<PathB
     finish_draft(&draft, destination, copied)
 }
 
+/// Copy any SQLite database without requiring the arbre-gpui schema.
+///
+/// The catalog of online documents is a separate database and has no `persons`
+/// table. This variant checks SQLite integrity before and after `VACUUM INTO`,
+/// while keeping the same atomic installation as `backup_database`.
+pub fn backup_sqlite(source: &Path, destination: &Path) -> Result<Option<PathBuf>> {
+    if !source.is_file() {
+        bail!("Fichier introuvable : {}", source.display());
+    }
+    if same_file(source, destination) {
+        bail!("La copie doit porter un autre nom que la base elle-même.");
+    }
+    let draft = draft_path(destination)?;
+    let copied = copy_sqlite(source, &draft);
+    finish_draft(&draft, destination, copied)
+}
+
+fn copy_sqlite(source: &Path, draft: &Path) -> Result<()> {
+    let original = open_read_only(source)?;
+    let etat: String = original
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .context("contrôle d’intégrité de la base source")?;
+    if etat != "ok" {
+        bail!("La base source est incohérente : {etat}");
+    }
+    let target = draft
+        .to_str()
+        .context("Nom de fichier non pris en charge")?;
+    original
+        .execute("VACUUM INTO ?1", params![target])
+        .context("Impossible de copier la base SQLite")?;
+    let copy = open_read_only(draft)?;
+    let etat: String = copy
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .context("contrôle d’intégrité de la copie")?;
+    if etat != "ok" {
+        bail!("La copie SQLite est incomplète : {etat}");
+    }
+    Ok(())
+}
+
 fn copy_database(source: &Path, draft: &Path) -> Result<()> {
     let count = |connection: &Connection| -> rusqlite::Result<i64> {
         connection.query_row("SELECT COUNT(*) FROM persons", [], |row| row.get(0))
@@ -461,7 +502,8 @@ pub struct BackupRotationReport {
 /// - current year: 1/month
 /// - previous years: 1/year
 ///
-/// Only files named `arbre_*.db` participate; `arbre.db` and other names are ignored.
+/// Files named `arbre_*.db` and `documents_*.db` participate, in separate
+/// retention families; the canonical databases and other names are ignored.
 pub fn analyze_backup_rotation(folder: &Path, now: SimpleDateTime) -> Result<BackupRotationReport> {
     let mut report = BackupRotationReport::default();
     if !folder.is_dir() {
@@ -481,14 +523,24 @@ pub fn analyze_backup_rotation(folder: &Path, now: SimpleDateTime) -> Result<Bac
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default();
-        if name == "arbre.db" || !name.starts_with("arbre_") {
+        let famille = if name.starts_with("arbre_") {
+            "arbre"
+        } else if name.starts_with("documents_") {
+            "documents"
+        } else {
+            continue;
+        };
+        if name == "arbre.db" || name == "documents.db" {
             continue;
         }
         let Some(dt) = parse_backup_filename_date(name) else {
             continue;
         };
-        let key = gfs_bucket_key(dt, now);
-        buckets.entry(key).or_default().push((dt, path));
+        let (niveau, periode) = gfs_bucket_key(dt, now);
+        buckets
+            .entry((niveau, format!("{famille}:{periode}")))
+            .or_default()
+            .push((dt, path));
     }
     for (_, mut items) in buckets {
         items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -830,6 +882,40 @@ mod tests {
                 .iter()
                 .any(|p| p.ends_with("arbre_20240701_080000.db"))
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_rotation_separe_les_familles_arbre_et_documents() {
+        let dir = std::env::temp_dir().join(format!(
+            "arbre-gpui-rotation-documents-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create dir");
+        for name in [
+            "arbre_20261225_100000.db",
+            "arbre_20261225_103000.db",
+            "documents_20261225_100000.db",
+            "documents_20261225_103000.db",
+        ] {
+            fs::write(dir.join(name), b"x").expect("write fixture");
+        }
+        let now = SimpleDateTime {
+            year: 2026,
+            month: 12,
+            day: 25,
+            hour: 12,
+            minute: 0,
+            second: 0,
+        };
+        let report = analyze_backup_rotation(&dir, now).expect("analyze");
+        assert_eq!(report.kept.len(), 2);
+        assert_eq!(report.to_delete.len(), 2);
+        assert!(report.kept.iter().any(|path| path
+            .ends_with("arbre_20261225_103000.db")));
+        assert!(report.kept.iter().any(|path| path
+            .ends_with("documents_20261225_103000.db")));
         let _ = fs::remove_dir_all(&dir);
     }
 }

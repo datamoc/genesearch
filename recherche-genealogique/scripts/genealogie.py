@@ -42,6 +42,8 @@ COMMANDS = {
     "migrer6": "migrate_v0130_to_v0140.py",
     "migrer7": "migrate_v0140_to_v0150.py",
     "recits": "recits.py",
+    "documents": "catalogue_documents.py",
+    "catalogue": "catalogue_documents.py",
     "mcp": "mcp_client.py",
     "agents": "agents.py",
     "coordonne": "agents.py",

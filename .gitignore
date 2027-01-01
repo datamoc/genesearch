@@ -5,6 +5,7 @@
 #   tmp/     = temporaire ; travail/ = résultats — ignorés
 /tmp/
 /travail/
+/rapport-thais/
 # tools/ contient des scripts avec des données familiales (lots, corrections, transcriptions)
 # et des modules propres conservés pour dépendances (controle_structure, comparer_deux_bases…) :
 # ignoré ; à revoir si les données sont fictionalisées.

@@ -251,7 +251,7 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   (textes ≤ 200 caractères, limites ≤ 100 lignes). Les recherches par nom ou lieu
   ignorent accents, majuscules et ordre des mots.
   Le serveur n’écoute que sur le loopback et rmcp filtre les hôtes (anti-DNS-rebinding).
-- **Outils exposés (54 au 01/01/2027)** : lieux et récits (`get_chronique`), lecture de base (`base_stats`,
+- **Outils exposés** : lieux et récits (`get_chronique`), lecture de base (`base_stats`,
   `search_persons`, `get_person`, `search_full_text` (index FTS5),
   `list_events_at_place`, `get_source` (enrichie : lectures, affirmations et
   images), `get_affirmation`, `get_lecture`, `search_research_log`), parcours du
@@ -268,6 +268,16 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   affirmations, jobs Filae asynchrones). La liste exhaustive et le détail de
   chaque outil sont dans `../recherche-genealogique/references/mcp.md`.
   Test réel : `python scripts/test_mcp_filae.py` (script à la racine du dépôt).
+- **Catalogue des documents en ligne** : `chercher_documents` et `documents_a_lire`
+  lisent `travail/documents.db` en `READ_ONLY` (chemin par défaut
+  `<dossier de arbre.db>/travail/documents.db`, surcharge `ARBRE_DOCUMENTS_DB`).
+  La recherche plain texte porte sur les textes déjà enregistrés dans `vues.texte`
+  et ne lance aucun OCR ; un indice OCR ou index reste une piste, et la relecture
+  de l’acte reste nécessaire pour la preuve. `enregistrer_document` met à jour
+  les métadonnées ou une page lue, y compris
+  `resultat=aucun_resultat`, sans déduire de niveau de preuve. Cette écriture
+  utilise le droit d’agent de l’application, mais son verrou, sa copie horaire et
+  son journal `journal_documents` restent dans `documents.db`, séparé de `arbre.db`.
 - **Jobs Filae asynchrones** (phase 3d, règle de Michel du 31/12/2026) : une
   action Filae longue ne bloque jamais un appel MCP. `filae_job_start`
   (écriture, droit d'agent requis) enfile un travail sur le tableau de jobs
@@ -309,7 +319,7 @@ Le jeton se lit dans le fichier `arbre-gpui.mcp-token` à côté de `arbre.db`.
 
 ### Phases 2/2b : outils d’écriture avec droits permanents par agent
 
-Les outils d'**écriture** (29 au total) exigent un droit permanent par agent :
+Les outils d'**écriture** (30 au total) exigent un droit permanent par agent :
 `enregistrer_lecture` (source + lecture + cibles person/events),
 `ajouter_affirmation` (claim, certitude A/B/C — la certitude **A** « acte lu »
 est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
@@ -322,7 +332,8 @@ est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
 `creer_recit`, `modifier_recit`, `relier_chronique`, `prouver_chronique`,
 `illustrer_chronique` et `supprimer_chronique` pour les lieux et récits ; `filae_job_start` et
 `filae_job_cancel` pour les jobs Filae et `sync_control` pour suspendre, reprendre
-ou arrêter une synchro Filae/Geneanet.
+ou arrêter une synchro Filae/Geneanet ; `enregistrer_document` pour le catalogue
+documents séparé.
 
 Le flux d’une écriture est le suivant :
 
@@ -339,7 +350,9 @@ Le flux d’une écriture est le suivant :
    writer » sur la base (miroir du verrou Python du socle, refus si un autre
    processus écrit), **au plus une sauvegarde par heure** dans
    `tmp/<base>_AAAAMMJJ_HHMMSS_avant-mcp-<outil>.db`, transaction unique, validation explicite des références, puis entrée `research_log` traçant l’écriture. Le chemin de
-   la sauvegarde est retourné au client.
+   la sauvegarde est retourné au client. Pour `enregistrer_document`, ces trois
+   mécanismes (verrou, copie et journal) sont appliqués à `documents.db`, sans
+   transaction entre les deux bases.
 
 **Gestion des droits — onglet « Agents »** : les droits sont stockés dans
 `<stem>.droits-agents.json` à côté de la base (format JSON partagé avec les

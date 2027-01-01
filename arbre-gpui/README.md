@@ -4,7 +4,7 @@ Application de bureau Rust qui affiche et parcourt localement une base généalo
 
 ## L’interface
 
-- **Navigation latérale** : les treize vues, groupées en Arbre, Éventails, Explorer et En ligne, avec affichage permanent du nom et du dossier de la base courante en bas.
+- **Navigation latérale** : les quinze vues, groupées en Arbre, Éventails, Explorer, En ligne et Outils, avec affichage permanent du nom et du dossier de la base courante en bas.
 - **Barre supérieure** : menu **Fichier** (ouvrir, créer, recharger, sauvegarder une copie, définir la personne racine, bases récentes), précédent et suivant, personne choisie, recherche avec résultats flottants, affichage du panneau de détails.
 - **Panneau de détails** : identité, événements et liens de famille de la personne, chacun avec ses preuves.
 - Thème sombre prune, titres à empattements ; le jaune est réservé à la personne choisie et à ce qui demande attention.
@@ -31,7 +31,7 @@ La vue **Filae** (`--vue filae`) met la fiche en ligne à côté de la fiche loc
 - **Filae → base** : la valeur entre avec une preuve de niveau B. L’ancienne valeur est notée dans `research_log`.
 - **Arrêt** : au premier avertissement, refus ou captcha, la session est oubliée et plus rien n’est envoyé. Le client envoie le user-agent de Firefox (identité partagée par tous les connecteurs, `connectors::BROWSER_USER_AGENT`).
 
-La **synchro par lot** (phase 2b, `src/filae/sync.rs`, câblée dans la vue en phase 4) compare toutes les personnes reliées à leur fiche en ligne — rapport seulement, les copies restent au clic — et télécharge les documents attachés **à raison d’un document toutes les 10 secondes** (`filae::client::DOCUMENT_PACE`, cadence confirmée le 31/12/2026, voir `scripts/filae-api.md` §1). Dans la vue, la carte **Synchronisation** porte les boutons « Comparer les fiches reliées » et « Télécharger les documents » (arrivée dans `travail/sources/filae` à côté de la base) ; chaque ligne de comparaison dont l’événement existe sur Filae propose « Document → Filae » (choix du fichier, envoi lié à l’événement distant), et la carte de confirmation propose « Envoyer avec un document… » (la valeur de l’événement puis le document, par `send_event_and_document`). Les actes sont téléchargés **en pleine résolution** par la chaîne viewer identifiée le 31/12/2026 (`ViewerDetails` → `documentPageDetails` → export IIP `/iipsrv?FIF=…&CVT=jpeg`, voir `scripts/filae-api.md` §3.3). Chaque image est enregistrée sur disque et dans les tables `sources`/`media`/`media_people`, avec une ligne `research_log` ; les documents déjà synchronisés (`parametres` `filae.media.<id>`) sont ignorés, l’**unicité des images** est vérifiée dans les deux sens (règle du 31/12/2026, `scripts/filae-api.md` §1) : une image déjà en base n’est jamais retéléchargée ni stockée en double (média, identité page/acte, puis sha256), et aucune image n’est envoyée à Filae sans vérifier d’abord qu’il ne l’a pas déjà (`filae_has_image`, appelé par `send_document`). L’**envoi vers Filae** existe désormais (`scripts/filae-api.md` §3.4) : `send_event_and_document` envoie la valeur d’un événement puis son document lié (upload multipart cadencé 10 s, porte vie privée, journal `research_log`). La même porte vie privée (né depuis 1900 ou peut-être vivant) s’applique. L’état de la synchro suit la machine à états `connectors::SiteSession` (`parametres` `connecteur.filae.*`). **Fenêtre de fraîcheur** (règle de Michel du 31/12/2026) : une personne dont la fiche a été comparée (resp. les documents synchronisés) il y a **moins de 7 jours glissants** n’est pas resynchronisée — deux horodatages indépendants par personne dans `parametres` (`filae.vue.<id>`, `filae.docs.<id>`), seules les exécutions réussies sont horodatées (un échec est retenté au lot suivant) ; le bouton **« Forcer (ignorer les 7 jours) »** de la carte Synchronisation désactive la fenêtre pour les deux lots. Les rapports comptent les personnes écartées par fraîcheur (« récentes ignorées »).
+La **synchro par lot** (phase 2b, `src/filae/sync.rs`, câblée dans la vue Filae) compare toutes les personnes reliées à leur fiche en ligne — rapport seulement, les copies restent au clic — et télécharge les documents attachés **à raison d’un document toutes les 10 secondes** (`filae::client::DOCUMENT_PACE`, cadence confirmée le 31/12/2026, voir `scripts/filae-api.md` §1). Dans la vue, la carte **Synchronisation** porte les boutons « Comparer les fiches reliées » et « Télécharger les documents » (arrivée dans `travail/sources/filae` à côté de la base) ; chaque ligne de comparaison dont l’événement existe sur Filae propose « Document → Filae » (choix du fichier, envoi lié à l’événement distant), et la carte de confirmation propose « Envoyer avec un document… » (la valeur de l’événement puis le document, par `send_event_and_document`). Les actes sont téléchargés **en pleine résolution** par la chaîne viewer identifiée le 31/12/2026 (`ViewerDetails` → `documentPageDetails` → export IIP `/iipsrv?FIF=…&CVT=jpeg`, voir `scripts/filae-api.md` §3.3). Chaque image est enregistrée sur disque et dans les tables `sources`/`media`/`media_people`, avec une ligne `research_log` ; les documents déjà synchronisés (`parametres` `filae.media.<id>`) sont ignorés, l’**unicité des images** est vérifiée dans les deux sens (règle du 31/12/2026, `scripts/filae-api.md` §1) : une image déjà en base n’est jamais retéléchargée ni stockée en double (média, identité page/acte, puis sha256), et aucune image n’est envoyée à Filae sans vérifier d’abord qu’il ne l’a pas déjà (`filae_has_image`, appelé par `send_document`). L’**envoi vers Filae** existe désormais (`scripts/filae-api.md` §3.4) : `send_event_and_document` envoie la valeur d’un événement puis son document lié (upload multipart cadencé 10 s, porte vie privée, journal `research_log`). La même porte vie privée (né depuis 1900 ou peut-être vivant) s’applique. L’état de la synchro suit la machine à états `connectors::SiteSession` (`parametres` `connecteur.filae.*`). **Fenêtre de fraîcheur** (règle de Michel du 31/12/2026) : une personne dont la fiche a été comparée (resp. les documents synchronisés) il y a **moins de 7 jours glissants** n’est pas resynchronisée — deux horodatages indépendants par personne dans `parametres` (`filae.vue.<id>`, `filae.docs.<id>`), seules les exécutions réussies sont horodatées (un échec est retenté au lot suivant) ; le bouton **« Forcer (ignorer les 7 jours) »** de la carte Synchronisation désactive la fenêtre pour les deux lots. Les rapports comptent les personnes écartées par fraîcheur (« récentes ignorées »). Les chemins `scripts/…` cités dans cette section sont relatifs à la **racine du dépôt genesearch**.
 
 Les conditions de Filae prévoient un accès par navigateur : l’usage de ce connecteur est un choix de l’abonné. Geneanet protège ses arbres par un contrôle anti-robot ; l’échange passe par le presse-papiers ou par GEDCOM.
 
@@ -52,7 +52,7 @@ L’application fonctionne avec une base SQLite au schéma `data/schema.sql` (em
 - **Fichier › Exporter un Atlas HTML…** : génère un fichier HTML statique autonome (ouvrable depuis le disque sans serveur ni réseau) avec livrets factuels (personnes + sources, puis lieux), masquage des vivants obligatoire et seconde passe anti-fuite.
 - **Éventail des ancêtres** : option **Dates complètes**, export **SVG…** vectoriel où les personnes probablement en vie apparaissent « Masqué », sans nom ni date (le bouton **SVG : vivants masqués** permet de les montrer, dans un fichier nommé `…_PRIVE.svg` à ne pas partager) et persistance du nombre de générations dans `arbre-gpui.json`.
 - **Statistiques** : âge au décès calculé sur dates exactes uniquement (médiane masquée si `n < 5`, rappel du biais des ancêtres directs) et regroupement en **familles de métiers** avec effectifs `(x/N)`.
-- **Sauvegardes** : rotation GFS (`src/services.rs`, mêmes règles que `scripts/rotation_sauvegardes.py`) signalée après **Sauvegarder une copie…**.
+- **Sauvegardes** : rotation GFS (`src/services.rs`, mêmes règles que `recherche-genealogique/scripts/rotation_sauvegardes.py`) signalée après **Sauvegarder une copie…**.
 - **Fichier › Définir la personne racine…** : recherche une personne et enregistre `parametres.racine_person_id` dans la base (transaction unique + trace dans `research_log`). La base fait seule foi : rien n’est gardé dans `arbre-gpui.json`.
 - **Écran d’accueil** : affiché lorsqu’aucune base n’est trouvée au démarrage (actions Ouvrir / Nouvelle base, liste des bases récentes et rappel CLI/Python).
 
@@ -201,7 +201,7 @@ Dans la recherche, les huit premiers résultats sont proposés. **Entrée** sél
 
 ## Icône de l’application
 
-L’exécutable embarque un petit **arbre stylisé à racines** (métaphore de l’arbre généalogique) dessiné aux couleurs de la charte : `assets/logo.ico`, source vectorielle `assets/logo.svg`. Le `build.rs` l’insère dans les ressources Windows via `embed-resource` (compilateur `llvm-rc`) : barre de titre, barre des tâches et explorateur l’affichent au lieu de l’icône Rust par défaut. Pour le redessiner : modifier la géométrie dans `scripts/generer_logo_arbre.py` puis relancer `python scripts/generer_logo_arbre.py` (Pillow), qui régénère le SVG, les PNG et l’ICO multi-tailles.
+L’exécutable embarque un petit **arbre stylisé à racines** (métaphore de l’arbre généalogique) dessiné aux couleurs de la charte : `assets/logo.ico`, source vectorielle `assets/logo.svg`. Le `build.rs` l’insère dans les ressources Windows via `embed-resource` (compilateur `llvm-rc`) : barre de titre, barre des tâches et explorateur l’affichent au lieu de l’icône Rust par défaut. Pour le redessiner : modifier la géométrie dans `scripts/generer_logo_arbre.py` (script à la **racine du dépôt**) puis relancer `python scripts/generer_logo_arbre.py` (Pillow), qui régénère le SVG, les PNG et l’ICO multi-tailles.
 
 ## Carte entièrement hors ligne
 
@@ -231,7 +231,7 @@ cargo run -- --check
 
 Le contrôle indique les totaux de toutes les lignes, puis les sous-ensembles réellement analysés : événements rattachés à une personne et relations parent/conjoint aux extrémités valides. Chaque couverture distingue A/B/C, niveau non reconnu et sans preuve courante. Il affiche aussi les alertes de cohérence, les géodonnées hors ligne et les correspondances de lieux. Ces compteurs sont des instantanés et dépendent du contenu de la base au moment de l’exécution.
 
-## Serveur MCP (phases 1, 2 et 2b : lecture + écriture à droits permanents)
+## Serveur MCP (lecture, écriture à droits permanents et connecteur Filae)
 
 Quand l’application tourne avec une base ouverte, un serveur **MCP** (Model Context
 Protocol) démarre en tâche de fond sur `http://127.0.0.1:8765/mcp` (port modifiable par
@@ -247,15 +247,21 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   `SQLITE_OPEN_READ_ONLY`, requêtes paramétrées, entrées validées et bornées
   (textes ≤ 200 caractères, limites ≤ 100 lignes), métacaractères LIKE échappés.
   Le serveur n’écoute que sur le loopback et rmcp filtre les hôtes (anti-DNS-rebinding).
-- **Outils exposés** : `base_stats`, `search_persons`, `get_person`, `search_full_text`
-  (index FTS5), `list_events_at_place`, `get_source`, `search_research_log`,
-  ainsi que les outils Filae (phases 3a/3b) : `filae_sync_state`
-  (machine à états de synchronisation, dernier rapport, progression),
-  `filae_linked_persons` (personnes liées, GUID distants) et
-  `filae_compare_person` (comparaison d'une personne liée avec sa fiche
-  distante — réseau, session reprise du coffre Windows ; refus propre si
-  une synchronisation tourne dans l'application ou si la session est
-  absente). Test réel : `python scripts/test_mcp_filae.py`.
+- **Outils exposés (39 au 01/01/2027)** : lecture de base (`base_stats`,
+  `search_persons`, `get_person`, `search_full_text` (index FTS5),
+  `list_events_at_place`, `get_source`, `search_research_log`), parcours du
+  graphe (`get_family`, `get_ancestors`, `get_descendants`,
+  `find_relationship_path`, `audit_lignee`), rapports (`list_affirmations`,
+  `bilan_preuves`, `verifier_identite`), outils Filae (`filae_sync_state` —
+  machine à états de synchronisation, dernier rapport, progression —
+  `filae_linked_persons` — personnes liées, GUID distants — et
+  `filae_compare_person` — comparaison d'une personne liée avec sa fiche
+  distante, réseau, session reprise du coffre Windows ; refus propre si une
+  synchronisation tourne dans l'application ou si la session est absente),
+  plus les outils d'**écriture à droit d'agent** (édition du graphe et des
+  affirmations, jobs Filae asynchrones). La liste exhaustive et le détail de
+  chaque outil sont dans `../recherche-genealogique/references/mcp.md`.
+  Test réel : `python scripts/test_mcp_filae.py` (script à la racine du dépôt).
 - **Jobs Filae asynchrones** (phase 3d, règle de Michel du 31/12/2026) : une
   action Filae longue ne bloque jamais un appel MCP. `filae_job_start`
   (écriture, droit d'agent requis) enfile un travail sur le tableau de jobs
@@ -293,11 +299,17 @@ Le jeton se lit dans le fichier `arbre-gpui.mcp-token` à côté de `arbre.db`.
 
 ### Phases 2/2b : outils d’écriture avec droits permanents par agent
 
-Trois outils d’écriture sont exposés en plus des outils de lecture :
+Les outils d'**écriture** (20 au total) exigent un droit permanent par agent :
 `enregistrer_lecture` (source + lecture + cibles person/events),
 `ajouter_affirmation` (claim, certitude A/B/C — la certitude **A** « acte lu »
 est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
-`research_log`).
+`research_log`) pour la base ; `detacher_branche`, `rattacher_branche`,
+`valider_affirmation` (unique ou par lot), `contrer_affirmation`,
+`rattacher_image`, `remplacer_lecture`, `ajouter_relation`, `creer_personne`,
+`modifier_personne`, `ajouter_evenement`, `modifier_evenement`,
+`supprimer_evenement`, `supprimer_personne`, `fusionner_personnes` et
+`annuler_ecriture` pour les éditions ; `filae_job_start` et
+`filae_job_cancel` pour les jobs Filae.
 
 Le flux d’une écriture est le suivant :
 
@@ -307,8 +319,8 @@ Le flux d’une écriture est le suivant :
 2. **Droit de l’agent** : l’agent est identifié par son `clientInfo.name`
    (handshake MCP). S’il détient un **droit permanent** pour l’outil,
    l’écriture s’exécute directement. Sinon, une modale « Autoriser un agent à
-   écrire » s’ouvre une **seule fois** : l’utilisateur autorise l’agent (3
-   outils MCP) ou refuse ; sans décision sous 180 s, la demande est refusée.
+   écrire » s’ouvre une **seule fois** : l’utilisateur autorise l’agent (tous
+   les outils MCP ou les scripts Python) ou refuse ; sans décision sous 180 s, la demande est refusée.
 3. **Exécution sécurisée** (dans tous les cas) : verrou Windows « un seul
    writer » sur la base (miroir du verrou Python du socle, refus si un autre
    processus écrit), **sauvegarde** dans
@@ -318,7 +330,7 @@ Le flux d’une écriture est le suivant :
 
 **Gestion des droits — onglet « Agents »** : les droits sont stockés dans
 `<stem>.droits-agents.json` à côté de la base (format JSON partagé avec les
-scripts Python, voir `scripts/droits_agents.py`). L’onglet liste chaque agent
+scripts Python, voir `scripts/droits_agents.py`, script à la **racine du dépôt**). L’onglet liste chaque agent
 (nom, portées, date d’octroi, dernière utilisation) avec un bouton **Révoquer**
 à effet immédiat, et permet d’autoriser un agent par son nom (portées « Outils
 MCP » et/ou « Scripts Python »). Les scripts Python writers exigent la portée
@@ -326,8 +338,6 @@ MCP » et/ou « Scripts Python »). Les scripts Python writers exigent la porté
 remplacement du hash SHA-256 demandé à chaque écriture. Limites : les noms
 d’agents sont **déclarés par les agents eux-mêmes** ; n’autorisez que des
 agents que vous avez vous-mêmes lancés, et révoquez tout agent inconnu.
-
-Phase 3 (prévue) : opérations du connecteur.
 
 ## Tests et vérifications
 

@@ -32,10 +32,11 @@ pub const PORTEE_SCRIPTS: &str = "scripts";
 /// d'écriture de la base, les outils de jobs/contrôle des connecteurs les
 /// outils d'édition du graphe, et ceux des lieux et récits). Une autorisation unique dans l'UI couvre
 /// toutes ces portées.
-pub const PORTEES_MCP: [&str; 29] = [
+pub const PORTEES_MCP: [&str; 30] = [
     "mcp:enregistrer_lecture",
     "mcp:ajouter_affirmation",
     "mcp:journaliser_recherche",
+    "mcp:enregistrer_document",
     "mcp:filae_job_start",
     "mcp:filae_job_cancel",
     "mcp:sync_control",

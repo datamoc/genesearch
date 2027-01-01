@@ -1,0 +1,1090 @@
+//! Catalogue séparé des documents en ligne (`travail/documents.db`).
+//!
+//! Les deux outils de lecture ouvrent ce fichier en `READ_ONLY`. L'écriture
+//! `enregistrer_document` utilise le droit d'agent de l'application principale,
+//! mais son verrou, sa sauvegarde et son journal restent dans `documents.db` :
+//! aucune transaction ne traverse les deux bases. La recherche plain texte
+//! interroge les textes déjà enregistrés dans `vues.texte`, sans lancer d'OCR.
+//! Un indice OCR ou index reste une piste : la relecture de l'acte est nécessaire
+//! pour une preuve. Le catalogue ne contient pas de niveau de preuve ;
+//! `vues.source_id` est seulement un lien vers `arbre.db`.
+
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use rmcp::model::{JsonObject, Tool};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, params, params_from_iter, types::Value as SqlValue,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::mcp::{ecriture, preparation, server::schema, tools, verrou::Verrou};
+use crate::model;
+use crate::services;
+
+pub const OUTILS_ECRITURE: [&str; 1] = ["enregistrer_document"];
+
+const MAX_CLE: usize = 200;
+const MAX_CHEMIN: usize = 500;
+const MAX_URL: usize = 2_000;
+const MAX_TEXTE: usize = 20_000;
+const MAX_NOTE: usize = 2_000;
+const MAX_EXTRAIT: usize = 500;
+
+/// Chemin du catalogue : `<dossier de arbre.db>/travail/documents.db`.
+/// `ARBRE_DOCUMENTS_DB` permet une installation particularisée ; un chemin
+/// relatif à cette variable part du dossier de la base principale.
+pub fn chemin_catalogue(db: &Path) -> PathBuf {
+    if let Some(valeur) = std::env::var_os("ARBRE_DOCUMENTS_DB")
+        && !valeur.is_empty()
+    {
+        let chemin = PathBuf::from(valeur);
+        return if chemin.is_absolute() {
+            chemin
+        } else {
+            crate::database_folder(db).join(chemin)
+        };
+    }
+    crate::database_folder(db)
+        .join("travail")
+        .join("documents.db")
+}
+
+fn meme_fichier(gauche: &Path, droite: &Path) -> bool {
+    match (std::fs::canonicalize(gauche), std::fs::canonicalize(droite)) {
+        (Ok(gauche), Ok(droite)) => gauche == droite,
+        _ => gauche == droite,
+    }
+}
+
+fn page_arg(args: &Option<JsonObject>) -> Result<i64> {
+    match args.as_ref().and_then(|args| args.get("page")) {
+        None => Ok(1),
+        Some(valeur) => {
+            let page = valeur.as_i64().context("paramètre page entier requis")?;
+            ensure!(page >= 1, "paramètre page doit être positif");
+            Ok(page)
+        }
+    }
+}
+
+fn option_texte_simple(args: &Option<JsonObject>, cle: &str, max: usize) -> Result<Option<String>> {
+    let texte = preparation::texte_optionnel(args, cle, max)?;
+    if let Some(ref texte) = texte {
+        ensure!(
+            !texte.chars().any(char::is_control),
+            "paramètre {cle} : caractères de contrôle refusés"
+        );
+    }
+    Ok(texte)
+}
+
+fn option_enum(
+    args: &Option<JsonObject>,
+    cle: &str,
+    max: usize,
+    choix: &[&str],
+) -> Result<Option<String>> {
+    let valeur = option_texte_simple(args, cle, max)?;
+    if let Some(ref texte) = valeur {
+        ensure!(
+            choix.contains(&texte.as_str()),
+            "paramètre {cle} doit valoir {}",
+            choix.join(", ")
+        );
+    }
+    Ok(valeur)
+}
+
+fn nombre_vues(args: &Option<JsonObject>) -> Result<Option<i64>> {
+    match args.as_ref().and_then(|args| args.get("nb_vues")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(valeur) => {
+            let nombre = valeur.as_i64().context("paramètre nb_vues entier requis")?;
+            ensure!(nombre >= 0, "paramètre nb_vues doit être positif ou nul");
+            Ok(Some(nombre))
+        }
+    }
+}
+
+fn verifier_syntaxe_fichier(brut: &str) -> Result<String> {
+    let chemin = brut.trim();
+    ensure!(!chemin.is_empty(), "paramètre fichier vide");
+    ensure!(
+        chemin.chars().count() <= MAX_CHEMIN,
+        "paramètre fichier trop long (max {MAX_CHEMIN} caractères)"
+    );
+    ensure!(
+        !chemin.chars().any(char::is_control),
+        "paramètre fichier : caractères de contrôle refusés"
+    );
+    let normalize = chemin.replace('\\', "/");
+    ensure!(
+        !normalize.starts_with("//") && !normalize.starts_with('/'),
+        "paramètre fichier : chemin réseau ou absolu Unix refusé"
+    );
+    ensure!(
+        !normalize.split('/').any(|component| component == ".."),
+        "paramètre fichier : remontée de dossier refusée"
+    );
+    ensure!(
+        chemin
+            .char_indices()
+            .all(|(index, character)| character != ':' || index == 1),
+        "paramètre fichier : caractère « : » inattendu"
+    );
+    if chemin.as_bytes().get(1) == Some(&b':') {
+        ensure!(
+            matches!(chemin.as_bytes().get(2), Some(b'/') | Some(b'\\')),
+            "paramètre fichier : chemin de lecteur relatif refusé"
+        );
+    }
+    Ok(chemin.to_string())
+}
+
+fn hash_valide(texte: &str) -> bool {
+    texte.len() == 64 && texte.chars().all(|character| character.is_ascii_hexdigit())
+}
+
+#[derive(Clone, Default)]
+struct ChampsDocument {
+    depot: Option<String>,
+    serie: Option<String>,
+    titre: Option<String>,
+    cote: Option<String>,
+    debut: Option<String>,
+    fin: Option<String>,
+    url: Option<String>,
+    nb_vues: Option<i64>,
+    statut: Option<String>,
+    note: Option<String>,
+}
+
+impl ChampsDocument {
+    fn est_vide(&self) -> bool {
+        self.depot.is_none()
+            && self.serie.is_none()
+            && self.titre.is_none()
+            && self.cote.is_none()
+            && self.debut.is_none()
+            && self.fin.is_none()
+            && self.url.is_none()
+            && self.nb_vues.is_none()
+            && self.statut.is_none()
+            && self.note.is_none()
+    }
+}
+
+#[derive(Clone, Default)]
+struct ChampsVue {
+    url_image: Option<String>,
+    fichier: Option<String>,
+    sha256: Option<String>,
+    texte: Option<String>,
+    nature: Option<String>,
+    lecteur: Option<String>,
+    source_id: Option<i64>,
+}
+
+impl ChampsVue {
+    fn a_contenu(&self) -> bool {
+        self.url_image.is_some()
+            || self.fichier.is_some()
+            || self.sha256.is_some()
+            || self.texte.is_some()
+            || self.nature.is_some()
+            || self.source_id.is_some()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resultat {
+    NonSpecifie,
+    Trouve,
+    AucunResultat,
+}
+
+impl Resultat {
+    fn nom(self) -> &'static str {
+        match self {
+            Resultat::NonSpecifie => "non_specifie",
+            Resultat::Trouve => "trouve",
+            Resultat::AucunResultat => "aucun_resultat",
+        }
+    }
+}
+
+/// Opération validée, sans effet de bord avant l'approbation UI.
+#[derive(Clone)]
+pub struct OperationDocument {
+    cle: String,
+    vue: Option<i64>,
+    document: ChampsDocument,
+    vue_champs: ChampsVue,
+    resultat: Resultat,
+}
+
+impl OperationDocument {
+    pub fn resume(&self) -> String {
+        let vue = self
+            .vue
+            .map(|numero| format!("vue {numero}"))
+            .unwrap_or_else(|| "métadonnées du document".to_string());
+        format!(
+            "Catalogue documents : {} ({}), résultat {}",
+            self.cle,
+            vue,
+            self.resultat.nom()
+        )
+    }
+}
+
+/// Validation pure des paramètres de `enregistrer_document`.
+pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<OperationDocument> {
+    ensure!(nom == "enregistrer_document", "outil inconnu : {nom}");
+    let cle = preparation::texte(args, "cle", MAX_CLE)?;
+    ensure!(
+        !cle.chars().any(char::is_control),
+        "paramètre cle : caractères de contrôle refusés"
+    );
+    let vue = preparation::entier_optionnel(args, "vue")?;
+    let document = ChampsDocument {
+        depot: option_texte_simple(args, "depot", 100)?,
+        serie: option_texte_simple(args, "serie", 300)?,
+        titre: option_texte_simple(args, "titre", 500)?,
+        cote: option_texte_simple(args, "cote", 500)?,
+        debut: option_texte_simple(args, "debut", 100)?,
+        fin: option_texte_simple(args, "fin", 100)?,
+        url: option_texte_simple(args, "url", MAX_URL)?,
+        nb_vues: nombre_vues(args)?,
+        statut: option_enum(
+            args,
+            "statut",
+            30,
+            &["a_lire", "partiel", "lu", "inaccessible"],
+        )?,
+        note: preparation::texte_optionnel(args, "note", MAX_NOTE)?,
+    };
+    let fichier = option_texte_simple(args, "fichier", MAX_CHEMIN)?
+        .map(|chemin| verifier_syntaxe_fichier(&chemin))
+        .transpose()?;
+    let sha256 = option_texte_simple(args, "sha256", 64)?.map(|hash| hash.to_ascii_lowercase());
+    if let Some(ref hash) = sha256 {
+        ensure!(
+            hash_valide(hash),
+            "paramètre sha256 : 64 caractères hexadécimaux requis"
+        );
+    }
+    let vue_champs = ChampsVue {
+        url_image: option_texte_simple(args, "url_image", MAX_URL)?,
+        fichier,
+        sha256,
+        texte: preparation::texte_optionnel(args, "texte", MAX_TEXTE)?,
+        nature: option_enum(
+            args,
+            "nature",
+            30,
+            &["transcription", "index", "resume", "ocr"],
+        )?,
+        lecteur: option_texte_simple(args, "lecteur", 200)?,
+        source_id: preparation::entier_optionnel(args, "source_id")?,
+    };
+    let resultat_brut = option_enum(args, "resultat", 30, &["trouve", "aucun_resultat"])?;
+    let resultat_brut = match resultat_brut.as_deref() {
+        None => Resultat::NonSpecifie,
+        Some("trouve") => Resultat::Trouve,
+        Some("aucun_resultat") => Resultat::AucunResultat,
+        Some(_) => bail!("résultat invalide"),
+    };
+    let contenu_vue = vue_champs.a_contenu();
+    let resultat = if vue.is_none() {
+        ensure!(
+            !contenu_vue && vue_champs.lecteur.is_none() && resultat_brut == Resultat::NonSpecifie,
+            "une vue ou un résultat exige le paramètre entier vue"
+        );
+        ensure!(
+            !document.est_vide(),
+            "aucun champ de document à enregistrer"
+        );
+        Resultat::NonSpecifie
+    } else {
+        match resultat_brut {
+            Resultat::NonSpecifie if contenu_vue => Resultat::Trouve,
+            Resultat::NonSpecifie => {
+                bail!("préciser resultat ou fournir au moins un champ de la vue")
+            }
+            Resultat::Trouve => Resultat::Trouve,
+            Resultat::AucunResultat => Resultat::AucunResultat,
+        }
+    };
+    if resultat == Resultat::Trouve {
+        ensure!(contenu_vue, "aucun contenu de vue à enregistrer");
+        if vue_champs.texte.is_some() {
+            ensure!(
+                vue_champs.nature.is_some(),
+                "nature est requise avec une transcription ou un texte"
+            );
+        }
+    }
+    if resultat == Resultat::AucunResultat {
+        ensure!(
+            vue_champs.texte.is_none()
+                && vue_champs.nature.is_none()
+                && vue_champs.url_image.is_none()
+                && vue_champs.fichier.is_none()
+                && vue_champs.sha256.is_none()
+                && vue_champs.source_id.is_none(),
+            "un résultat négatif n'accepte que la page, le lecteur et les métadonnées du document"
+        );
+    }
+    Ok(OperationDocument {
+        cle,
+        vue,
+        document,
+        vue_champs,
+        resultat,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Lectures du catalogue
+// ---------------------------------------------------------------------------
+
+fn mots_recherche(texte: &str) -> Result<Vec<String>> {
+    let mots: Vec<String> = model::normalize(texte)
+        .split(|character: char| {
+            character.is_whitespace() || matches!(character, '-' | '\'' | '’' | ',')
+        })
+        .filter(|mot| !mot.is_empty())
+        .map(String::from)
+        .collect();
+    ensure!(!mots.is_empty(), "aucun mot à rechercher");
+    Ok(mots)
+}
+
+fn normalise_champs(champs: &[Option<&str>]) -> String {
+    model::normalize(
+        &champs
+            .iter()
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn correspond(mots: &[String], texte: &str) -> bool {
+    let texte = model::normalize(texte);
+    mots.iter().all(|mot| texte.contains(mot))
+}
+
+struct LigneRecherche {
+    cle: String,
+    cote: Option<String>,
+    titre: String,
+    debut: Option<String>,
+    fin: Option<String>,
+    url: Option<String>,
+    statut: Option<String>,
+    vue: Option<Value>,
+    nature: Option<String>,
+    fichier: Option<String>,
+    url_image: Option<String>,
+    source_id: Option<i64>,
+    texte: Option<String>,
+}
+
+impl LigneRecherche {
+    fn document(&self) -> String {
+        normalise_champs(&[
+            Some(self.cle.as_str()),
+            self.cote.as_deref(),
+            Some(self.titre.as_str()),
+        ])
+    }
+
+    fn json(&self, est_vue: bool, extrait: Option<String>) -> Value {
+        json!({
+            "type": if est_vue { "vue" } else { "document" },
+            "cle": self.cle,
+            "cote": self.cote,
+            "titre": self.titre,
+            "debut": self.debut,
+            "fin": self.fin,
+            "url": self.url,
+            "statut": self.statut,
+            "vue": if est_vue { self.vue.clone() } else { None },
+            "nature": if est_vue { self.nature.clone() } else { None },
+            "fichier": if est_vue { self.fichier.clone() } else { None },
+            "url_image": if est_vue { self.url_image.clone() } else { None },
+            "source_id": if est_vue { self.source_id } else { None },
+            "extrait": extrait,
+        })
+    }
+}
+
+/// Recherche plain texte dans les titres et les textes déjà enregistrés,
+/// sans lancer d'OCR ; un résultat ne remplace pas la relecture de l'acte.
+pub fn chercher_documents(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    chercher_dans(&chemin_catalogue(db), args)
+}
+
+fn valeur_json(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<Value>> {
+    let valeur = row.get::<_, SqlValue>(index)?;
+    Ok(match valeur {
+        SqlValue::Null => None,
+        SqlValue::Integer(nombre) => Some(Value::from(nombre)),
+        SqlValue::Real(nombre) => Some(Value::from(nombre)),
+        SqlValue::Text(texte) => Some(match texte.parse::<i64>() {
+            Ok(nombre) => Value::from(nombre),
+            Err(_) => Value::String(texte),
+        }),
+        SqlValue::Blob(octets) => {
+            Some(Value::String(String::from_utf8_lossy(&octets).into_owned()))
+        }
+    })
+}
+
+fn ligne_de_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LigneRecherche> {
+    Ok(LigneRecherche {
+        cle: row.get(0)?,
+        cote: row.get(1)?,
+        titre: row.get(2)?,
+        debut: row.get(3)?,
+        fin: row.get(4)?,
+        url: row.get(5)?,
+        statut: row.get(6)?,
+        vue: valeur_json(row, 7)?,
+        nature: row.get(8)?,
+        fichier: row.get(9)?,
+        url_image: row.get(10)?,
+        source_id: row.get(11)?,
+        texte: row.get(12)?,
+    })
+}
+
+fn traiter_groupe_recherche(
+    groupe: &[LigneRecherche],
+    mots: &[String],
+    offset: i64,
+    fin_page: i64,
+    total: &mut i64,
+    resultats: &mut Vec<Value>,
+) {
+    let document_correspond = correspond(mots, &groupe[0].document());
+    let mut vue_trouvee = false;
+    for ligne in groupe {
+        if let Some(texte) = ligne.texte.as_deref()
+            && correspond(mots, texte)
+        {
+            vue_trouvee = true;
+            let position = *total;
+            *total += 1;
+            if position >= offset && position < fin_page {
+                resultats.push(ligne.json(true, Some(preparation::tronque(texte, MAX_EXTRAIT))));
+            }
+        }
+    }
+    // Un titre ou une cote qui correspond produit une ligne de document,
+    // pas une ligne par vue. Si un texte correspond, ses vues suffisent.
+    if document_correspond && !vue_trouvee {
+        let position = *total;
+        *total += 1;
+        if position >= offset && position < fin_page {
+            resultats.push(groupe[0].json(false, None));
+        }
+    }
+}
+
+fn chercher_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    let texte = tools::text_arg(args, "texte")?;
+    let mots = mots_recherche(&texte)?;
+    let limite = tools::limit_arg(args, "limite", 20)?;
+    let page = page_arg(args)?;
+    let offset = (page - 1).saturating_mul(limite);
+    let fin_page = offset.saturating_add(limite);
+    let conn = tools::connect(catalogue)?;
+    let mut statement = conn.prepare(
+        "SELECT d.cle, d.cote, d.titre, d.debut, d.fin, d.url, d.statut,\n\
+                v.vue, v.nature, v.fichier, v.url_image, v.source_id, v.texte\n\
+         FROM documents d\n\
+         LEFT JOIN vues v ON v.cle = d.cle\n\
+             AND v.texte IS NOT NULL AND trim(v.texte) <> ''\n\
+         ORDER BY d.debut, d.cle, v.vue",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut resultats = Vec::new();
+    let mut total = 0_i64;
+    let mut groupe = Vec::new();
+    let mut cle_courante: Option<String> = None;
+    while let Some(row) = rows.next()? {
+        let ligne = ligne_de_row(row)?;
+        if cle_courante
+            .as_deref()
+            .is_some_and(|cle| cle != ligne.cle.as_str())
+        {
+            traiter_groupe_recherche(&groupe, &mots, offset, fin_page, &mut total, &mut resultats);
+            groupe.clear();
+        }
+        cle_courante = Some(ligne.cle.clone());
+        groupe.push(ligne);
+    }
+    if !groupe.is_empty() {
+        traiter_groupe_recherche(&groupe, &mots, offset, fin_page, &mut total, &mut resultats);
+    }
+    drop(rows);
+    drop(statement);
+    let pages = if total == 0 {
+        0
+    } else {
+        (total + limite - 1) / limite
+    };
+    Ok(json!({
+        "resultats": resultats,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "limite": limite,
+    }))
+}
+
+/// Liste les documents encore à lire, avec filtres facultatifs.
+pub fn documents_a_lire(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    a_lire_dans(&chemin_catalogue(db), args)
+}
+
+fn a_lire_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    let depot = option_texte_simple(args, "depot", 100)?;
+    let serie = option_texte_simple(args, "serie", 300)?;
+    let annee = preparation::entier_optionnel(args, "annee")?;
+    if let Some(annee) = annee {
+        ensure!(
+            annee <= 9999,
+            "paramètre annee doit être compris entre 1 et 9999"
+        );
+    }
+    let limite = tools::limit_arg(args, "limite", 50)?;
+    let page = page_arg(args)?;
+    let offset = (page - 1).saturating_mul(limite);
+    let serie_like = serie.map(|texte| format!("%{texte}%"));
+    let filtres = "WHERE (?1 IS NULL OR lower(d.depot) = lower(?1))\n\
+        AND (?2 IS NULL OR d.serie LIKE ?2)\n\
+        AND (?3 IS NULL OR (\n\
+            d.debut GLOB '[0-9][0-9][0-9][0-9]*' AND\n\
+            cast(substr(d.debut, 1, 4) AS integer) <= ?3 AND\n\
+            coalesce(d.fin, d.debut) GLOB '[0-9][0-9][0-9][0-9]*' AND\n\
+            cast(substr(coalesce(d.fin, d.debut), 1, 4) AS integer) >= ?3\n\
+        ))\n\
+        AND d.statut IN ('a_lire', 'partiel')";
+    let conn = tools::connect(catalogue)?;
+    let total: i64 = conn.query_row(
+        &format!("SELECT count(*) FROM documents d {filtres}"),
+        params![depot.clone(), serie_like.clone(), annee],
+        |row| row.get(0),
+    )?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT d.cle, d.depot, d.serie, d.titre, d.cote, d.debut, d.fin,\n\
+                d.url, d.nb_vues, d.statut\n\
+         FROM documents d {filtres}\n\
+         ORDER BY d.debut, d.cle LIMIT ?4 OFFSET ?5"
+    ))?;
+    let documents = statement
+        .query_map(params![depot, serie_like, annee, limite, offset], |row| {
+            Ok(json!({
+                "cle": row.get::<_, String>(0)?,
+                "depot": row.get::<_, String>(1)?,
+                "serie": row.get::<_, Option<String>>(2)?,
+                "titre": row.get::<_, String>(3)?,
+                "cote": row.get::<_, Option<String>>(4)?,
+                "debut": row.get::<_, Option<String>>(5)?,
+                "fin": row.get::<_, Option<String>>(6)?,
+                "url": row.get::<_, Option<String>>(7)?,
+                "nb_vues": row.get::<_, Option<i64>>(8)?,
+                "statut": row.get::<_, String>(9)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let pages = if total == 0 {
+        0
+    } else {
+        (total + limite - 1) / limite
+    };
+    Ok(json!({
+        "documents": documents,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "limite": limite,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Écriture du catalogue
+// ---------------------------------------------------------------------------
+
+fn verifier_schema(conn: &Connection) -> Result<()> {
+    let tables: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master\n\
+         WHERE type = 'table' AND name IN ('documents', 'vues')",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        tables == 2,
+        "ce fichier n'est pas le catalogue documents.db attendu (tables documents/vues absentes)"
+    );
+    let colonnes_documents: i64 = conn.query_row(
+        "SELECT count(DISTINCT name) FROM pragma_table_info('documents')\n\
+         WHERE name IN ('cle','depot','serie','titre','cote','debut','fin','url',\n\
+                        'nb_vues','statut','note','maj')",
+        [],
+        |row| row.get(0),
+    )?;
+    let colonnes_vues: i64 = conn.query_row(
+        "SELECT count(DISTINCT name) FROM pragma_table_info('vues')\n\
+         WHERE name IN ('cle','vue','url_image','fichier','sha256','texte',\n\
+                        'nature','lecteur','source_id','maj')",
+        [],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        colonnes_documents == 12 && colonnes_vues == 10,
+        "schéma du catalogue incomplet : colonnes documents/vues manquantes"
+    );
+    Ok(())
+}
+
+fn verifier_operation_avant_sauvegarde(
+    conn: &Connection,
+    operation: &OperationDocument,
+) -> Result<()> {
+    let existant: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM documents WHERE cle = ?1",
+            params![operation.cle],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if existant.is_none() {
+        ensure!(
+            operation.document.depot.is_some() && operation.document.titre.is_some(),
+            "pour créer un document, depot et titre sont requis"
+        );
+    }
+    if operation.resultat == Resultat::AucunResultat
+        && let Some(numero) = operation.vue
+    {
+        let texte_existant: Option<String> = conn
+            .query_row(
+                "SELECT texte FROM vues WHERE cle = ?1 AND vue = ?2",
+                params![operation.cle, numero],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        ensure!(
+            texte_existant
+                .as_deref()
+                .is_none_or(|texte| texte.trim().is_empty()),
+            "une transcription existe déjà sur cette vue ; ne pas la remplacer par un résultat négatif"
+        );
+    }
+    Ok(())
+}
+
+fn valider_agent(agent: &str) -> Result<()> {
+    ensure!(!agent.trim().is_empty(), "nom d'agent vide");
+    ensure!(agent.chars().count() <= 100, "nom d'agent trop long");
+    ensure!(!agent.chars().any(char::is_control), "nom d'agent invalide");
+    Ok(())
+}
+
+fn empreinte(chemin: &Path) -> Result<String> {
+    let mut fichier =
+        File::open(chemin).with_context(|| format!("ouverture de {}", chemin.display()))?;
+    let mut hasher = Sha256::new();
+    let mut tampon = [0_u8; 64 * 1024];
+    loop {
+        let lus = fichier.read(&mut tampon)?;
+        if lus == 0 {
+            break;
+        }
+        hasher.update(&tampon[..lus]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|octet| format!("{octet:02x}"))
+        .collect())
+}
+
+/// Résout une image dans `travail/documents/`, refuse les liens qui en sortent,
+/// et retourne aussi le chemin relatif à stocker et son empreinte.
+fn resoudre_fichier(db: &Path, brut: &str) -> Result<(PathBuf, String, String)> {
+    let brut = verifier_syntaxe_fichier(brut)?;
+    let dossier = crate::database_folder(db)
+        .canonicalize()
+        .context("dossier de la base principale introuvable")?;
+    let racine = dossier
+        .join("travail")
+        .join("documents")
+        .canonicalize()
+        .context("dossier travail/documents/ introuvable à côté de la base")?;
+    let candidat = if Path::new(&brut).is_absolute() {
+        PathBuf::from(&brut)
+    } else {
+        dossier.join(&brut)
+    };
+    let reel = candidat
+        .canonicalize()
+        .with_context(|| format!("fichier introuvable : {brut}"))?;
+    ensure!(
+        reel.starts_with(&racine) && reel.is_file(),
+        "fichier refusé : seuls les fichiers de travail/documents/ sont admis"
+    );
+    let relatif = reel
+        .strip_prefix(&dossier)
+        .map(|chemin| chemin.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| reel.to_string_lossy().replace('\\', "/"));
+    let hash = empreinte(&reel)?;
+    Ok((reel, relatif, hash))
+}
+
+/// Exécute une upsert avec des noms de tables/colonnes constants dans le code.
+fn upsert(
+    tx: &Transaction,
+    table: &str,
+    cles: Vec<(&str, SqlValue)>,
+    champs: Vec<(&str, SqlValue)>,
+) -> Result<()> {
+    let nombre_cles = cles.len();
+    let mut colonnes: Vec<String> = cles.iter().map(|(nom, _)| (*nom).to_string()).collect();
+    let mut valeurs: Vec<SqlValue> = cles.into_iter().map(|(_, valeur)| valeur).collect();
+    let mut mises_a_jour = Vec::new();
+    for (nom, valeur) in champs {
+        colonnes.push(nom.to_string());
+        valeurs.push(valeur);
+        mises_a_jour.push(format!("{nom}=excluded.{nom}"));
+    }
+    let conflict = colonnes[..nombre_cles].join(", ");
+    let placeholders = (1..=colonnes.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let action = if mises_a_jour.is_empty() {
+        "DO NOTHING".to_string()
+    } else {
+        format!(
+            "DO UPDATE SET {}, maj=datetime('now','localtime')",
+            mises_a_jour.join(", ")
+        )
+    };
+    let sql = format!(
+        "INSERT INTO {table} ({}) VALUES ({placeholders}) ON CONFLICT ({conflict}) {action}",
+        colonnes.join(", ")
+    );
+    tx.execute(&sql, params_from_iter(valeurs))?;
+    Ok(())
+}
+
+fn upsert_document(tx: &Transaction, operation: &OperationDocument) -> Result<()> {
+    let document = &operation.document;
+    let mut champs = Vec::new();
+    if let Some(valeur) = document.depot.clone() {
+        champs.push(("depot", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.serie.clone() {
+        champs.push(("serie", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.titre.clone() {
+        champs.push(("titre", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.cote.clone() {
+        champs.push(("cote", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.debut.clone() {
+        champs.push(("debut", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.fin.clone() {
+        champs.push(("fin", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.url.clone() {
+        champs.push(("url", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.nb_vues {
+        champs.push(("nb_vues", SqlValue::Integer(valeur)));
+    }
+    if let Some(valeur) = document.statut.clone() {
+        champs.push(("statut", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = document.note.clone() {
+        champs.push(("note", SqlValue::Text(valeur)));
+    }
+    upsert(
+        tx,
+        "documents",
+        vec![("cle", SqlValue::Text(operation.cle.clone()))],
+        champs,
+    )
+}
+
+fn upsert_vue(
+    tx: &Transaction,
+    operation: &OperationDocument,
+    numero: i64,
+    lecteur: &str,
+) -> Result<()> {
+    let champs_vue = &operation.vue_champs;
+    let mut champs = Vec::new();
+    if let Some(valeur) = champs_vue.url_image.clone() {
+        champs.push(("url_image", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = champs_vue.fichier.clone() {
+        champs.push(("fichier", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = champs_vue.sha256.clone() {
+        champs.push(("sha256", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = champs_vue.texte.clone() {
+        champs.push(("texte", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = champs_vue.nature.clone() {
+        champs.push(("nature", SqlValue::Text(valeur)));
+    }
+    if let Some(valeur) = champs_vue.source_id {
+        champs.push(("source_id", SqlValue::Integer(valeur)));
+    }
+    champs.push(("lecteur", SqlValue::Text(lecteur.to_string())));
+    if operation.resultat == Resultat::AucunResultat {
+        let texte_existant: Option<String> = tx
+            .query_row(
+                "SELECT texte FROM vues WHERE cle = ?1 AND vue = ?2",
+                params![operation.cle, numero],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        ensure!(
+            texte_existant
+                .as_deref()
+                .is_none_or(|texte| texte.trim().is_empty()),
+            "une transcription existe déjà sur cette vue ; ne pas la remplacer par un résultat négatif"
+        );
+    }
+    // Les champs absents ne sont jamais effacés ; le résultat négatif ajoute
+    // donc la trace de lecture sans remplacer une transcription existante.
+    upsert(
+        tx,
+        "vues",
+        vec![
+            ("cle", SqlValue::Text(operation.cle.clone())),
+            ("vue", SqlValue::Integer(numero)),
+        ],
+        champs,
+    )
+}
+
+fn executer_transaction(
+    tx: &Transaction,
+    operation: &OperationDocument,
+    agent: &str,
+) -> Result<Value> {
+    let existant: Option<(String, String)> = tx
+        .query_row(
+            "SELECT depot, titre FROM documents WHERE cle = ?1",
+            params![operation.cle],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if existant.is_none() {
+        ensure!(
+            operation.document.depot.is_some() && operation.document.titre.is_some(),
+            "pour créer un document, depot et titre sont requis"
+        );
+    }
+    let nouveau_document = existant.is_none();
+    if nouveau_document || !operation.document.est_vide() {
+        upsert_document(tx, operation)?;
+    }
+    if let Some(numero) = operation.vue {
+        let lecteur = operation
+            .vue_champs
+            .lecteur
+            .clone()
+            .unwrap_or_else(|| agent.to_string());
+        upsert_vue(tx, operation, numero, &lecteur)?;
+    }
+    let resultat = if operation.vue.is_none() {
+        "document"
+    } else {
+        operation.resultat.nom()
+    };
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS journal_documents(\n\
+           id INTEGER PRIMARY KEY, searched_on TEXT NOT NULL, agent TEXT NOT NULL,\n\
+           outil TEXT NOT NULL, cle TEXT NOT NULL, vue INTEGER, resultat TEXT NOT NULL,\n\
+           maj TEXT NOT NULL DEFAULT (datetime('now','localtime')));",
+    )?;
+    tx.execute(
+        "INSERT INTO journal_documents\n\
+         (searched_on, agent, outil, cle, vue, resultat) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            services::today_iso(),
+            agent,
+            "enregistrer_document",
+            operation.cle,
+            operation.vue,
+            resultat
+        ],
+    )?;
+    let journal_id = tx.last_insert_rowid();
+    Ok(json!({
+        "cle": operation.cle,
+        "vue": operation.vue,
+        "nouveau_document": nouveau_document,
+        "resultat": resultat,
+        "journal_id": journal_id,
+    }))
+}
+
+/// Exécute après approbation : verrou et copie du catalogue, puis une unique
+/// transaction pour les tables du catalogue et son journal local.
+pub fn executer(db: &Path, agent: &str, operation: &OperationDocument) -> Result<Value> {
+    let catalogue = chemin_catalogue(db);
+    ensure!(
+        !meme_fichier(db, &catalogue),
+        "le catalogue doit rester séparé de la base principale"
+    );
+    executer_sur(db, &catalogue, agent, operation)
+}
+
+/// Variante testable avec un chemin de catalogue explicite.
+pub(crate) fn executer_sur(
+    db: &Path,
+    catalogue: &Path,
+    agent: &str,
+    operation: &OperationDocument,
+) -> Result<Value> {
+    ensure!(
+        catalogue.is_file(),
+        "catalogue introuvable : {}",
+        catalogue.display()
+    );
+    ensure!(
+        !meme_fichier(db, catalogue),
+        "le catalogue doit rester séparé de la base principale"
+    );
+    let agent = agent.trim();
+    valider_agent(agent)?;
+    let _verrou = Verrou::prendre(catalogue)?;
+    let mut operation = operation.clone();
+    {
+        let conn = tools::connect(catalogue)?;
+        verifier_schema(&conn)?;
+        verifier_operation_avant_sauvegarde(&conn, &operation)?;
+    }
+    if let Some(fichier) = operation.vue_champs.fichier.clone() {
+        let (_, relatif, hash) = resoudre_fichier(db, &fichier)?;
+        if let Some(attendue) = operation.vue_champs.sha256.as_deref() {
+            ensure!(
+                attendue == hash,
+                "sha256 ne correspond pas au fichier local"
+            );
+        }
+        operation.vue_champs.fichier = Some(relatif);
+        operation.vue_champs.sha256 = Some(hash);
+    }
+    let sauvegarde =
+        ecriture::sauvegarde_avec(catalogue, "enregistrer_document", |source, destination| {
+            services::backup_sqlite(source, destination).map(|_| ())
+        })?;
+    let mut conn = Connection::open(catalogue)
+        .with_context(|| format!("ouverture en écriture de {}", catalogue.display()))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    let tx = conn.transaction()?;
+    let mut resultat = executer_transaction(&tx, &operation, agent)?;
+    tx.commit()
+        .context("validation de la transaction du catalogue")?;
+    if let Value::Object(ref mut objet) = resultat {
+        objet.insert(
+            "sauvegarde".into(),
+            Value::String(sauvegarde.display().to_string()),
+        );
+        objet.insert(
+            "catalogue".into(),
+            Value::String(catalogue.display().to_string()),
+        );
+    }
+    Ok(resultat)
+}
+
+// ---------------------------------------------------------------------------
+// Déclarations MCP
+// ---------------------------------------------------------------------------
+
+fn schema_limite() -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": tools::MAX_LIMIT })
+}
+
+pub fn definitions() -> Vec<Tool> {
+    let texte = |max: usize| json!({ "type": "string", "maxLength": max });
+    let entier = || json!({ "type": "integer", "minimum": 1 });
+    vec![
+        Tool::new(
+            "chercher_documents",
+            "Catalogue documents.db en lecture seule : recherche plain texte dans les titres et les textes déjà enregistrés (vues.texte), sans lancer d'OCR, sans accents ni majuscules. Retourne des extraits bornés et une pagination. Un indice OCR ou index est une piste, pas une preuve : relire l'acte avant de conclure.",
+            schema(
+                json!({
+                    "texte": texte(tools::MAX_TEXT),
+                    "limite": schema_limite(),
+                    "page": { "type": "integer", "minimum": 1 }
+                }),
+                &["texte"],
+            ),
+        ),
+        Tool::new(
+            "documents_a_lire",
+            "Catalogue documents.db en lecture seule : liste les documents a_lire ou partiel, avec filtres facultatifs depot, serie et annee, et pagination.",
+            schema(
+                json!({
+                    "depot": texte(100),
+                    "serie": texte(300),
+                    "annee": { "type": "integer", "minimum": 1, "maximum": 9999 },
+                    "limite": schema_limite(),
+                    "page": { "type": "integer", "minimum": 1 }
+                }),
+                &[],
+            ),
+        ),
+        Tool::new(
+            "enregistrer_document",
+            "ÉCRITURE dans documents.db séparé, avec droit d'agent, verrou, copie horaire et journal local. Sans vue : met à jour les métadonnées d'un document (champs absents inchangés). Avec vue : enregistre une page lue, son texte/nature, son image ou sa liaison source_id ; resultat=aucun_resultat consigne seulement la page et le lecteur, sans image, texte ou liaison. Pour créer un document, depot et titre sont requis. Ne déduit ni statut global ni niveau de preuve A/B/C.",
+            schema(
+                json!({
+                    "cle": texte(MAX_CLE),
+                    "vue": entier(),
+                    "depot": texte(100), "serie": texte(300), "titre": texte(500),
+                    "cote": texte(500), "debut": texte(100), "fin": texte(100),
+                    "url": texte(MAX_URL), "nb_vues": { "type": "integer", "minimum": 0 },
+                    "statut": { "type": "string", "enum": ["a_lire", "partiel", "lu", "inaccessible"] },
+                    "note": texte(MAX_NOTE),
+                    "url_image": texte(MAX_URL), "fichier": texte(MAX_CHEMIN),
+                    "sha256": texte(64), "texte": texte(MAX_TEXTE),
+                    "nature": { "type": "string", "enum": ["transcription", "index", "resume", "ocr"] },
+                    "lecteur": texte(200), "source_id": entier(),
+                    "resultat": { "type": "string", "enum": ["trouve", "aucun_resultat"] }
+                }),
+                &["cle"],
+            ),
+        ),
+    ]
+}
+
+#[cfg(test)]
+#[path = "documents_tests.rs"]
+mod tests;

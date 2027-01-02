@@ -26,6 +26,7 @@ import re
 import sqlite3
 import sys
 import unicodedata
+import zipfile
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,7 +47,12 @@ CREATE TABLE IF NOT EXISTS journal_documents(
   id INTEGER PRIMARY KEY, searched_on TEXT NOT NULL, agent TEXT NOT NULL,
   outil TEXT NOT NULL, cle TEXT NOT NULL, vue INTEGER, resultat TEXT NOT NULL,
   maj TEXT NOT NULL DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS document_acces(
+  cle TEXT PRIMARY KEY, cle_document TEXT NOT NULL REFERENCES documents(cle),
+  type TEXT NOT NULL, url TEXT, fichier TEXT, note TEXT);
 """
+# « registre.zip!/image.jpg » : une image dans une archive. Seul le zip est ouvert.
+ARCHIVES = (".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".cbz")
 CHAMPS_DOC = ("depot", "serie", "titre", "cote", "debut", "fin", "url", "nb_vues", "statut", "note")
 CHAMPS_VUE = ("url_image", "fichier", "sha256", "texte", "nature", "lecteur", "source_id")
 
@@ -303,12 +309,16 @@ def enregistrer(base, table, cles, champs, ligne):
     )
 
 
-def sha256_fichier(base, nom):
-    """Calcule le SHA-256 d'un fichier local, sur n'importe quel disque.
+def separer_archive(nom):
+    """« archive.zip!/image.jpg » -> (archive, image) ; (nom, None) sinon."""
+    for m in re.finditer("!/", nom):
+        if nom[: m.start()].lower().endswith(ARCHIVES):
+            return nom[: m.start()], nom[m.end() :]
+    return nom, None
 
-    Un chemin relatif est résolu depuis la racine du catalogue. Les ressources
-    en ligne restent dans url_image : elles ne sont jamais téléchargées ici.
-    """
+
+def chemin_local(base, nom):
+    """Chemin d'un fichier local existant, relatif à la racine du catalogue ou absolu."""
     texte = str(nom).strip()
     if not texte:
         raise ValueError("fichier vide")
@@ -327,11 +337,49 @@ def sha256_fichier(base, nom):
     candidat = candidat.resolve()
     if not candidat.is_file():
         raise FileNotFoundError(f"fichier introuvable : {nom}")
+    return candidat
+
+
+def sha256_fichier(base, nom):
+    """SHA-256 d'un fichier local ou d'une image dans un zip.
+
+    None pour une image dans une archive d'un autre format : elle est notée
+    sans être vérifiée. Les ressources en ligne restent dans url_image.
+    """
+    archive, image = separer_archive(str(nom).strip())
+    candidat = chemin_local(base, archive)
     empreinte = hashlib.sha256()
-    with candidat.open("rb") as flux:
+
+    def lire(flux):
         for bloc in iter(lambda: flux.read(64 * 1024), b""):
             empreinte.update(bloc)
-    return empreinte.hexdigest()
+        return empreinte.hexdigest()
+
+    if image is None:
+        with candidat.open("rb") as flux:
+            return lire(flux)
+    if not image or "\\" in image or {"", ".", ".."} & set(image.split("/")):
+        raise ValueError(f"nom d'image invalide dans l'archive : {nom}")
+    if not archive.lower().endswith((".zip", ".cbz")):
+        return None
+    with zipfile.ZipFile(candidat) as contenu:
+        if image not in contenu.namelist():
+            raise FileNotFoundError(f"image absente de l'archive : {nom}")
+        with contenu.open(image) as flux:
+            return lire(flux)
+
+
+def noter_archive(base, cle, nom):
+    """Archive locale du document entier ; même nom = même archive, déplacée."""
+    if not str(nom).lower().endswith(ARCHIVES):
+        raise ValueError(f"archive : extension attendue parmi {', '.join(ARCHIVES)} : {nom}")
+    chemin_local(base, nom)
+    nom = str(nom).strip().replace("\\", "/")
+    base.execute(
+        "INSERT INTO document_acces(cle,cle_document,type,fichier) VALUES (?,?,'archive',?) "
+        "ON CONFLICT(cle) DO UPDATE SET fichier=excluded.fichier",
+        (f"{cle}#archive:{nom.rsplit('/', 1)[-1]}", cle, nom),
+    )
 
 
 def importer(base, chemin, agent="script"):
@@ -340,11 +388,14 @@ def importer(base, chemin, agent="script"):
             ligne = json.loads(brut)
             if "vue" not in ligne:
                 enregistrer(base, "documents", ("cle",), CHAMPS_DOC, ligne)
+                if ligne.get("archive"):
+                    noter_archive(base, ligne["cle"], ligne["archive"])
                 numero = None
                 resultat = "document"
             else:
                 if ligne.get("fichier"):
-                    ligne["sha256"] = sha256_fichier(base, ligne["fichier"])
+                    calcule = sha256_fichier(base, ligne["fichier"])
+                    ligne["sha256"] = calcule or ligne.get("sha256")
                 enregistrer(base, "vues", ("cle", "vue"), CHAMPS_VUE, ligne)
                 numero = ligne["vue"]
                 if ligne.get("resultat") in ("trouve", "aucun_resultat"):

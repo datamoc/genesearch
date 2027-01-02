@@ -28,7 +28,10 @@ Quand l'application est ouverte, le serveur MCP expose :
   et `annee`, pagination ;
 - `enregistrer_document` : métadonnées ou page lue, y compris une page consultée
   sans résultat. Cette écriture exige le droit d'agent, un verrou, une copie
-  horaire et un journal local `journal_documents` dans `documents.db`.
+  horaire et un journal local `journal_documents` dans `documents.db` ;
+- `importer_documents` : la même chose par lot de 1 à 200 lignes, tout ou rien ;
+- `document_details` : fiche complète, archive locale et textes intégraux ;
+- `documents_etat` et `documents_journal` : totaux, et qui a écrit quoi.
 
 Le chemin par défaut est `<dossier de arbre.db>/travail/documents.db`. La variable
 `ARBRE_DOCUMENTS_DB` peut le remplacer. Les deux bases restent séparées : aucune
@@ -135,6 +138,15 @@ Champs principaux :
   autre disque ou un partage réseau — ou relatif à la racine du catalogue. Le
   script calcule alors son SHA-256, **sans le limiter à `travail/`**. Les
   chemins de lecteur relatifs (`C:image.jpg`) sont refusés : utiliser `C:/...`.
+- Image **dans une archive** : `fichier` = `F:/registre.zip!/image_0082.jpg`.
+  Un zip est ouvert pour vérifier l'image et calculer son empreinte ; pour 7z,
+  rar et tar, le nom est noté sans être vérifié. Inutile d'extraire.
+- Images **sans numéro** (photos, livret) : `vue` = leur rang dans l'archive, le
+  nom reste dans `fichier` et la recherche le trouve.
+- `archive` (ligne d'un document, sans `vue`) : archive locale qui contient tout
+  le document, même si aucune page n'est lue. Elle va dans `document_acces`
+  (`type='archive'`). Après un déplacement, réenregistrer la même archive met
+  son chemin à jour.
 - `url` et `url_image` : ressource en ligne. L'import ne la télécharge pas et ne
   lance aucun OCR ; un `sha256` fourni séparément reste accepté sans fichier
   local.
@@ -147,8 +159,9 @@ existante en résultat négatif.
 ## Fournisseurs, accès et formats
 
 **Version catalogue 0.1.0.** Les tables `fournisseurs` et `document_acces` sont
-présentes dans la base migrée, mais encore vides et non prises en charge par le
-script ou le MCP. Les colonnes `documents.fournisseur_cle` et
+présentes dans la base migrée. Le script et le MCP écrivent `document_acces`
+pour les archives locales (`archive`) ; `fournisseurs` et les autres types
+d'accès ne sont pas encore pris en charge. Les colonnes `documents.fournisseur_cle` et
 `vues.format_fichier` ne sont pas ajoutées.
 
 ```sql
@@ -177,7 +190,8 @@ CREATE TABLE document_acces (
 - `fournisseurs` regroupe les archives, plateformes et institutions qui
   fournissent les documents. Ne stocke pas de coordonnées personnelles de
   personnes vivantes.
-- `document_acces.type` peut valoir `url`, `iiif`, `local` ou `utilisateur`.
+- `document_acces.type` peut valoir `archive`, `url`, `iiif`, `local` ou
+  `utilisateur`.
   Ne stocke jamais de mot de passe, cookie ou session : l'accès par l'utilisateur
   passe par sa propre session.
 - `vues.format_fichier` décrit le fichier (`jpg`, `png`, `pdf`, `txt`…), et non
@@ -185,8 +199,8 @@ CREATE TABLE document_acces (
 - `documents.depot` est conservé pour compatibilité. `vues.source_id` reste le
   lien vers les preuves de `arbre.db` ; aucun fournisseur ne crée lui-même une
   preuve A/B/C.
-- Le script `catalogue_documents.py` actuel ne prend pas encore en charge ces
-  tables et champs. Ne pas ajouter ces champs aux JSONL avant sa mise à jour,
+- Hormis `archive`, le script `catalogue_documents.py` ne prend pas encore en
+  charge ces tables et champs. Ne pas ajouter ces champs aux JSONL avant sa mise à jour,
   ses tests et une migration avec sauvegarde sur copie.
 
 ## Preuves et confidentialité

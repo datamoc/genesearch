@@ -239,6 +239,10 @@ la base en `READ_ONLY` à chaque appel, requêtes paramétrées, entrées borné
   `sources.local_file`, chemin relatif au dossier de la base — c'est ce qui
   fait apparaître l'acte sur le Mur des actes ; fichier image existant dans
   le dossier de la base seulement, idempotent ; réversible),
+  `modifier_source` (`source_id`, puis `label`, `reference` ou `url` : corrige
+  la notice d'une source, par exemple l'emplacement d'un original déplacé ;
+  chaque champ fourni remplace le texte entier, donc relire `get_source`
+  avant ; lectures et preuves inchangées ; réversible),
   `remplacer_lecture` (`lecture_id`, `remplace_id` : signale qu'une lecture
   corrige une autre via `readings.supersedes`, refus des cycles et de
   l'auto-référence ; réversible),

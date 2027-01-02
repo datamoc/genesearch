@@ -6,6 +6,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -141,6 +142,31 @@ class CatalogueDocumentsTest(unittest.TestCase):
             catalogue.sha256_fichier(self.base, "https://example.invalid/image.jpg")
         with self.assertRaises(FileNotFoundError):
             catalogue.sha256_fichier(self.base, "travail/absent.jpg")
+
+    def test_import_image_dans_un_zip_et_archive_du_document(self):
+        racine = Path(self.tmp.name)
+        with zipfile.ZipFile(racine / "r.zip", "w") as contenu:
+            contenu.writestr("Livret.jpg", b"image")
+        (racine / "lot.7z").write_bytes(b"7z")
+        lignes = [
+            {"cle": "doc2", "archive": str(racine / "r.zip")},
+            {"cle": "doc2", "vue": 1, "fichier": f"{racine / 'r.zip'}!/Livret.jpg"},
+            {"cle": "doc2", "vue": 2, "fichier": f"{racine / 'lot.7z'}!/b.jpg"},
+        ]
+        jsonl = racine / "lot.jsonl"
+        jsonl.write_text("\n".join(json.dumps(l) for l in lignes), encoding="utf-8")
+        with catalogue.closing(sqlite3.connect(self.base)) as base:
+            catalogue.importer(base, jsonl)
+            self.assertEqual(
+                base.execute("SELECT sha256 FROM vues WHERE cle='doc2' ORDER BY vue").fetchall(),
+                [(hashlib.sha256(b"image").hexdigest(),), (None,)],
+            )
+            self.assertEqual(
+                base.execute("SELECT cle_document, type FROM document_acces").fetchall(),
+                [("doc2", "archive")],
+            )
+            with self.assertRaises(FileNotFoundError):
+                catalogue.sha256_fichier(base, f"{racine / 'r.zip'}!/absente.jpg")
 
     def test_cli_accepte_base_et_json(self):
         sortie = io.StringIO()

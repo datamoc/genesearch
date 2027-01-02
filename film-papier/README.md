@@ -10,6 +10,7 @@ Tout s'ouvre **directement dans Blender**. Python est facultatif : il sert à fa
 | `bibliotheque/symboles.blend` | 6 drapeaux, 11 signes religieux | [symboles](planches/symboles.jpg) |
 | `bibliotheque/objets.blend` | 17 objets : plumes, encriers, registre, valise, outils… | [objets](planches/objets.jpg) |
 | `bibliotheque/decors.blend` | maisons, arbres, église, sacristie, mairie, prêtre, maire | [décors](planches/decors.jpg) |
+| `papier/scenes.py` (par script seulement) | atelier de charron, rue et fiacre, maison de pierre, berceau, charrette, accordéon, confettis, lignée, arbre en éventail | [scènes](planches/scenes.jpg) |
 
 ![Costumes](planches/costumes.jpg)
 
@@ -35,6 +36,22 @@ personnage('Marié', 'h1843', x=-1.6)                       # le costume tel que
 personnage('Frère', 'h1843/4f5a45/353d2f/6b6250', x=-1)    # recoloré : haut, ombre, bas
 personnage('Témoin', 'b1843', x=1.6, flip=True, chap=False) # tête nue, tourné vers la gauche
 ```
+
+![Scènes](planches/scenes.jpg)
+
+`exemples/rue_et_ateliers.py` montre ces décors. L'arbre en éventail (`eventail`) prend un simple dictionnaire `{personne: [père, mère]}` ; il fait ressortir une ou deux lignes et estompe le reste.
+
+### Marcher sans glisser
+
+```python
+p = personnage('Passant', 'h1874', x=-2.6)
+vit(p, 0, 6); marche(p, 0, 6, -2.6, 2.2)          # jupe=True pour une robe : pas plus courts
+```
+
+- **La distance commande les jambes.** Le pied posé ne bouge pas par rapport au sol, le corps passe au-dessus. Le fiacre suit la même règle : roues et sabots avancent avec lui.
+- **Pas de marche à reculons :** le script s'arrête si le personnage ne va pas là où il regarde.
+- **Trop loin pour le temps donné ?** Il part de plus près, plutôt que de courir.
+- **Vérifier avant le rendu :** `blender -b scene.blend -P outils/controle_pieds.py` mesure les semelles dans le fichier et signale chaque marche « OK » ou « A REVOIR ».
 
 ## Principes
 
@@ -92,8 +109,8 @@ Ces sources ont été repérées par recherche et lues en extrait, pas étudiée
 
 - `bibliotheque/` : les fichiers Blender, qui font référence.
 - `papier/` : le module Python (plans, gestes, décors, encre, chargement des éléments).
-- `outils/rendu.py` : rendu par lots, qui reprend où il s'est arrêté.
-- `exemples/` : une scène complète.
+- `outils/` : `rendu.py`, rendu par lots qui reprend où il s'est arrêté, et `controle_pieds.py`, qui vérifie les marches.
+- `exemples/` : deux scènes complètes, avec des personnes fictives.
 - `fabrique/` : les scripts qui ont créé la bibliothèque. Ils refusent d'écraser un fichier existant, pour protéger vos retouches.
 
 Licence MIT, comme le reste du dépôt.

@@ -3,3 +3,4 @@ from .bibliotheque import *
 from .decors import *
 from .de_face import *
 from .encre import *
+from .scenes import *

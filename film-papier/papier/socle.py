@@ -43,15 +43,17 @@ def smooth(P,n=6):
         for s in range(n):
             t=s/n; o.append(tuple(.5*(2*p1[k]+(p2[k]-p0[k])*t+(2*p0[k]-5*p1[k]+4*p2[k]-p3[k])*t*t+(3*p1[k]-p0[k]-3*p2[k]+p3[k])*t**3) for k in(0,1)))
     return o
+_TS=bpy.data.scenes.new('decoupe')
 def cut(name,P,y,mat,sm=True,th=.012,hole=None,at=(0,0)):
-    "feuille découpée dans le plan X-Z, à la profondeur y"
+    "feuille découpée dans le plan X-Z, à la profondeur y ; évaluée dans une scène à part, sinon chaque feuille ralentit la suivante"
     cu=bpy.data.curves.new(name,'CURVE'); cu.dimensions='2D'; cu.fill_mode='BOTH'; cu.extrude=th; cu.bevel_depth=.003
     for Q in [P]+(hole or []):
         Q=smooth(Q) if sm else Q; s=cu.splines.new('POLY'); s.points.add(len(Q)-1); s.use_cyclic_u=True
         for p,q in zip(s.points,Q): p.co=(q[0],q[1],0,1)
-    o=bpy.data.objects.new(name,cu); S.collection.objects.link(o); o.rotation_euler=(math.pi/2,0,0); o.location=(at[0],y,at[1])
-    bpy.context.view_layer.update(); me=bpy.data.meshes.new_from_object(o.evaluated_get(bpy.context.evaluated_depsgraph_get())); me.transform(o.matrix_world)
-    bpy.data.objects.remove(o); o=bpy.data.objects.new(name,me); S.collection.objects.link(o); me.materials.clear(); me.materials.append(mat); return o
+    o=bpy.data.objects.new(name,cu); _TS.collection.objects.link(o); o.rotation_euler=(math.pi/2,0,0); o.location=(at[0],y,at[1])
+    with bpy.context.temp_override(scene=_TS,view_layer=_TS.view_layers[0]): _DG=bpy.context.evaluated_depsgraph_get(); _DG.update()
+    me=bpy.data.meshes.new_from_object(o.evaluated_get(_DG)); me.transform(o.evaluated_get(_DG).matrix_world.copy())
+    bpy.data.objects.remove(o); bpy.data.curves.remove(cu); o=bpy.data.objects.new(name,me); S.collection.objects.link(o); me.materials.clear(); me.materials.append(mat); return o
 def key(o,p,t,v,i=-1):
     setattr(o,p,v) if i<0 else getattr(o,p).__setitem__(i,v); o.keyframe_insert(p,index=i,frame=f(t))
 def light(n,k,e,loc,to,col,size):
@@ -86,6 +88,7 @@ def etiq(s,x,z,t=None,col=I_,sz=.2,y=-1.0,fd='f3e6c6',font=None,t1=None):
     return e
 def enregistrer(chemin,duree,images=True):
     "marque chaque objet avec son plan (rendu.py ne charge que le plan visible) puis enregistre"
+    if _TS.name in bpy.data.scenes: bpy.data.scenes.remove(_TS)
     S.render.image_settings.file_format='JPEG'; S.render.image_settings.quality=93; S.frame_end=round(duree*FPS)-1
     for o in S.collection.objects:
         if o.type=='CAMERA': continue

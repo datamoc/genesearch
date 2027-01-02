@@ -41,6 +41,7 @@ def personnage(nm,cle,x=0,y=0,flip=False,taille=1,quill=False,chap=None):
     for b in o.pose.bones: b.rotation_mode='XYZ'
     o.location=(SC.ox+x,y,0); o.scale=(-taille if flip else taille,taille,taille)
     if p['jambes']: debout(o)
+    else: jambes_libres(o)
     return o
 def poser(fichier,cle,x,z,y=0,s=1):
     "pose un objet, un signe ou un drapeau ; renvoie son point d'attache"

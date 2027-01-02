@@ -53,6 +53,20 @@ vit(p, 0, 6); marche(p, 0, 6, -2.6, 2.2)          # jupe=True pour une robe : pa
 - **Trop loin pour le temps donné ?** Il part de plus près, plutôt que de courir.
 - **Vérifier avant le rendu :** `blender -b scene.blend -P outils/controle_pieds.py` mesure les semelles dans le fichier et signale chaque marche « OK » ou « A REVOIR ».
 
+### Retoucher en SVG, sans ouvrir Blender
+
+```
+blender -b scene.blend -P outils/exporter_svg.py -- svg     un dessin par plan
+blender -b -P outils/exporter_svg.py -- svg                 un dessin par élément de la bibliothèque
+python outils/comparer_svg.py svg                           la liste des retouches
+```
+
+1. Ouvrir un dessin de `svg/a_modifier` dans Inkscape, le retoucher, l'enregistrer sous le même nom.
+2. `comparer_svg.py` dit ce qui a changé : « avant-bras : tournée de -42.7° autour de (626, 585) », couleur, texte, ordre des pièces…
+3. Reporter ces changements dans le script de la scène. Ce report se fait à la main, ou par un assistant : un plan est une image arrêtée, il ne dit pas comment le geste commence ni finit.
+
+Le papier, les ombres et la police exacte n'apparaissent pas dans le SVG. Les dessins contiennent les images de la scène, actes et photos compris : ne pas les partager sans y penser.
+
 ## Principes
 
 ### 1. Dire ce que l'on sait

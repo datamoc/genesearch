@@ -41,7 +41,7 @@ fn paragraphs(text: &str) -> Vec<Div> {
                 .max_w(px(TEXT_WIDTH))
                 .text_base()
                 .text_color(rgb(theme::TEXT_SOFT))
-                .child(line.trim().to_string())
+                .child(theme::text(line.trim().to_string()))
         })
         .collect()
 }
@@ -50,7 +50,7 @@ fn soft(text: impl Into<String>) -> Div {
     div()
         .text_xs()
         .text_color(rgb(theme::MUTED))
-        .child(text.into())
+        .child(theme::text(text.into()))
 }
 
 fn start_of(text: &str) -> String {
@@ -154,9 +154,18 @@ impl GenealogyApp {
             .p_3()
             .cursor_pointer()
             .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_chronicle(subject, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !theme::selecting(window, cx) {
+                    this.open_chronicle(subject, cx);
+                }
+            }))
             .child(theme::overline(over.to_uppercase()))
-            .child(div().font_family(theme::SERIF).text_base().child(name))
+            .child(
+                div()
+                    .font_family(theme::SERIF)
+                    .text_base()
+                    .child(theme::text(name)),
+            )
             .children(text.map(|text| soft(start_of(text))))
     }
 
@@ -371,14 +380,16 @@ impl GenealogyApp {
             .cursor_pointer()
             .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.select_person(person_id, window, cx);
+                if !theme::selecting(window, cx) {
+                    this.select_person(person_id, window, cx);
+                }
             }))
             .child(theme::overline(over.to_uppercase()))
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().text_sm().child(name.unwrap_or_default()))
+                    .child(div().text_sm().child(theme::text(name.unwrap_or_default())))
                     .child(soft(self.life_line(person_id))),
             )
     }

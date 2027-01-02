@@ -131,18 +131,25 @@ Champs principaux :
 - `cle` : identifiant stable du document ; `vue` : numéro dans ce document.
 - `statut` : `a_lire`, `partiel`, `lu` ou `inaccessible`.
 - `nature` : `transcription`, `index`, `resume` ou `ocr`.
-- `fichier` : chemin local relatif au dépôt ; le script calcule alors le SHA-256,
-  uniquement dans `travail/documents/`.
+- `fichier` : chemin d'un fichier local existant, absolu — y compris sur un
+  autre disque ou un partage réseau — ou relatif à la racine du catalogue. Le
+  script calcule alors son SHA-256, **sans le limiter à `travail/`**. Les
+  chemins de lecteur relatifs (`C:image.jpg`) sont refusés : utiliser `C:/...`.
+- `url` et `url_image` : ressource en ligne. L'import ne la télécharge pas et ne
+  lance aucun OCR ; un `sha256` fourni séparément reste accepté sans fichier
+  local.
 - `source_id` : facultatif, lien vers `arbre.db.sources`.
 
 Un champ présent dans un import remplace la valeur existante ; un champ absent
 ne l'efface pas. Les écritures MCP refusent de transformer une transcription
 existante en résultat négatif.
 
-## Extension proposée : fournisseurs, accès et formats
+## Fournisseurs, accès et formats
 
-**Schéma cible non appliqué à `documents.db`.** Il s'agit d'une proposition de
-conception, pas d'une migration à exécuter telle quelle.
+**Version catalogue 0.1.0.** Les tables `fournisseurs` et `document_acces` sont
+présentes dans la base migrée, mais encore vides et non prises en charge par le
+script ou le MCP. Les colonnes `documents.fournisseur_cle` et
+`vues.format_fichier` ne sont pas ajoutées.
 
 ```sql
 CREATE TABLE fournisseurs (

@@ -494,7 +494,7 @@ impl GenealogyApp {
                         .min_w_0()
                         .text_sm()
                         .text_color(rgb(text_color))
-                        .child(message.clone()),
+                        .child(theme::text(message.clone())),
                 )
                 .child(
                     theme::button("dismiss-status", "Fermer", false)

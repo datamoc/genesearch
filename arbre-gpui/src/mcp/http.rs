@@ -239,9 +239,20 @@ mod tests {
             "supprimer_personne",
             "fusionner_personnes",
             "annuler_ecriture",
+            "chercher_documents",
+            "documents_a_lire",
+            "documents_etat",
+            "document_details",
+            "documents_journal",
+            "enregistrer_document",
+            "importer_documents",
         ] {
             assert!(brut.contains(outil), "outil {outil} attendu : {brut}");
         }
+        assert!(
+            brut.contains("sur tout disque"),
+            "aide des chemins locaux attendue : {brut}"
+        );
 
         // Appel d'outil : base_stats doit compter la personne de la base jetable.
         let (statut, brut) = post(
@@ -254,6 +265,24 @@ mod tests {
         assert!(
             brut.contains("personnes"),
             "statistiques attendues : {brut}"
+        );
+
+        // L'essai à blanc ne demande aucun droit : il répond sans approbation UI.
+        let debut = std::time::Instant::now();
+        let (statut, brut) = post(
+            port,
+            Some(&jeton),
+            session.as_deref(),
+            "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/call\",\"params\":{\"name\":\"valider_affirmation\",\"arguments\":{\"affirmation_ids\":[1],\"essai\":true}}}",
+        );
+        assert_eq!(statut, 200, "essai à blanc HTTP : {brut}");
+        assert!(
+            brut.contains("essai") && brut.contains("resultats"),
+            "éligibilité attendue sans droit d'agent : {brut}"
+        );
+        assert!(
+            debut.elapsed() < std::time::Duration::from_secs(5),
+            "l'essai à blanc ne doit pas attendre une approbation"
         );
 
         // Parcours du graphe de bout en bout : la base jetable n'a pas de table relations, l'appel doit être refusé proprement.

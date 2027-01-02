@@ -1,6 +1,8 @@
 """Tests du catalogue autonome du skill, sur des bases fictives uniquement."""
+import hashlib
 import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -102,6 +104,43 @@ class CatalogueDocumentsTest(unittest.TestCase):
                 "SELECT agent, resultat FROM journal_documents"
             ).fetchone()
             self.assertEqual(journal, ("agent-autonome", "aucun_resultat"))
+
+    def test_import_accepte_un_fichier_local_hors_du_catalogue(self):
+        with tempfile.TemporaryDirectory() as autre_dossier:
+            image = Path(autre_dossier) / "image.jpg"
+            contenu = b"image hors du catalogue"
+            image.write_bytes(contenu)
+            attendu = hashlib.sha256(contenu).hexdigest()
+            self.assertEqual(
+                catalogue.sha256_fichier(self.base, str(image)), attendu
+            )
+            relatif = os.path.relpath(
+                image, catalogue._racine_catalogue(self.base)
+            )
+            self.assertEqual(catalogue.sha256_fichier(self.base, relatif), attendu)
+
+            entree = Path(self.tmp.name) / "hors-catalogue.jsonl"
+            entree.write_text(
+                json.dumps(
+                    {"cle": "doc2", "vue": 2, "fichier": str(image)}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with catalogue.closing(
+                catalogue.ouvrir(self.base, ecriture=True)
+            ) as connexion:
+                catalogue.importer(connexion, entree)
+                registre = connexion.execute(
+                    "SELECT fichier, sha256 FROM vues WHERE cle='doc2' AND vue=2"
+                ).fetchone()
+            self.assertEqual(registre, (str(image), attendu))
+
+    def test_sha256_refuse_une_url_et_un_fichier_inexistant(self):
+        with self.assertRaisesRegex(ValueError, "url_image"):
+            catalogue.sha256_fichier(self.base, "https://example.invalid/image.jpg")
+        with self.assertRaises(FileNotFoundError):
+            catalogue.sha256_fichier(self.base, "travail/absent.jpg")
 
     def test_cli_accepte_base_et_json(self):
         sortie = io.StringIO()

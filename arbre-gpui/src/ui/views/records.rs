@@ -472,14 +472,16 @@ impl GenealogyApp {
                     .cursor_pointer()
                     .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_person(id, window, cx);
+                        if !theme::selecting(window, cx) {
+                            this.select_person(id, window, cx);
+                        }
                     }))
-                    .child(div().text_sm().child(name))
+                    .child(div().text_sm().child(theme::text(name)))
                     .child(
                         div()
                             .text_xs()
                             .text_color(rgb(theme::MUTED))
-                            .child(self.life_line(id)),
+                            .child(theme::text(self.life_line(id))),
                     ),
             )
         });
@@ -497,7 +499,7 @@ impl GenealogyApp {
                         .min_w_0()
                         .text_xs()
                         .text_color(rgb(theme::TEXT_SOFT))
-                        .child(claim.text.clone()),
+                        .child(theme::text(claim.text.clone())),
                 )
         });
         Some(
@@ -515,7 +517,7 @@ impl GenealogyApp {
                         div()
                             .text_xs()
                             .text_color(rgb(theme::MUTED))
-                            .child(reference),
+                            .child(theme::text(reference)),
                     )
                 })
                 .child(theme::overline("PERSONNES"))

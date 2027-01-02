@@ -86,3 +86,7 @@ Les sondes jetables vivent dans `tmp/` (gitignoré) : `probe_*.py`,
 `dump_tree_persons.py`, `prematch.py`, etc. Elles ne sont pas documentées ici ;
 _celles qui touchent Filae doivent respecter les règles ci-dessus_
 (lecture seule, porte vie privée, cadence).
+
+## Catalogue des documents en ligne
+
+`catalogue_documents.py` : où est chaque document, ce qui est lu, où est la copie locale. Mode d’emploi : `travail/documents_UTILISATION.md`.

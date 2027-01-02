@@ -430,6 +430,7 @@ impl GenealogyApp {
 
 impl gpui::Render for GenealogyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::start_frame();
         self.release_record_images(window, cx);
         // A chosen place or record takes the side panel, even when closed.
         let place_shown = self.view == ViewMode::Map && self.selected_place.is_some();

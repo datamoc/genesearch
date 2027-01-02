@@ -59,13 +59,13 @@ impl GenealogyApp {
                 div()
                     .text_xs()
                     .text_color(rgb(theme::TEXT_SOFT))
-                    .child(evidence.claim.clone()),
+                    .child(theme::text(evidence.claim.clone())),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(theme::MUTED))
-                    .child(format!("{}{reference}", evidence.source_label)),
+                    .child(theme::text(format!("{}{reference}", evidence.source_label))),
             )
             .when(evidence.is_refuted(), |this| {
                 this.child(div().text_xs().text_color(rgb(theme::DANGER)).child(
@@ -119,7 +119,7 @@ impl GenealogyApp {
             .flex_col()
             .text_xs()
             .text_color(rgb(theme::MUTED))
-            .child(text);
+            .child(theme::text(text));
         if !long {
             return view;
         }
@@ -162,13 +162,13 @@ impl GenealogyApp {
                         div()
                             .font_family(theme::SERIF)
                             .text_base()
-                            .child(date.to_string()),
+                            .child(theme::text(date.to_string())),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgb(theme::TEXT_SOFT))
-                            .child(place.to_string()),
+                            .child(theme::text(place.to_string())),
                     )
                     .when_some(event.details.clone(), |this, details| {
                         this.child(
@@ -176,7 +176,7 @@ impl GenealogyApp {
                                 .mt_1()
                                 .text_xs()
                                 .text_color(rgb(theme::MUTED))
-                                .child(details),
+                                .child(theme::text(details)),
                         )
                     })
                     .children(proofs)
@@ -252,7 +252,9 @@ impl GenealogyApp {
                 .cursor_pointer()
                 .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_person(other, window, cx);
+                    if !theme::selecting(window, cx) {
+                        this.select_person(other, window, cx);
+                    }
                 }))
                 .child(theme::overline(role))
                 .child(
@@ -261,7 +263,7 @@ impl GenealogyApp {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(div().min_w_0().text_sm().child(name))
+                        .child(div().min_w_0().text_sm().child(theme::text(name)))
                         .child(theme::pill(label, color)),
                 )
                 .when_some(link_meta, |this, meta| {
@@ -270,7 +272,7 @@ impl GenealogyApp {
                             .mt_1()
                             .text_xs()
                             .text_color(rgb(theme::MUTED))
-                            .child(meta),
+                            .child(theme::text(meta)),
                     )
                 })
                 .children(proofs),
@@ -298,11 +300,16 @@ impl GenealogyApp {
                 div()
                     .min_w_0()
                     .child(theme::section_title(person.full_name.clone()))
-                    .child(div().text_xs().text_color(rgb(theme::MUTED)).child(format!(
-                        "{} · n° {}",
-                        self.life_line(person.id),
-                        person.id
-                    ))),
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(theme::MUTED))
+                            .child(theme::text(format!(
+                                "{} · n° {}",
+                                self.life_line(person.id),
+                                person.id
+                            ))),
+                    ),
             );
         let panel = div()
             .w_full()

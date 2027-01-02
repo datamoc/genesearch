@@ -21,7 +21,7 @@ use rmcp::{
 use serde_json::{Map, Value, json};
 
 use crate::mcp::{
-    approbation, chronique, droits, documents, ecriture, edition, fiches, filae as filae_tools,
+    approbation, chronique, documents, droits, ecriture, edition, fiches, filae as filae_tools,
     filae_jobs, graphe, rapports, sync_control, tools,
 };
 
@@ -277,7 +277,7 @@ fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "valider_affirmation",
-            "ÉCRITURE — valide une ou plusieurs affirmations « proposed » en les passant à « supported » (affirmation_id unique ou affirmation_ids, tableau de 1 à 100 ids ; exactement un des deux). Même règle que scripts/valider_affirmations.py : certitude A ou B, au moins une lecture « supports » avec transcription à l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et la même lecture. Lot atomique : toute affirmation inéligible annule tout. `essai: true` fait un essai à blanc en lecture seule (éligibilité de chaque id avec raison du refus, aucune écriture). Certitude et proposition inchangées ; réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            "ÉCRITURE — valide une ou plusieurs affirmations « proposed » en les passant à « supported » (affirmation_id unique ou affirmation_ids, tableau de 1 à 100 ids ; exactement un des deux). Même règle que scripts/valider_affirmations.py : certitude A ou B, au moins une lecture « supports » avec transcription à l'appui, aucune affirmation « disputed »/« rejected » sur le même sujet et la même lecture. Lot atomique : toute affirmation inéligible annule tout. `essai: true` fait un essai à blanc en lecture seule (éligibilité de chaque id avec raison du refus, aucune écriture), sans droit ni approbation. Certitude et proposition inchangées ; la validation réelle est réversible par annuler_ecriture et soumise à un droit d'écriture de l'agent.",
             schema(
                 json!({
                     "affirmation_id": { "type": "integer" },
@@ -584,6 +584,9 @@ fn dispatch(
         "get_chronique" => chronique::get_chronique(db_path, args),
         "chercher_documents" => documents::chercher_documents(db_path, args),
         "documents_a_lire" => documents::documents_a_lire(db_path, args),
+        "documents_etat" => documents::documents_etat(db_path, args),
+        "document_details" => documents::document_details(db_path, args),
+        "documents_journal" => documents::documents_journal(db_path, args),
         autre => return Err(format!("outil inconnu : {autre}")),
     };
     resultat.map_err(|erreur| format!("{erreur:#}"))
@@ -736,9 +739,9 @@ async fn reponse_documents(
     }
     match documents::executer(db_path, agent, &operation) {
         Ok(valeur) => resultat_succes(&valeur),
-        Err(erreur) => {
-            CallToolResult::error(format!("écriture du catalogue échouée : {erreur:#}").into_contents())
-        }
+        Err(erreur) => CallToolResult::error(
+            format!("écriture du catalogue échouée : {erreur:#}").into_contents(),
+        ),
     }
 }
 
@@ -760,8 +763,10 @@ async fn reponse_edition(
             );
         }
     };
-    if let Err(reponse) =
-        droit_action(db_path, nom, agent, edition.resume(), peer, progress_token).await
+    let essai_lecture_seule = matches!(&edition, edition::Edition::Valider { essai: true, .. });
+    if !essai_lecture_seule
+        && let Err(reponse) =
+            droit_action(db_path, nom, agent, edition.resume(), peer, progress_token).await
     {
         return reponse;
     }
@@ -861,7 +866,10 @@ impl ServerHandler for ArbreMcp {
              Écriture : exige un droit permanent de l'agent, accordé une fois \
              dans l'application (onglet Agents pour gérer et révoquer) ; \
              chaque écriture de arbre.db reste journalisée (research_log), au plus une sauvegarde par heure ; \
-             le catalogue documents.db utilise son journal local journal_documents et sa propre copie horaire."
+             le catalogue documents.db se lit par chercher_documents, documents_a_lire, \
+             documents_etat, document_details et documents_journal, et s'écrit à \
+             l'unité (enregistrer_document) ou par lot atomique (importer_documents) ; \
+             il utilise son journal local journal_documents et sa propre copie horaire."
                 .into(),
         );
         config
@@ -896,7 +904,8 @@ impl ServerHandler for ArbreMcp {
             let reponse = if ecriture::OUTILS_ECRITURE.contains(&nom.as_str()) {
                 reponse_ecriture(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
             } else if documents::OUTILS_ECRITURE.contains(&nom.as_str()) {
-                reponse_documents(&db_path, &nom, &args, &agent, &peer, progress_token.clone()).await
+                reponse_documents(&db_path, &nom, &args, &agent, &peer, progress_token.clone())
+                    .await
             } else if edition::OUTILS_EDITION.contains(&nom.as_str())
                 || chronique::OUTILS.contains(&nom.as_str())
             {

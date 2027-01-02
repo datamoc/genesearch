@@ -1,15 +1,20 @@
 //! Catalogue séparé des documents en ligne (`travail/documents.db`).
 //!
-//! Les deux outils de lecture ouvrent ce fichier en `READ_ONLY`. L'écriture
-//! `enregistrer_document` utilise le droit d'agent de l'application principale,
-//! mais son verrou, sa sauvegarde et son journal restent dans `documents.db` :
-//! aucune transaction ne traverse les deux bases. La recherche plain texte
-//! interroge les textes déjà enregistrés dans `vues.texte`, sans lancer d'OCR.
-//! Un indice OCR ou index reste une piste : la relecture de l'acte est nécessaire
-//! pour une preuve. Le catalogue ne contient pas de niveau de preuve ;
-//! `vues.source_id` est seulement un lien vers `arbre.db`.
+//! Les outils de lecture (`chercher_documents`, `documents_a_lire`,
+//! `documents_etat`, `document_details`, `documents_journal`) ouvrent ce
+//! fichier en `READ_ONLY`. Les écritures (`enregistrer_document` à l'unité,
+//! `importer_documents` par lot) utilisent le droit d'agent de l'application
+//! principale, mais leur verrou, leur sauvegarde et leur journal restent dans
+//! `documents.db` : aucune transaction ne traverse les deux bases. L'import
+//! par lot applique toutes ses lignes dans une unique transaction atomique.
+//! La recherche plain texte interroge les textes déjà enregistrés dans
+//! `vues.texte`, sans lancer d'OCR. Un indice OCR ou index reste une piste :
+//! la relecture de l'acte est nécessaire pour une preuve. Le catalogue ne
+//! contient pas de niveau de preuve ; `vues.source_id` est seulement un lien
+//! vers `arbre.db`.
 
 use std::{
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -27,7 +32,10 @@ use crate::mcp::{ecriture, preparation, server::schema, tools, verrou::Verrou};
 use crate::model;
 use crate::services;
 
-pub const OUTILS_ECRITURE: [&str; 1] = ["enregistrer_document"];
+pub const OUTILS_ECRITURE: [&str; 2] = ["enregistrer_document", "importer_documents"];
+
+/// Nombre maximal de lignes acceptées par un appel `importer_documents`.
+const MAX_LIGNES_IMPORT: usize = 200;
 
 const MAX_CLE: usize = 200;
 const MAX_CHEMIN: usize = 500;
@@ -125,18 +133,8 @@ fn verifier_syntaxe_fichier(brut: &str) -> Result<String> {
     );
     let normalize = chemin.replace('\\', "/");
     ensure!(
-        !normalize.starts_with("//") && !normalize.starts_with('/'),
-        "paramètre fichier : chemin réseau ou absolu Unix refusé"
-    );
-    ensure!(
-        !normalize.split('/').any(|component| component == ".."),
-        "paramètre fichier : remontée de dossier refusée"
-    );
-    ensure!(
-        chemin
-            .char_indices()
-            .all(|(index, character)| character != ':' || index == 1),
-        "paramètre fichier : caractère « : » inattendu"
+        !normalize.contains("://"),
+        "paramètre fichier : URL refusée, utiliser url_image"
     );
     if chemin.as_bytes().get(1) == Some(&b':') {
         ensure!(
@@ -244,9 +242,40 @@ impl OperationDocument {
     }
 }
 
+/// Import par lot validé, sans effet de bord avant l'approbation UI :
+/// chaque ligne est une opération d'enregistrement individuelle.
+#[derive(Clone)]
+pub struct OperationImport {
+    operations: Vec<OperationDocument>,
+}
+
+impl OperationImport {
+    pub fn resume(&self) -> String {
+        format!(
+            "Catalogue documents : import de {} ligne(s) en une transaction",
+            self.operations.len()
+        )
+    }
+}
+
+/// Opération du catalogue validée, quelle que soit l'outil d'écriture.
+#[derive(Clone)]
+pub enum OperationCatalogue {
+    Enregistrer(Box<OperationDocument>),
+    Importer(OperationImport),
+}
+
+impl OperationCatalogue {
+    pub fn resume(&self) -> String {
+        match self {
+            OperationCatalogue::Enregistrer(operation) => operation.resume(),
+            OperationCatalogue::Importer(import) => import.resume(),
+        }
+    }
+}
+
 /// Validation pure des paramètres de `enregistrer_document`.
-pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<OperationDocument> {
-    ensure!(nom == "enregistrer_document", "outil inconnu : {nom}");
+fn operation_depuis_args(args: &Option<JsonObject>) -> Result<OperationDocument> {
     let cle = preparation::texte(args, "cle", MAX_CLE)?;
     ensure!(
         !cle.chars().any(char::is_control),
@@ -349,6 +378,46 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<OperationDocumen
         vue_champs,
         resultat,
     })
+}
+
+/// Validation pure des paramètres d'un outil d'écriture du catalogue.
+pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<OperationCatalogue> {
+    match nom {
+        "enregistrer_document" => Ok(OperationCatalogue::Enregistrer(Box::new(
+            operation_depuis_args(args)?,
+        ))),
+        "importer_documents" => Ok(OperationCatalogue::Importer(preparer_import(args)?)),
+        _ => bail!("outil inconnu : {nom}"),
+    }
+}
+
+/// Validation pure des paramètres de `importer_documents` : chaque ligne du
+/// tableau `lignes` est validée comme un appel `enregistrer_document`.
+fn preparer_import(args: &Option<JsonObject>) -> Result<OperationImport> {
+    let lignes = args
+        .as_ref()
+        .and_then(|args| args.get("lignes"))
+        .and_then(Value::as_array)
+        .context("paramètre lignes : tableau d'objets JSON requis")?;
+    ensure!(
+        !lignes.is_empty(),
+        "paramètre lignes : au moins une ligne requise"
+    );
+    ensure!(
+        lignes.len() <= MAX_LIGNES_IMPORT,
+        "paramètre lignes : max {MAX_LIGNES_IMPORT} lignes par appel"
+    );
+    let mut operations = Vec::with_capacity(lignes.len());
+    for (index, ligne) in lignes.iter().enumerate() {
+        let numero = index + 1;
+        let objet = ligne
+            .as_object()
+            .with_context(|| format!("ligne {numero} : objet JSON requis"))?;
+        let operation = operation_depuis_args(&Some(objet.clone()))
+            .with_context(|| format!("ligne {numero} invalide"))?;
+        operations.push(operation);
+    }
+    Ok(OperationImport { operations })
 }
 
 // ---------------------------------------------------------------------------
@@ -623,6 +692,208 @@ fn a_lire_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
     }))
 }
 
+/// Répartition des documents par dépôt, série et statut (commande `etat`
+/// du script Python), avec les totaux du catalogue.
+pub fn documents_etat(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    etat_dans(&chemin_catalogue(db), args)
+}
+
+fn etat_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    let depot = option_texte_simple(args, "depot", 100)?;
+    let conn = tools::connect(catalogue)?;
+    let filtre = "WHERE (?1 IS NULL OR lower(d.depot) = lower(?1))";
+    let mut statement = conn.prepare(&format!(
+        "SELECT d.depot, d.serie, d.statut, count(*), min(d.debut), max(d.fin),\n\
+                sum(coalesce(d.nb_vues, 0))\n\
+         FROM documents d {filtre}\n\
+         GROUP BY d.depot, d.serie, d.statut\n\
+         ORDER BY d.depot, d.serie, d.statut"
+    ))?;
+    let groupes = statement
+        .query_map(params![depot.clone()], |row| {
+            Ok(json!({
+                "depot": row.get::<_, String>(0)?,
+                "serie": row.get::<_, Option<String>>(1)?,
+                "statut": row.get::<_, String>(2)?,
+                "documents": row.get::<_, i64>(3)?,
+                "debut_min": row.get::<_, Option<String>>(4)?,
+                "fin_max": row.get::<_, Option<String>>(5)?,
+                "vues_declarees": row.get::<_, i64>(6)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let total_documents: i64 = conn.query_row(
+        &format!("SELECT count(*) FROM documents d {filtre}"),
+        params![depot.clone()],
+        |row| row.get(0),
+    )?;
+    let total_vues: i64 = conn.query_row(
+        "SELECT count(*) FROM vues v JOIN documents d ON d.cle = v.cle\n\
+         WHERE (?1 IS NULL OR lower(d.depot) = lower(?1))",
+        params![depot],
+        |row| row.get(0),
+    )?;
+    Ok(json!({
+        "groupes": groupes,
+        "total_documents": total_documents,
+        "total_vues": total_vues,
+    }))
+}
+
+/// Fiche complète d'un document et ses vues paginées, avec les textes
+/// intégraux enregistrés (au-delà des extraits bornés de la recherche).
+pub fn document_details(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    details_dans(&chemin_catalogue(db), args)
+}
+
+fn details_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    let cle = preparation::texte(args, "cle", MAX_CLE)?;
+    ensure!(
+        !cle.chars().any(char::is_control),
+        "paramètre cle : caractères de contrôle refusés"
+    );
+    let limite = tools::limit_arg(args, "limite", 20)?;
+    let page = page_arg(args)?;
+    let offset = (page - 1).saturating_mul(limite);
+    let conn = tools::connect(catalogue)?;
+    let document: Option<Value> = conn
+        .query_row(
+            "SELECT cle, depot, serie, titre, cote, debut, fin, url,\n\
+                    nb_vues, statut, note, maj\n\
+             FROM documents WHERE cle = ?1",
+            params![cle],
+            |row| {
+                Ok(json!({
+                    "cle": row.get::<_, String>(0)?,
+                    "depot": row.get::<_, String>(1)?,
+                    "serie": row.get::<_, Option<String>>(2)?,
+                    "titre": row.get::<_, String>(3)?,
+                    "cote": row.get::<_, Option<String>>(4)?,
+                    "debut": row.get::<_, Option<String>>(5)?,
+                    "fin": row.get::<_, Option<String>>(6)?,
+                    "url": row.get::<_, Option<String>>(7)?,
+                    "nb_vues": row.get::<_, Option<i64>>(8)?,
+                    "statut": row.get::<_, String>(9)?,
+                    "note": row.get::<_, Option<String>>(10)?,
+                    "maj": row.get::<_, Option<String>>(11)?,
+                }))
+            },
+        )
+        .optional()?;
+    let document =
+        document.with_context(|| format!("document inconnu dans le catalogue : {cle}"))?;
+    let total_vues: i64 = conn.query_row(
+        "SELECT count(*) FROM vues WHERE cle = ?1",
+        params![cle],
+        |row| row.get(0),
+    )?;
+    let mut statement = conn.prepare(
+        "SELECT vue, url_image, fichier, sha256, texte, nature, lecteur,\n\
+                source_id, maj\n\
+         FROM vues WHERE cle = ?1 ORDER BY vue LIMIT ?2 OFFSET ?3",
+    )?;
+    let vues = statement
+        .query_map(params![cle, limite, offset], |row| {
+            Ok(json!({
+                "vue": valeur_json(row, 0)?,
+                "url_image": row.get::<_, Option<String>>(1)?,
+                "fichier": row.get::<_, Option<String>>(2)?,
+                "sha256": row.get::<_, Option<String>>(3)?,
+                "texte": row.get::<_, Option<String>>(4)?,
+                "nature": row.get::<_, Option<String>>(5)?,
+                "lecteur": row.get::<_, Option<String>>(6)?,
+                "source_id": row.get::<_, Option<i64>>(7)?,
+                "maj": row.get::<_, Option<String>>(8)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let pages = if total_vues == 0 {
+        0
+    } else {
+        (total_vues + limite - 1) / limite
+    };
+    Ok(json!({
+        "document": document,
+        "vues": vues,
+        "total_vues": total_vues,
+        "page": page,
+        "pages": pages,
+        "limite": limite,
+    }))
+}
+
+/// Journal local du catalogue (`journal_documents`) : qui a enregistré
+/// quelle vue, avec quel résultat, à quelle date ; plus récent d'abord.
+pub fn documents_journal(db: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    journal_dans(&chemin_catalogue(db), args)
+}
+
+fn journal_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
+    let cle = option_texte_simple(args, "cle", MAX_CLE)?;
+    let agent = option_texte_simple(args, "agent", 100)?;
+    let outil = option_texte_simple(args, "outil", 100)?;
+    let limite = tools::limit_arg(args, "limite", 50)?;
+    let page = page_arg(args)?;
+    let offset = (page - 1).saturating_mul(limite);
+    let conn = tools::connect(catalogue)?;
+    // La table n'existe qu'après la première écriture du catalogue.
+    let table_absente: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master\n\
+         WHERE type = 'table' AND name = 'journal_documents'",
+        [],
+        |row| row.get(0),
+    )?;
+    if table_absente == 0 {
+        return Ok(json!({
+            "entrees": [],
+            "total": 0,
+            "page": page,
+            "pages": 0,
+            "limite": limite,
+        }));
+    }
+    let filtres = "WHERE (?1 IS NULL OR j.cle = ?1)\n\
+        AND (?2 IS NULL OR j.agent = ?2)\n\
+        AND (?3 IS NULL OR j.outil = ?3)";
+    let total: i64 = conn.query_row(
+        &format!("SELECT count(*) FROM journal_documents j {filtres}"),
+        params![cle.clone(), agent.clone(), outil.clone()],
+        |row| row.get(0),
+    )?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT j.id, j.searched_on, j.agent, j.outil, j.cle, j.vue,\n\
+                j.resultat, j.maj\n\
+         FROM journal_documents j {filtres}\n\
+         ORDER BY j.id DESC LIMIT ?4 OFFSET ?5"
+    ))?;
+    let entrees = statement
+        .query_map(params![cle, agent, outil, limite, offset], |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?,
+                "date": row.get::<_, String>(1)?,
+                "agent": row.get::<_, String>(2)?,
+                "outil": row.get::<_, String>(3)?,
+                "cle": row.get::<_, String>(4)?,
+                "vue": valeur_json(row, 5)?,
+                "resultat": row.get::<_, String>(6)?,
+                "maj": row.get::<_, Option<String>>(7)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let pages = if total == 0 {
+        0
+    } else {
+        (total + limite - 1) / limite
+    };
+    Ok(json!({
+        "entrees": entrees,
+        "total": total,
+        "page": page,
+        "pages": pages,
+        "limite": limite,
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // Écriture du catalogue
 // ---------------------------------------------------------------------------
@@ -659,40 +930,75 @@ fn verifier_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn verifier_operation_avant_sauvegarde(
+/// Vérifications avant sauvegarde, sur une ou plusieurs opérations. Les
+/// lignes d'un import se voient mutuellement (overlay en mémoire), comme
+/// elles se verront dans la transaction unique qui les applique.
+fn verifier_operations_avant_sauvegarde(
     conn: &Connection,
-    operation: &OperationDocument,
+    operations: &[OperationDocument],
 ) -> Result<()> {
-    let existant: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM documents WHERE cle = ?1",
-            params![operation.cle],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if existant.is_none() {
-        ensure!(
-            operation.document.depot.is_some() && operation.document.titre.is_some(),
-            "pour créer un document, depot et titre sont requis"
-        );
-    }
-    if operation.resultat == Resultat::AucunResultat
-        && let Some(numero) = operation.vue
-    {
-        let texte_existant: Option<String> = conn
-            .query_row(
-                "SELECT texte FROM vues WHERE cle = ?1 AND vue = ?2",
-                params![operation.cle, numero],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        ensure!(
-            texte_existant
-                .as_deref()
-                .is_none_or(|texte| texte.trim().is_empty()),
-            "une transcription existe déjà sur cette vue ; ne pas la remplacer par un résultat négatif"
-        );
+    let mut presents: HashSet<String> = HashSet::new();
+    let mut textes_vues: HashMap<(String, i64), bool> = HashMap::new();
+    for (index, operation) in operations.iter().enumerate() {
+        let suffixe = if operations.len() > 1 {
+            format!(" (ligne {})", index + 1)
+        } else {
+            String::new()
+        };
+        let cle = operation.cle.as_str();
+        let existe = if presents.contains(cle) {
+            true
+        } else {
+            let existant: Option<i64> = conn
+                .query_row(
+                    "SELECT 1 FROM documents WHERE cle = ?1",
+                    params![cle],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if existant.is_some() {
+                presents.insert(cle.to_string());
+            }
+            existant.is_some()
+        };
+        if !existe {
+            ensure!(
+                operation.document.depot.is_some() && operation.document.titre.is_some(),
+                "pour créer un document, depot et titre sont requis{suffixe}"
+            );
+            presents.insert(cle.to_string());
+        }
+        if let Some(numero) = operation.vue {
+            let cle_vue = (cle.to_string(), numero);
+            let texte_non_vide = match textes_vues.get(&cle_vue) {
+                Some(connu) => *connu,
+                None => {
+                    let texte_existant: Option<String> = conn
+                        .query_row(
+                            "SELECT texte FROM vues WHERE cle = ?1 AND vue = ?2",
+                            params![cle, numero],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                        .flatten();
+                    let non_vide = texte_existant
+                        .as_deref()
+                        .is_some_and(|texte| !texte.trim().is_empty());
+                    textes_vues.insert(cle_vue.clone(), non_vide);
+                    non_vide
+                }
+            };
+            if operation.resultat == Resultat::AucunResultat {
+                ensure!(
+                    !texte_non_vide,
+                    "une transcription existe déjà sur cette vue ; ne pas la remplacer \
+                     par un résultat négatif{suffixe}"
+                );
+            }
+            if let Some(texte) = &operation.vue_champs.texte {
+                textes_vues.insert(cle_vue, !texte.trim().is_empty());
+            }
+        }
     }
     Ok(())
 }
@@ -723,18 +1029,14 @@ fn empreinte(chemin: &Path) -> Result<String> {
         .collect())
 }
 
-/// Résout une image dans `travail/documents/`, refuse les liens qui en sortent,
-/// et retourne aussi le chemin relatif à stocker et son empreinte.
+/// Résout un fichier local sur n'importe quel disque. Les chemins relatifs
+/// partent du dossier de la base principale ; les URL sont refusées en amont.
+/// Retourne le chemin canonique, le chemin à stocker et son empreinte.
 fn resoudre_fichier(db: &Path, brut: &str) -> Result<(PathBuf, String, String)> {
     let brut = verifier_syntaxe_fichier(brut)?;
     let dossier = crate::database_folder(db)
         .canonicalize()
         .context("dossier de la base principale introuvable")?;
-    let racine = dossier
-        .join("travail")
-        .join("documents")
-        .canonicalize()
-        .context("dossier travail/documents/ introuvable à côté de la base")?;
     let candidat = if Path::new(&brut).is_absolute() {
         PathBuf::from(&brut)
     } else {
@@ -744,8 +1046,8 @@ fn resoudre_fichier(db: &Path, brut: &str) -> Result<(PathBuf, String, String)> 
         .canonicalize()
         .with_context(|| format!("fichier introuvable : {brut}"))?;
     ensure!(
-        reel.starts_with(&racine) && reel.is_file(),
-        "fichier refusé : seuls les fichiers de travail/documents/ sont admis"
+        reel.is_file(),
+        "fichier refusé : {brut} n'est pas un fichier local"
     );
     let relatif = reel
         .strip_prefix(&dossier)
@@ -792,7 +1094,7 @@ fn upsert(
     Ok(())
 }
 
-fn upsert_document(tx: &Transaction, operation: &OperationDocument) -> Result<()> {
+fn upsert_document(tx: &Transaction, operation: &OperationDocument, existe: bool) -> Result<()> {
     let document = &operation.document;
     let mut champs = Vec::new();
     if let Some(valeur) = document.depot.clone() {
@@ -824,6 +1126,29 @@ fn upsert_document(tx: &Transaction, operation: &OperationDocument) -> Result<()
     }
     if let Some(valeur) = document.note.clone() {
         champs.push(("note", SqlValue::Text(valeur)));
+    }
+    if existe {
+        // Un INSERT partiel violerait les colonnes NOT NULL (depot, titre)
+        // avant même la résolution du conflit de cle : on met à jour
+        // directement la ligne existante, comme le script Python. Les champs
+        // absents ne sont pas touchés.
+        ensure!(!champs.is_empty(), "aucun champ de document à enregistrer");
+        let affectations = champs
+            .iter()
+            .map(|(nom, _)| format!("{nom}=?"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "UPDATE documents SET {affectations}, maj=datetime('now','localtime')\n\
+             WHERE cle=?"
+        );
+        let valeurs = champs
+            .into_iter()
+            .map(|(_, valeur)| valeur)
+            .chain(std::iter::once(SqlValue::Text(operation.cle.clone())))
+            .collect::<Vec<_>>();
+        tx.execute(&sql, params_from_iter(valeurs))?;
+        return Ok(());
     }
     upsert(
         tx,
@@ -893,6 +1218,7 @@ fn executer_transaction(
     tx: &Transaction,
     operation: &OperationDocument,
     agent: &str,
+    outil: &str,
 ) -> Result<Value> {
     let existant: Option<(String, String)> = tx
         .query_row(
@@ -909,7 +1235,7 @@ fn executer_transaction(
     }
     let nouveau_document = existant.is_none();
     if nouveau_document || !operation.document.est_vide() {
-        upsert_document(tx, operation)?;
+        upsert_document(tx, operation, !nouveau_document)?;
     }
     if let Some(numero) = operation.vue {
         let lecteur = operation
@@ -936,7 +1262,7 @@ fn executer_transaction(
         params![
             services::today_iso(),
             agent,
-            "enregistrer_document",
+            outil,
             operation.cle,
             operation.vue,
             resultat
@@ -954,13 +1280,49 @@ fn executer_transaction(
 
 /// Exécute après approbation : verrou et copie du catalogue, puis une unique
 /// transaction pour les tables du catalogue et son journal local.
-pub fn executer(db: &Path, agent: &str, operation: &OperationDocument) -> Result<Value> {
+pub fn executer(db: &Path, agent: &str, operation: &OperationCatalogue) -> Result<Value> {
     let catalogue = chemin_catalogue(db);
     ensure!(
         !meme_fichier(db, &catalogue),
         "le catalogue doit rester séparé de la base principale"
     );
-    executer_sur(db, &catalogue, agent, operation)
+    match operation {
+        OperationCatalogue::Enregistrer(operation) => {
+            executer_sur(db, &catalogue, agent, operation)
+        }
+        OperationCatalogue::Importer(import) => executer_import_sur(db, &catalogue, agent, import),
+    }
+}
+
+/// Résout le fichier local d'une opération (chemin stocké relatif et
+/// empreinte sha256) avant toute ouverture en écriture.
+fn resoudre_fichier_operation(db: &Path, operation: &mut OperationDocument) -> Result<()> {
+    if let Some(fichier) = operation.vue_champs.fichier.clone() {
+        let (_, relatif, hash) = resoudre_fichier(db, &fichier)?;
+        if let Some(attendue) = operation.vue_champs.sha256.as_deref() {
+            ensure!(
+                attendue == hash,
+                "sha256 ne correspond pas au fichier local"
+            );
+        }
+        operation.vue_champs.fichier = Some(relatif);
+        operation.vue_champs.sha256 = Some(hash);
+    }
+    Ok(())
+}
+
+/// Ajoute les chemins de la copie de sauvegarde et du catalogue au résultat.
+fn annoter_resultat(resultat: &mut Value, sauvegarde: &Path, catalogue: &Path) {
+    if let Value::Object(objet) = resultat {
+        objet.insert(
+            "sauvegarde".into(),
+            Value::String(sauvegarde.display().to_string()),
+        );
+        objet.insert(
+            "catalogue".into(),
+            Value::String(catalogue.display().to_string()),
+        );
+    }
 }
 
 /// Variante testable avec un chemin de catalogue explicite.
@@ -986,19 +1348,9 @@ pub(crate) fn executer_sur(
     {
         let conn = tools::connect(catalogue)?;
         verifier_schema(&conn)?;
-        verifier_operation_avant_sauvegarde(&conn, &operation)?;
+        verifier_operations_avant_sauvegarde(&conn, std::slice::from_ref(&operation))?;
     }
-    if let Some(fichier) = operation.vue_champs.fichier.clone() {
-        let (_, relatif, hash) = resoudre_fichier(db, &fichier)?;
-        if let Some(attendue) = operation.vue_champs.sha256.as_deref() {
-            ensure!(
-                attendue == hash,
-                "sha256 ne correspond pas au fichier local"
-            );
-        }
-        operation.vue_champs.fichier = Some(relatif);
-        operation.vue_champs.sha256 = Some(hash);
-    }
+    resoudre_fichier_operation(db, &mut operation)?;
     let sauvegarde =
         ecriture::sauvegarde_avec(catalogue, "enregistrer_document", |source, destination| {
             services::backup_sqlite(source, destination).map(|_| ())
@@ -1007,19 +1359,68 @@ pub(crate) fn executer_sur(
         .with_context(|| format!("ouverture en écriture de {}", catalogue.display()))?;
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     let tx = conn.transaction()?;
-    let mut resultat = executer_transaction(&tx, &operation, agent)?;
+    let mut resultat = executer_transaction(&tx, &operation, agent, "enregistrer_document")?;
     tx.commit()
         .context("validation de la transaction du catalogue")?;
-    if let Value::Object(ref mut objet) = resultat {
-        objet.insert(
-            "sauvegarde".into(),
-            Value::String(sauvegarde.display().to_string()),
-        );
-        objet.insert(
-            "catalogue".into(),
-            Value::String(catalogue.display().to_string()),
-        );
+    annoter_resultat(&mut resultat, &sauvegarde, catalogue);
+    Ok(resultat)
+}
+
+/// Import par lot après approbation : verrou et copie du catalogue, puis une
+/// unique transaction atomique pour toutes les lignes et le journal local.
+/// Toute ligne en échec annule l'intégralité de l'import.
+pub(crate) fn executer_import_sur(
+    db: &Path,
+    catalogue: &Path,
+    agent: &str,
+    import: &OperationImport,
+) -> Result<Value> {
+    ensure!(
+        catalogue.is_file(),
+        "catalogue introuvable : {}",
+        catalogue.display()
+    );
+    ensure!(
+        !meme_fichier(db, catalogue),
+        "le catalogue doit rester séparé de la base principale"
+    );
+    let agent = agent.trim();
+    valider_agent(agent)?;
+    let _verrou = Verrou::prendre(catalogue)?;
+    let mut operations = import.operations.clone();
+    {
+        let conn = tools::connect(catalogue)?;
+        verifier_schema(&conn)?;
+        verifier_operations_avant_sauvegarde(&conn, &operations)?;
     }
+    for operation in &mut operations {
+        resoudre_fichier_operation(db, operation)?;
+    }
+    let sauvegarde =
+        ecriture::sauvegarde_avec(catalogue, "importer_documents", |source, destination| {
+            services::backup_sqlite(source, destination).map(|_| ())
+        })?;
+    let mut conn = Connection::open(catalogue)
+        .with_context(|| format!("ouverture en écriture de {}", catalogue.display()))?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    let tx = conn.transaction()?;
+    let mut resultats = Vec::with_capacity(operations.len());
+    let mut nouveaux_documents = 0_i64;
+    for operation in &operations {
+        let resultat = executer_transaction(&tx, operation, agent, "importer_documents")?;
+        if resultat["nouveau_document"].as_bool() == Some(true) {
+            nouveaux_documents += 1;
+        }
+        resultats.push(resultat);
+    }
+    tx.commit()
+        .context("validation de la transaction du catalogue")?;
+    let mut resultat = json!({
+        "lignes": operations.len(),
+        "nouveaux_documents": nouveaux_documents,
+        "resultats": resultats,
+    });
+    annoter_resultat(&mut resultat, &sauvegarde, catalogue);
     Ok(resultat)
 }
 
@@ -1063,7 +1464,7 @@ pub fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "enregistrer_document",
-            "ÉCRITURE dans documents.db séparé, avec droit d'agent, verrou, copie horaire et journal local. Sans vue : met à jour les métadonnées d'un document (champs absents inchangés). Avec vue : enregistre une page lue, son texte/nature, son image ou sa liaison source_id ; resultat=aucun_resultat consigne seulement la page et le lecteur, sans image, texte ou liaison. Pour créer un document, depot et titre sont requis. Ne déduit ni statut global ni niveau de preuve A/B/C.",
+            "ÉCRITURE dans documents.db séparé, avec droit d'agent, verrou, copie horaire et journal local. Sans vue : met à jour les métadonnées d'un document (champs absents inchangés). Avec vue : enregistre une page lue, son texte/nature, son image locale (chemin absolu ou relatif à la base, sur tout disque) ou sa liaison source_id ; les URL vont dans url/url_image et ne sont pas téléchargées. resultat=aucun_resultat consigne seulement la page et le lecteur, sans image, texte ou liaison. Pour créer un document, depot et titre sont requis. Ne déduit ni statut global ni niveau de preuve A/B/C.",
             schema(
                 json!({
                     "cle": texte(MAX_CLE),
@@ -1080,6 +1481,52 @@ pub fn definitions() -> Vec<Tool> {
                     "resultat": { "type": "string", "enum": ["trouve", "aucun_resultat"] }
                 }),
                 &["cle"],
+            ),
+        ),
+        Tool::new(
+            "documents_etat",
+            "Catalogue documents.db en lecture seule : répartition des documents par dépôt, série et statut (commande etat du script Python), avec les totaux du catalogue. Filtre depot facultatif.",
+            schema(json!({ "depot": texte(100) }), &[]),
+        ),
+        Tool::new(
+            "document_details",
+            "Catalogue documents.db en lecture seule : fiche complète d'un document (toutes métadonnées et note) et ses vues paginées avec les textes intégraux déjà enregistrés, au-delà des extraits bornés de chercher_documents. Un indice OCR ou index reste une piste : relire l'acte avant de conclure.",
+            schema(
+                json!({
+                    "cle": texte(MAX_CLE),
+                    "limite": schema_limite(),
+                    "page": { "type": "integer", "minimum": 1 }
+                }),
+                &["cle"],
+            ),
+        ),
+        Tool::new(
+            "documents_journal",
+            "Catalogue documents.db en lecture seule : journal local journal_documents (agent, outil, cle, vue, résultat, date de chaque écriture du catalogue), filtrable par cle, agent et outil, plus récent d'abord, avec pagination.",
+            schema(
+                json!({
+                    "cle": texte(MAX_CLE),
+                    "agent": texte(100),
+                    "outil": texte(100),
+                    "limite": schema_limite(),
+                    "page": { "type": "integer", "minimum": 1 }
+                }),
+                &[],
+            ),
+        ),
+        Tool::new(
+            "importer_documents",
+            "ÉCRITURE par lot dans documents.db séparé, avec droit d'agent, verrou, copie horaire et journal local (outil=importer_documents). Le paramètre lignes est un tableau de 1 à 200 objets, chaque ligne validée comme un appel enregistrer_document : document sans vue (depot et titre requis à la création), ou vue avec texte/nature/fichier/url_image/source_id/resultat. Une unique transaction atomique : toute ligne invalide annule tout l'import. Les champs absents ne sont jamais effacés ; les fichiers locaux sont résolus et empreintés (sha256) comme dans enregistrer_document. Ne déduit ni statut global ni niveau de preuve A/B/C.",
+            schema(
+                json!({
+                    "lignes": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_LIGNES_IMPORT,
+                        "items": { "type": "object" }
+                    }
+                }),
+                &["lignes"],
             ),
         ),
     ]

@@ -104,6 +104,8 @@ Dans **Parenté / graphe**, l’extrémité suit la personne actuelle tant qu’
 
 ## Mur des actes
 
+Les textes des fiches, preuves, actes, lieux et récits se sélectionnent à la souris, même à cheval sur plusieurs blocs ; **Ctrl + C** les copie.
+
 L’onglet **Actes** montre une vignette par source qui porte au moins une preuve A non réfutée. Un clic ouvre l’acte : image à gauche (zoom, glisser pour déplacer), cote, personnes citées, transcription et faits prouvés à droite. **Échap** ou **Retour au mur** revient à la même position. Dans le panneau de détails, **Voir l’acte** ouvre directement l’acte d’une preuve.
 
 - Les images sont cherchées dans le dossier de la base, sans aucun accès réseau : d’abord `sources.local_file` (plusieurs fichiers séparés par « ; »), puis `cache_web/images/<registre>/NNN.jpg` d’après l’adresse `ark:` et la cote. Un acte sans image locale reste affiché, avec la mention « Image non conservée ».
@@ -203,7 +205,7 @@ Dans la recherche, les huit premiers résultats sont proposés. **Entrée** sél
 
 ## Icône de l’application
 
-L’exécutable embarque un petit **arbre stylisé à racines** (métaphore de l’arbre généalogique) dessiné aux couleurs de la charte : `assets/logo.ico`, source vectorielle `assets/logo.svg`. Le `build.rs` l’insère dans les ressources Windows via `embed-resource` (compilateur `llvm-rc`) : barre de titre, barre des tâches et explorateur l’affichent au lieu de l’icône Rust par défaut. Pour le redessiner : modifier la géométrie dans `scripts/generer_logo_arbre.py` (script à la **racine du dépôt**) puis relancer `python scripts/generer_logo_arbre.py` (Pillow), qui régénère le SVG, les PNG et l’ICO multi-tailles.
+L’exécutable embarque un petit **arbre de V** (1, puis 2, puis 4 : une personne et ses parents, sur trois générations) aux couleurs de l’arc-en-ciel : `assets/logo.ico`, source vectorielle `assets/logo.svg`. Le `build.rs` l’insère dans les ressources Windows via `embed-resource` (compilateur `llvm-rc`) : barre de titre, barre des tâches et explorateur l’affichent au lieu de l’icône Rust par défaut. Pour le redessiner : modifier la géométrie dans `scripts/generer_logo_arbre.py` (script à la **racine du dépôt**) puis relancer `python scripts/generer_logo_arbre.py` (Pillow), qui régénère le SVG, les PNG et l’ICO multi-tailles.
 
 ## Carte entièrement hors ligne
 

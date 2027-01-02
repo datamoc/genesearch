@@ -134,7 +134,7 @@ impl GenealogyApp {
                     .mt_1()
                     .text_sm()
                     .text_color(rgb(theme::TEXT))
-                    .child(alert.message.clone()),
+                    .child(theme::text(alert.message.clone())),
             )
             .child(
                 div()
@@ -170,21 +170,27 @@ impl GenealogyApp {
                     .mt_1()
                     .text_xs()
                     .text_color(rgb(theme::MUTED))
-                    .child(format!("Preuve de l’événement enfant : {child_proof}")),
+                    .child(theme::text(format!(
+                        "Preuve de l’événement enfant : {child_proof}"
+                    ))),
             )
             .child(
                 div()
                     .mt_1()
                     .text_xs()
                     .text_color(rgb(theme::MUTED))
-                    .child(format!("Preuve de l’événement parent : {parent_proof}")),
+                    .child(theme::text(format!(
+                        "Preuve de l’événement parent : {parent_proof}"
+                    ))),
             )
             .child(
                 div()
                     .mt_1()
                     .text_xs()
                     .text_color(rgb(theme::MUTED))
-                    .child(format!("Preuve de la relation : {relation_proof}")),
+                    .child(theme::text(format!(
+                        "Preuve de la relation : {relation_proof}"
+                    ))),
             )
     }
 }

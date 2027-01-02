@@ -12,6 +12,7 @@ base64 = "0.23"
 constant_time_eq = "0.6"
 getrandom = "0.4"
 gpui = "0.3.0"
+gpui-base = "1.1.0"
 gpui-component = "1.1.0"
 gpui_platform = "0.3.0"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }

@@ -205,15 +205,17 @@ impl GenealogyApp {
                         .cursor_pointer()
                         .hover(|style| style.bg(rgb(theme::SURFACE_HOVER)))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.selected_place = None;
-                            this.select_person(id, window, cx);
+                            if !theme::selecting(window, cx) {
+                                this.selected_place = None;
+                                this.select_person(id, window, cx);
+                            }
                         }))
-                        .child(div().text_sm().child(name))
+                        .child(div().text_sm().child(theme::text(name)))
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(theme::MUTED))
-                                .child(person.events.clone()),
+                                .child(theme::text(person.events.clone())),
                         ),
                 )
             })
@@ -253,13 +255,13 @@ impl GenealogyApp {
                     div()
                         .text_sm()
                         .text_color(rgb(theme::TEXT_SOFT))
-                        .child(summary),
+                        .child(theme::text(summary)),
                 )
                 .children(place.labels.iter().take(4).map(|label| {
                     div()
                         .text_xs()
                         .text_color(rgb(theme::FAINT))
-                        .child(label.clone())
+                        .child(theme::text(label.clone()))
                 }))
                 .children(rows)
                 .when(total > PEOPLE_LIMIT, |panel| {

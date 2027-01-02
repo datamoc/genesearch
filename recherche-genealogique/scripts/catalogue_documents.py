@@ -304,14 +304,27 @@ def enregistrer(base, table, cles, champs, ligne):
 
 
 def sha256_fichier(base, nom):
-    """Calcule le hash d'une image dans travail/documents, sans sortie du dossier."""
-    racine = _racine_catalogue(base)
-    candidat = (racine / nom).resolve()
-    dossier = (racine / "travail" / "documents").resolve()
-    try:
-        candidat.relative_to(dossier)
-    except ValueError:
-        raise ValueError(f"fichier refusé : seuls travail/documents/ sont admis : {nom}")
+    """Calcule le SHA-256 d'un fichier local, sur n'importe quel disque.
+
+    Un chemin relatif est résolu depuis la racine du catalogue. Les ressources
+    en ligne restent dans url_image : elles ne sont jamais téléchargées ici.
+    """
+    texte = str(nom).strip()
+    if not texte:
+        raise ValueError("fichier vide")
+    if "://" in texte:
+        raise ValueError(
+            "fichier doit être un chemin local ; utilise url_image "
+            f"pour une ressource en ligne : {nom}"
+        )
+    if re.match(r"^[A-Za-z]:($|[^/\\])", texte):
+        raise ValueError(
+            f"chemin de lecteur relatif refusé, utilise un chemin absolu : {nom}"
+        )
+    candidat = Path(texte).expanduser()
+    if not candidat.is_absolute():
+        candidat = _racine_catalogue(base) / candidat
+    candidat = candidat.resolve()
     if not candidat.is_file():
         raise FileNotFoundError(f"fichier introuvable : {nom}")
     empreinte = hashlib.sha256()

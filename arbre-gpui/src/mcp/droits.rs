@@ -28,15 +28,16 @@ use crate::services;
 /// Portée couvrant les scripts Python writers.
 pub const PORTEE_SCRIPTS: &str = "scripts";
 
-/// Portees MCP : une par outil d'écriture exposé par le serveur (les 3 outils
-/// d'écriture de la base, les outils de jobs/contrôle des connecteurs les
-/// outils d'édition du graphe, et ceux des lieux et récits). Une autorisation unique dans l'UI couvre
-/// toutes ces portées.
-pub const PORTEES_MCP: [&str; 30] = [
+/// Portees MCP : une par outil d'écriture exposé par le serveur (les outils
+/// d'écriture de la base, ceux du catalogue documents.db, les outils de
+/// jobs/contrôle des connecteurs, ceux de l'édition du graphe et ceux des
+/// lieux et récits). Une autorisation unique dans l'UI couvre toutes ces portées.
+pub const PORTEES_MCP: [&str; 31] = [
     "mcp:enregistrer_lecture",
     "mcp:ajouter_affirmation",
     "mcp:journaliser_recherche",
     "mcp:enregistrer_document",
+    "mcp:importer_documents",
     "mcp:filae_job_start",
     "mcp:filae_job_cancel",
     "mcp:sync_control",

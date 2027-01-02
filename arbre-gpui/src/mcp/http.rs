@@ -235,6 +235,7 @@ mod tests {
             "modifier_personne",
             "ajouter_evenement",
             "modifier_evenement",
+            "modifier_source",
             "supprimer_evenement",
             "supprimer_personne",
             "fusionner_personnes",

@@ -1068,6 +1068,64 @@ fn rattacher_image_lie_le_fichier_au_mur_des_actes() {
 }
 
 #[test]
+fn modifier_source_ne_change_que_les_champs_donnes_et_est_annulable() {
+    let base = BaseGraphe::nouvelle();
+    Connection::open(&base.0)
+        .unwrap()
+        .execute(
+            "INSERT INTO sources (id, label, reference, local_file)
+             VALUES (1, 'Livret TEST', 'original F:\\ancien\\a.jpg', 'a.jpg')",
+            [],
+        )
+        .unwrap();
+    let etat = "SELECT COUNT(*) FROM sources WHERE id = 1 AND label = 'Livret TEST'
+                AND local_file = 'a.jpg' AND url IS NULL AND reference = ";
+    let corrigee = json!({"source_id": 1, "reference": "original F:\\nouveau\\a.jpg"});
+    let r = jouer(&base, "modifier_source", corrigee.clone()).unwrap();
+    assert_eq!(
+        r["avant"],
+        json!({"reference": "original F:\\ancien\\a.jpg"})
+    );
+    assert_eq!(
+        compte(&base, &format!("{etat}'original F:\\nouveau\\a.jpg'")),
+        1
+    );
+    // L'ancienne valeur reste dans le journal.
+    assert_eq!(
+        compte(
+            &base,
+            "SELECT COUNT(*) FROM research_log WHERE result LIKE '%F:\\ancien\\a.jpg%'"
+        ),
+        1
+    );
+    // Même valeur : rien à faire. Aucun champ, ou source inconnue : refus.
+    assert_eq!(
+        jouer(&base, "modifier_source", corrigee).unwrap()["inchangee"],
+        true
+    );
+    assert!(jouer(&base, "modifier_source", json!({"source_id": 1})).is_err());
+    assert!(
+        jouer(
+            &base,
+            "modifier_source",
+            json!({"source_id": 99, "label": "x"})
+        )
+        .is_err()
+    );
+
+    jouer(
+        &base,
+        "annuler_ecriture",
+        json!({"annulation_id": r["pour_annuler"]["annulation_id"]}),
+    )
+    .unwrap();
+    assert_eq!(
+        compte(&base, &format!("{etat}'original F:\\ancien\\a.jpg'")),
+        1
+    );
+}
+
+#[test]
 fn valider_affirmation_essai_a_blanc_ne_ecrit_rien() {
     let base = base_avec_claims();
     let r = jouer(

@@ -312,6 +312,19 @@ fn definitions() -> Vec<Tool> {
             ),
         ),
         Tool::new(
+            "modifier_source",
+            "ÉCRITURE — corrige la notice d'une source : libellé, référence (cote, vue, emplacement d'origine) ou url ; champs absents inchangés. Lectures, preuves et image liée ne bougent pas (image : rattacher_image). Chaque champ fourni REMPLACE le texte entier : relire get_source avant. Les anciennes valeurs sont rendues et journalisées. Réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
+            schema(
+                json!({
+                    "source_id": { "type": "integer" },
+                    "label": { "type": "string", "maxLength": 500 },
+                    "reference": { "type": "string", "maxLength": 2000 },
+                    "url": { "type": "string", "maxLength": 500 },
+                }),
+                &["source_id"],
+            ),
+        ),
+        Tool::new(
             "remplacer_lecture",
             "ÉCRITURE — signale qu'une lecture corrige une autre en renseignant readings.supersedes (lecture_id corrige remplace_id). Refuse l'auto-référence et les cycles. Réversible par annuler_ecriture. Nécessite un droit d'écriture de l'agent.",
             schema(

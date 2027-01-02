@@ -27,12 +27,13 @@ use crate::mcp::preparation::{entier, entier_optionnel, texte, texte_optionnel, 
 use crate::mcp::{annulation, archive_relation, chronique};
 use crate::model::{PersonId, Tree};
 
-pub const OUTILS_EDITION: [&str; 15] = [
+pub const OUTILS_EDITION: [&str; 16] = [
     "detacher_branche",
     "rattacher_branche",
     "valider_affirmation",
     "contrer_affirmation",
     "rattacher_image",
+    "modifier_source",
     "remplacer_lecture",
     "ajouter_relation",
     "creer_personne",
@@ -68,6 +69,12 @@ pub enum Edition {
     RattacherImage {
         source_id: i64,
         fichier: String,
+    },
+    ModifierSource {
+        id: i64,
+        label: Option<String>,
+        reference: Option<String>,
+        url: Option<String>,
     },
     RemplacerLecture {
         lecture_id: i64,
@@ -213,6 +220,24 @@ pub fn preparer(nom: &str, args: &Option<JsonObject>) -> Result<Edition> {
             source_id: entier(args, "source_id")?,
             fichier: texte(args, "fichier", 500)?,
         }),
+        "modifier_source" => {
+            let edition = Edition::ModifierSource {
+                id: entier(args, "source_id")?,
+                label: texte_optionnel(args, "label", 500)?,
+                reference: texte_optionnel(args, "reference", 2000)?,
+                url: texte_optionnel(args, "url", 500)?,
+            };
+            if let Edition::ModifierSource {
+                label: None,
+                reference: None,
+                url: None,
+                ..
+            } = edition
+            {
+                bail!("modifier_source : au moins un champ à changer (label, reference, url)");
+            }
+            Ok(edition)
+        }
         "remplacer_lecture" => Ok(Edition::RemplacerLecture {
             lecture_id: entier(args, "lecture_id")?,
             remplace_id: entier(args, "remplace_id")?,
@@ -321,6 +346,7 @@ impl Edition {
             Edition::Valider { .. } => "valider_affirmation",
             Edition::Contrer { .. } => "contrer_affirmation",
             Edition::RattacherImage { .. } => "rattacher_image",
+            Edition::ModifierSource { .. } => "modifier_source",
             Edition::RemplacerLecture { .. } => "remplacer_lecture",
             Edition::Relation { .. } => "ajouter_relation",
             Edition::Personne { .. } => "creer_personne",
@@ -348,6 +374,7 @@ impl Edition {
                 | Edition::Valider { .. }
                 | Edition::Contrer { .. }
                 | Edition::RattacherImage { .. }
+                | Edition::ModifierSource { .. }
                 | Edition::RemplacerLecture { .. }
                 | Edition::Chronique(_)
         )
@@ -424,6 +451,7 @@ impl Edition {
                     tronque(fichier, 200)
                 )
             }
+            Edition::ModifierSource { id, .. } => format!("Modifier la source #{id}"),
             Edition::RemplacerLecture {
                 lecture_id,
                 remplace_id,
@@ -576,6 +604,12 @@ fn appliquer(db: &Path, tx: &Transaction, edition: &Edition) -> Result<(Value, O
         Edition::RattacherImage { source_id, fichier } => {
             rattacher_image(db, tx, *source_id, fichier)
         }
+        Edition::ModifierSource {
+            id,
+            label,
+            reference,
+            url,
+        } => modifier_source(tx, *id, label, reference, url),
         Edition::RemplacerLecture {
             lecture_id,
             remplace_id,
@@ -981,6 +1015,52 @@ fn rattacher_image(
     Ok((
         json!({ "source_id": source_id, "local_file": nouveau, "fichier": relatif }),
         Some(format!("Image {relatif} liée à la source #{source_id}")),
+    ))
+}
+
+/// Corrige la notice d'une source (libellé, référence, adresse). Les lectures
+/// et les preuves qui la citent ne bougent pas ; l'image se lie par
+/// `rattacher_image`. Le journal garde l'ancienne valeur de chaque champ changé.
+fn modifier_source(
+    tx: &Transaction,
+    id: i64,
+    label: &Option<String>,
+    reference: &Option<String>,
+    url: &Option<String>,
+) -> Result<(Value, Option<String>)> {
+    let anciens: [Option<String>; 3] = tx
+        .query_row(
+            "SELECT label, reference, url FROM sources WHERE id = ?1",
+            [id],
+            |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?]),
+        )
+        .optional()?
+        .with_context(|| format!("source introuvable : #{id}"))?;
+    let mut avant = JsonObject::new();
+    let mut journal = Vec::new();
+    for ((champ, nouveau), ancien) in [("label", label), ("reference", reference), ("url", url)]
+        .into_iter()
+        .zip(&anciens)
+    {
+        if nouveau.is_some() && nouveau != ancien {
+            avant.insert(champ.into(), json!(ancien));
+            journal.push(format!(
+                "{champ} était « {} »",
+                ancien.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    if avant.is_empty() {
+        return Ok((json!({ "source_id": id, "inchangee": true }), None));
+    }
+    tx.execute(
+        "UPDATE sources SET label = COALESCE(?2, label),
+             reference = COALESCE(?3, reference), url = COALESCE(?4, url) WHERE id = ?1",
+        params![id, label, reference, url],
+    )?;
+    Ok((
+        json!({ "source_id": id, "avant": avant }),
+        Some(format!("Source #{id} modifiée : {}", journal.join(" ; "))),
     ))
 }
 

@@ -32,7 +32,7 @@ pub const PORTEE_SCRIPTS: &str = "scripts";
 /// d'écriture de la base, ceux du catalogue documents.db, les outils de
 /// jobs/contrôle des connecteurs, ceux de l'édition du graphe et ceux des
 /// lieux et récits). Une autorisation unique dans l'UI couvre toutes ces portées.
-pub const PORTEES_MCP: [&str; 31] = [
+pub const PORTEES_MCP: [&str; 32] = [
     "mcp:enregistrer_lecture",
     "mcp:ajouter_affirmation",
     "mcp:journaliser_recherche",
@@ -46,6 +46,7 @@ pub const PORTEES_MCP: [&str; 31] = [
     "mcp:valider_affirmation",
     "mcp:contrer_affirmation",
     "mcp:rattacher_image",
+    "mcp:modifier_source",
     "mcp:remplacer_lecture",
     "mcp:ajouter_relation",
     "mcp:creer_personne",

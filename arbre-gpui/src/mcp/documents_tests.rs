@@ -402,10 +402,118 @@ fn fichier_absolu_hors_de_la_base_est_accepte() {
         .unwrap()
         .to_string_lossy()
         .replace('\\', "/");
-    assert_eq!(fichier, attendu);
+    // Sans le préfixe `\\?\` de Windows : le chemin doit s'ouvrir partout.
+    assert_eq!(fichier, attendu.trim_start_matches("//?/"));
     assert_eq!(hash.len(), 64);
     drop(conn);
     std::fs::remove_dir_all(externe).unwrap();
+}
+
+/// Zip d'une seule image, hors du dossier de la base.
+fn zip_de_test(base: &BaseJetable, nom: &str, image: &str, octets: &[u8]) -> String {
+    use std::io::Write;
+    let chemin = base.dossier.join(nom);
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&chemin).unwrap());
+    zip.start_file(image, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(octets).unwrap();
+    zip.finish().unwrap();
+    chemin.to_string_lossy().replace('\\', "/")
+}
+
+#[test]
+fn image_dans_un_zip_est_verifiee_empreintee_et_retrouvee_par_son_nom() {
+    let base = BaseJetable::nouvelle();
+    let zip = zip_de_test(&base, "registre.zip", "Livret de famille.jpg", b"image");
+    let fichier = format!("{zip}!/Livret de famille.jpg");
+    base.executer(&base.operation(json!({"cle": "doc2", "vue": 1, "fichier": fichier})))
+        .unwrap();
+    let (stocke, hash): (String, String) = Connection::open(&base.catalogue)
+        .unwrap()
+        .query_row(
+            "SELECT fichier, sha256 FROM vues WHERE cle = 'doc2' AND vue = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stocke, "registre.zip!/Livret de famille.jpg");
+    // Empreinte de l'image, pas de l'archive.
+    assert_eq!(hash, empreinte_flux(&b"image"[..]).unwrap());
+
+    let trouve = chercher_dans(
+        &base.catalogue,
+        &BaseJetable::args(json!({"texte": "livret famille"})),
+    )
+    .unwrap();
+    assert_eq!(trouve["total"], 1);
+    assert_eq!(trouve["resultats"][0]["vue"], 1);
+    assert!(trouve["resultats"][0]["extrait"].is_null());
+
+    for refuse in [
+        format!("{zip}!/absente.jpg"),
+        zip.replace("registre", "inconnu") + "!/Livret de famille.jpg",
+    ] {
+        let operation = base.operation(json!({"cle": "doc2", "vue": 2, "fichier": refuse}));
+        assert!(base.executer(&operation).is_err(), "{refuse}");
+    }
+    for invalide in ["a.zip!/", "a.zip!/../b.jpg", "a.zip!//b.jpg"] {
+        let args = BaseJetable::args(json!({"cle": "doc2", "vue": 2, "fichier": invalide}));
+        assert!(
+            preparer("enregistrer_document", &args).is_err(),
+            "{invalide}"
+        );
+    }
+}
+
+#[test]
+fn image_dans_une_archive_7z_est_notee_sans_empreinte() {
+    let base = BaseJetable::nouvelle();
+    std::fs::write(base.dossier.join("lot.7z"), b"7z").unwrap();
+    base.executer(
+        &base.operation(json!({"cle": "doc2", "vue": 3, "fichier": "lot.7z!/scan/003.jpg"})),
+    )
+    .unwrap();
+    let (stocke, hash): (String, Option<String>) = Connection::open(&base.catalogue)
+        .unwrap()
+        .query_row(
+            "SELECT fichier, sha256 FROM vues WHERE cle = 'doc2' AND vue = 3",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((stocke.as_str(), hash), ("lot.7z!/scan/003.jpg", None));
+}
+
+#[test]
+fn archive_du_document_se_note_sans_page_lue_et_suit_un_deplacement() {
+    let base = BaseJetable::nouvelle();
+    let nom = "_23948~1265154.1820958.zip";
+    zip_de_test(&base, nom, "0001.jpg", b"image");
+    base.executer(&base.operation(json!({"cle": "doc3", "archive": nom})))
+        .unwrap();
+    // Le même fichier, déplacé : une seule ligne, nouveau chemin.
+    std::fs::create_dir(base.dossier.join("genealogie")).unwrap();
+    let ailleurs = format!("genealogie/{nom}");
+    std::fs::rename(base.dossier.join(nom), base.dossier.join(&ailleurs)).unwrap();
+    base.executer(&base.operation(json!({"cle": "doc3", "archive": ailleurs})))
+        .unwrap();
+    let fiche = details_dans(&base.catalogue, &BaseJetable::args(json!({"cle": "doc3"}))).unwrap();
+    assert_eq!(fiche["acces"].as_array().unwrap().len(), 1);
+    assert_eq!(fiche["acces"][0]["type"], "archive");
+    assert_eq!(fiche["acces"][0]["fichier"], ailleurs);
+    assert_eq!(fiche["document"]["statut"], "lu");
+
+    let trouve = chercher_dans(
+        &base.catalogue,
+        &BaseJetable::args(json!({"texte": "1265154"})),
+    )
+    .unwrap();
+    assert_eq!(trouve["resultats"][0]["cle"], "doc3");
+    // Une image n'est pas une archive ; une archive absente est refusée.
+    let args = BaseJetable::args(json!({"cle": "doc3", "archive": "a.jpg"}));
+    assert!(preparer("enregistrer_document", &args).is_err());
+    let absente = base.operation(json!({"cle": "doc3", "archive": "absente.zip"}));
+    assert!(base.executer(&absente).is_err());
 }
 
 #[test]

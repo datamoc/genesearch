@@ -44,6 +44,12 @@ const MAX_TEXTE: usize = 20_000;
 const MAX_NOTE: usize = 2_000;
 const MAX_EXTRAIT: usize = 500;
 
+/// Archives reconnues comme contenant des images. Seul le zip est ouvert ;
+/// pour les autres, le nom de l'image est noté sans être vérifié.
+const EXTENSIONS_ARCHIVE: [&str; 7] = [".zip", ".7z", ".rar", ".tar", ".tar.gz", ".tgz", ".cbz"];
+/// Entre l'archive et le nom de l'image : `F:/registre.zip!/vue_0082.jpg`.
+const DANS_ARCHIVE: &str = "!/";
+
 /// Chemin du catalogue : `<dossier de arbre.db>/travail/documents.db`.
 /// `ARBRE_DOCUMENTS_DB` permet une installation particularisée ; un chemin
 /// relatif à cette variable part du dossier de la base principale.
@@ -142,7 +148,30 @@ fn verifier_syntaxe_fichier(brut: &str) -> Result<String> {
             "paramètre fichier : chemin de lecteur relatif refusé"
         );
     }
+    if let Some((_, membre)) = separer_archive(chemin) {
+        ensure!(
+            !membre.is_empty()
+                && !membre.contains('\\')
+                && !membre
+                    .split('/')
+                    .any(|partie| matches!(partie, "" | "." | "..")),
+            "paramètre fichier : nom d'image invalide après « {DANS_ARCHIVE} »"
+        );
+    }
     Ok(chemin.to_string())
+}
+
+fn est_archive(chemin: &str) -> bool {
+    let chemin = chemin.to_lowercase();
+    EXTENSIONS_ARCHIVE.iter().any(|ext| chemin.ends_with(ext))
+}
+
+/// Sépare `archive.zip!/image.jpg` ; `None` pour un fichier ordinaire.
+fn separer_archive(chemin: &str) -> Option<(&str, &str)> {
+    chemin
+        .match_indices(DANS_ARCHIVE)
+        .map(|(i, _)| (&chemin[..i], &chemin[i + DANS_ARCHIVE.len()..]))
+        .find(|(archive, _)| est_archive(archive))
 }
 
 fn hash_valide(texte: &str) -> bool {
@@ -223,6 +252,8 @@ pub struct OperationDocument {
     cle: String,
     vue: Option<i64>,
     document: ChampsDocument,
+    /// Archive locale qui contient tout le document (`document_acces`).
+    archive: Option<String>,
     vue_champs: ChampsVue,
     resultat: Resultat,
 }
@@ -299,6 +330,16 @@ fn operation_depuis_args(args: &Option<JsonObject>) -> Result<OperationDocument>
         )?,
         note: preparation::texte_optionnel(args, "note", MAX_NOTE)?,
     };
+    let archive = option_texte_simple(args, "archive", MAX_CHEMIN)?
+        .map(|chemin| verifier_syntaxe_fichier(&chemin))
+        .transpose()?;
+    if let Some(ref chemin) = archive {
+        ensure!(
+            est_archive(chemin) && separer_archive(chemin).is_none(),
+            "paramètre archive : fichier {} attendu",
+            EXTENSIONS_ARCHIVE.join(", ")
+        );
+    }
     let fichier = option_texte_simple(args, "fichier", MAX_CHEMIN)?
         .map(|chemin| verifier_syntaxe_fichier(&chemin))
         .transpose()?;
@@ -337,7 +378,7 @@ fn operation_depuis_args(args: &Option<JsonObject>) -> Result<OperationDocument>
             "une vue ou un résultat exige le paramètre entier vue"
         );
         ensure!(
-            !document.est_vide(),
+            !document.est_vide() || archive.is_some(),
             "aucun champ de document à enregistrer"
         );
         Resultat::NonSpecifie
@@ -375,6 +416,7 @@ fn operation_depuis_args(args: &Option<JsonObject>) -> Result<OperationDocument>
         cle,
         vue,
         document,
+        archive,
         vue_champs,
         resultat,
     })
@@ -466,6 +508,7 @@ struct LigneRecherche {
     url_image: Option<String>,
     source_id: Option<i64>,
     texte: Option<String>,
+    archives: Option<String>,
 }
 
 impl LigneRecherche {
@@ -474,7 +517,21 @@ impl LigneRecherche {
             Some(self.cle.as_str()),
             self.cote.as_deref(),
             Some(self.titre.as_str()),
+            // Identifiant ark seul : le nom du site ramènerait tout le dépôt.
+            self.url
+                .as_deref()
+                .and_then(|u| u.split_once("ark:"))
+                .map(|(_, ark)| ark),
+            self.archives.as_deref(),
         ])
+    }
+
+    /// Nom de l'image, sans son dossier ni son archive.
+    fn nom_fichier(&self) -> &str {
+        self.fichier
+            .as_deref()
+            .and_then(|f| f.rsplit('/').next())
+            .unwrap_or("")
     }
 
     fn json(&self, est_vue: bool, extrait: Option<String>) -> Value {
@@ -534,6 +591,7 @@ fn ligne_de_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LigneRecherche> {
         url_image: row.get(10)?,
         source_id: row.get(11)?,
         texte: row.get(12)?,
+        archives: row.get(13)?,
     })
 }
 
@@ -548,14 +606,14 @@ fn traiter_groupe_recherche(
     let document_correspond = correspond(mots, &groupe[0].document());
     let mut vue_trouvee = false;
     for ligne in groupe {
-        if let Some(texte) = ligne.texte.as_deref()
-            && correspond(mots, texte)
-        {
+        let texte = ligne.texte.as_deref().unwrap_or("");
+        if correspond(mots, texte) || correspond(mots, ligne.nom_fichier()) {
             vue_trouvee = true;
             let position = *total;
             *total += 1;
             if position >= offset && position < fin_page {
-                resultats.push(ligne.json(true, Some(preparation::tronque(texte, MAX_EXTRAIT))));
+                let extrait = (!texte.is_empty()).then(|| preparation::tronque(texte, MAX_EXTRAIT));
+                resultats.push(ligne.json(true, extrait));
             }
         }
     }
@@ -578,14 +636,20 @@ fn chercher_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
     let offset = (page - 1).saturating_mul(limite);
     let fin_page = offset.saturating_add(limite);
     let conn = tools::connect(catalogue)?;
-    let mut statement = conn.prepare(
+    let archives = if a_des_acces(&conn)? {
+        "(SELECT group_concat(substr(a.cle, instr(a.cle, '#archive:') + 9), ' ')\n\
+          FROM document_acces a WHERE a.cle_document = d.cle AND a.type = 'archive')"
+    } else {
+        "NULL"
+    };
+    let mut statement = conn.prepare(&format!(
         "SELECT d.cle, d.cote, d.titre, d.debut, d.fin, d.url, d.statut,\n\
-                v.vue, v.nature, v.fichier, v.url_image, v.source_id, v.texte\n\
+                v.vue, v.nature, v.fichier, v.url_image, v.source_id, v.texte, {archives}\n\
          FROM documents d\n\
          LEFT JOIN vues v ON v.cle = d.cle\n\
-             AND v.texte IS NOT NULL AND trim(v.texte) <> ''\n\
+             AND (trim(coalesce(v.texte, '')) <> '' OR v.fichier IS NOT NULL)\n\
          ORDER BY d.debut, d.cle, v.vue",
-    )?;
+    ))?;
     let mut rows = statement.query([])?;
     let mut resultats = Vec::new();
     let mut total = 0_i64;
@@ -812,8 +876,26 @@ fn details_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
     } else {
         (total_vues + limite - 1) / limite
     };
+    let acces = if a_des_acces(&conn)? {
+        conn.prepare(
+            "SELECT type, url, fichier, note FROM document_acces\n\
+             WHERE cle_document = ?1 ORDER BY cle",
+        )?
+        .query_map(params![cle], |row| {
+            Ok(json!({
+                "type": row.get::<_, String>(0)?,
+                "url": row.get::<_, Option<String>>(1)?,
+                "fichier": row.get::<_, Option<String>>(2)?,
+                "note": row.get::<_, Option<String>>(3)?,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
     Ok(json!({
         "document": document,
+        "acces": acces,
         "vues": vues,
         "total_vues": total_vues,
         "page": page,
@@ -897,6 +979,19 @@ fn journal_dans(catalogue: &Path, args: &Option<JsonObject>) -> Result<Value> {
 // ---------------------------------------------------------------------------
 // Écriture du catalogue
 // ---------------------------------------------------------------------------
+
+/// La table `document_acces` date du catalogue 0.1.0 ; une base plus ancienne
+/// reste lisible, et la première archive notée la crée.
+fn a_des_acces(conn: &Connection) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'document_acces'",
+            [],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
 
 fn verifier_schema(conn: &Connection) -> Result<()> {
     let tables: i64 = conn.query_row(
@@ -1010,9 +1105,28 @@ fn valider_agent(agent: &str) -> Result<()> {
     Ok(())
 }
 
-fn empreinte(chemin: &Path) -> Result<String> {
-    let mut fichier =
+/// Empreinte d'une image : le fichier, ou l'image `membre` d'un zip. `None`
+/// pour une archive d'un autre format, que l'application n'ouvre pas.
+fn empreinte(chemin: &Path, membre: Option<&str>) -> Result<Option<String>> {
+    let fichier =
         File::open(chemin).with_context(|| format!("ouverture de {}", chemin.display()))?;
+    let Some(membre) = membre else {
+        return empreinte_flux(fichier).map(Some);
+    };
+    let nom = chemin.to_string_lossy().to_lowercase();
+    if !(nom.ends_with(".zip") || nom.ends_with(".cbz")) {
+        return Ok(None);
+    }
+    let mut archive = zip::ZipArchive::new(fichier)
+        .with_context(|| format!("archive illisible : {}", chemin.display()))?;
+    let image = archive
+        .by_name(membre)
+        .with_context(|| format!("image absente de l'archive : {membre}"))?;
+    ensure!(image.is_file(), "{membre} est un dossier de l'archive");
+    empreinte_flux(image).map(Some)
+}
+
+fn empreinte_flux(mut fichier: impl Read) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut tampon = [0_u8; 64 * 1024];
     loop {
@@ -1031,16 +1145,15 @@ fn empreinte(chemin: &Path) -> Result<String> {
 
 /// Résout un fichier local sur n'importe quel disque. Les chemins relatifs
 /// partent du dossier de la base principale ; les URL sont refusées en amont.
-/// Retourne le chemin canonique, le chemin à stocker et son empreinte.
-fn resoudre_fichier(db: &Path, brut: &str) -> Result<(PathBuf, String, String)> {
-    let brut = verifier_syntaxe_fichier(brut)?;
+/// Retourne le chemin canonique et le chemin à stocker.
+fn resoudre_chemin(db: &Path, brut: &str) -> Result<(PathBuf, String)> {
     let dossier = crate::database_folder(db)
         .canonicalize()
         .context("dossier de la base principale introuvable")?;
-    let candidat = if Path::new(&brut).is_absolute() {
-        PathBuf::from(&brut)
+    let candidat = if Path::new(brut).is_absolute() {
+        PathBuf::from(brut)
     } else {
-        dossier.join(&brut)
+        dossier.join(brut)
     };
     let reel = candidat
         .canonicalize()
@@ -1052,9 +1165,37 @@ fn resoudre_fichier(db: &Path, brut: &str) -> Result<(PathBuf, String, String)> 
     let relatif = reel
         .strip_prefix(&dossier)
         .map(|chemin| chemin.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|_| reel.to_string_lossy().replace('\\', "/"));
-    let hash = empreinte(&reel)?;
-    Ok((reel, relatif, hash))
+        .unwrap_or_else(|_| chemin_lisible(&reel));
+    Ok((reel, relatif))
+}
+
+/// Chemin absolu sans le préfixe `\\?\` que Windows ajoute en le résolvant.
+fn chemin_lisible(chemin: &Path) -> String {
+    let texte = chemin.to_string_lossy().replace('\\', "/");
+    match texte.strip_prefix("//?/") {
+        Some(reste) => match reste.strip_prefix("UNC/") {
+            Some(partage) => format!("//{partage}"),
+            None => reste.to_string(),
+        },
+        None => texte,
+    }
+}
+
+/// Résout une image locale, seule ou dans une archive : chemin à stocker et
+/// empreinte (absente si l'archive n'est pas un zip).
+fn resoudre_fichier(db: &Path, brut: &str) -> Result<(String, Option<String>)> {
+    let brut = verifier_syntaxe_fichier(brut)?;
+    match separer_archive(&brut) {
+        Some((archive, membre)) => {
+            let (reel, stocke) = resoudre_chemin(db, archive)?;
+            let hash = empreinte(&reel, Some(membre))?;
+            Ok((format!("{stocke}{DANS_ARCHIVE}{membre}"), hash))
+        }
+        None => {
+            let (reel, stocke) = resoudre_chemin(db, &brut)?;
+            Ok((stocke, empreinte(&reel, None)?))
+        }
+    }
 }
 
 /// Exécute une upsert avec des noms de tables/colonnes constants dans le code.
@@ -1158,6 +1299,25 @@ fn upsert_document(tx: &Transaction, operation: &OperationDocument, existe: bool
     )
 }
 
+/// Note l'archive locale d'un document. Une archive du même nom est la même,
+/// déplacée : son chemin est mis à jour.
+fn noter_archive(tx: &Transaction, cle: &str, archive: &str) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS document_acces(\n\
+           cle TEXT PRIMARY KEY,\n\
+           cle_document TEXT NOT NULL REFERENCES documents(cle),\n\
+           type TEXT NOT NULL, url TEXT, fichier TEXT, note TEXT);",
+    )?;
+    let nom = archive.rsplit('/').next().unwrap_or(archive);
+    tx.execute(
+        "INSERT INTO document_acces (cle, cle_document, type, fichier)\n\
+         VALUES (?1, ?2, 'archive', ?3)\n\
+         ON CONFLICT (cle) DO UPDATE SET fichier = excluded.fichier",
+        params![format!("{cle}#archive:{nom}"), cle, archive],
+    )?;
+    Ok(())
+}
+
 fn upsert_vue(
     tx: &Transaction,
     operation: &OperationDocument,
@@ -1237,6 +1397,9 @@ fn executer_transaction(
     if nouveau_document || !operation.document.est_vide() {
         upsert_document(tx, operation, !nouveau_document)?;
     }
+    if let Some(archive) = &operation.archive {
+        noter_archive(tx, &operation.cle, archive)?;
+    }
     if let Some(numero) = operation.vue {
         let lecteur = operation
             .vue_champs
@@ -1298,15 +1461,18 @@ pub fn executer(db: &Path, agent: &str, operation: &OperationCatalogue) -> Resul
 /// empreinte sha256) avant toute ouverture en écriture.
 fn resoudre_fichier_operation(db: &Path, operation: &mut OperationDocument) -> Result<()> {
     if let Some(fichier) = operation.vue_champs.fichier.clone() {
-        let (_, relatif, hash) = resoudre_fichier(db, &fichier)?;
-        if let Some(attendue) = operation.vue_champs.sha256.as_deref() {
+        let (stocke, hash) = resoudre_fichier(db, &fichier)?;
+        if let (Some(attendue), Some(hash)) = (&operation.vue_champs.sha256, &hash) {
             ensure!(
                 attendue == hash,
                 "sha256 ne correspond pas au fichier local"
             );
         }
-        operation.vue_champs.fichier = Some(relatif);
-        operation.vue_champs.sha256 = Some(hash);
+        operation.vue_champs.fichier = Some(stocke);
+        operation.vue_champs.sha256 = hash.or(operation.vue_champs.sha256.take());
+    }
+    if let Some(archive) = operation.archive.take() {
+        operation.archive = Some(resoudre_chemin(db, &archive)?.1);
     }
     Ok(())
 }
@@ -1438,7 +1604,7 @@ pub fn definitions() -> Vec<Tool> {
     vec![
         Tool::new(
             "chercher_documents",
-            "Catalogue documents.db en lecture seule : recherche plain texte dans les titres et les textes déjà enregistrés (vues.texte), sans lancer d'OCR, sans accents ni majuscules. Retourne des extraits bornés et une pagination. Un indice OCR ou index est une piste, pas une preuve : relire l'acte avant de conclure.",
+            "Catalogue documents.db en lecture seule : recherche plain texte dans les titres, cotes, identifiants ark, noms d'archive et d'image et textes déjà enregistrés (vues.texte), sans lancer d'OCR, sans accents ni majuscules. Retourne des extraits bornés et une pagination. Un indice OCR ou index est une piste, pas une preuve : relire l'acte avant de conclure.",
             schema(
                 json!({
                     "texte": texte(tools::MAX_TEXT),
@@ -1464,7 +1630,7 @@ pub fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "enregistrer_document",
-            "ÉCRITURE dans documents.db séparé, avec droit d'agent, verrou, copie horaire et journal local. Sans vue : met à jour les métadonnées d'un document (champs absents inchangés). Avec vue : enregistre une page lue, son texte/nature, son image locale (chemin absolu ou relatif à la base, sur tout disque) ou sa liaison source_id ; les URL vont dans url/url_image et ne sont pas téléchargées. resultat=aucun_resultat consigne seulement la page et le lecteur, sans image, texte ou liaison. Pour créer un document, depot et titre sont requis. Ne déduit ni statut global ni niveau de preuve A/B/C.",
+            "ÉCRITURE dans documents.db séparé, avec droit d'agent, verrou, copie horaire et journal local. Sans vue : met à jour les métadonnées d'un document (champs absents inchangés). Avec vue : enregistre une page lue, son texte/nature, son image locale (chemin absolu ou relatif à la base, sur tout disque ; image dans une archive : « F:/registre.zip!/image.jpg », vérifiée si zip, seulement notée si 7z, rar ou tar) ou sa liaison source_id ; images sans numéro : vue = leur rang, le nom reste dans fichier. archive = archive locale du document entier, même sans page lue ; les URL vont dans url/url_image et ne sont pas téléchargées. resultat=aucun_resultat consigne seulement la page et le lecteur, sans image, texte ou liaison. Pour créer un document, depot et titre sont requis. Ne déduit ni statut global ni niveau de preuve A/B/C.",
             schema(
                 json!({
                     "cle": texte(MAX_CLE),
@@ -1473,7 +1639,7 @@ pub fn definitions() -> Vec<Tool> {
                     "cote": texte(500), "debut": texte(100), "fin": texte(100),
                     "url": texte(MAX_URL), "nb_vues": { "type": "integer", "minimum": 0 },
                     "statut": { "type": "string", "enum": ["a_lire", "partiel", "lu", "inaccessible"] },
-                    "note": texte(MAX_NOTE),
+                    "note": texte(MAX_NOTE), "archive": texte(MAX_CHEMIN),
                     "url_image": texte(MAX_URL), "fichier": texte(MAX_CHEMIN),
                     "sha256": texte(64), "texte": texte(MAX_TEXTE),
                     "nature": { "type": "string", "enum": ["transcription", "index", "resume", "ocr"] },
@@ -1490,7 +1656,7 @@ pub fn definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "document_details",
-            "Catalogue documents.db en lecture seule : fiche complète d'un document (toutes métadonnées et note) et ses vues paginées avec les textes intégraux déjà enregistrés, au-delà des extraits bornés de chercher_documents. Un indice OCR ou index reste une piste : relire l'acte avant de conclure.",
+            "Catalogue documents.db en lecture seule : fiche complète d'un document (toutes métadonnées et note), ses accès (archive locale) et ses vues paginées avec les textes intégraux déjà enregistrés, au-delà des extraits bornés de chercher_documents. Un indice OCR ou index reste une piste : relire l'acte avant de conclure.",
             schema(
                 json!({
                     "cle": texte(MAX_CLE),

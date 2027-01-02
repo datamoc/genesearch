@@ -270,14 +270,17 @@ de démarrage (port occupé…) ne bloque pas l’interface.
   affirmations, jobs Filae asynchrones). La liste exhaustive et le détail de
   chaque outil sont dans `../recherche-genealogique/references/mcp.md`.
   Test réel : `python scripts/test_mcp_filae.py` (script à la racine du dépôt).
-- **Catalogue des documents en ligne** : `chercher_documents` et `documents_a_lire`
+- **Catalogue des documents en ligne** : `chercher_documents`, `documents_a_lire`,
+  `documents_etat`, `document_details` et `documents_journal`
   lisent `travail/documents.db` en `READ_ONLY` (chemin par défaut
   `<dossier de arbre.db>/travail/documents.db`, surcharge `ARBRE_DOCUMENTS_DB`).
   La recherche plain texte porte sur les textes déjà enregistrés dans `vues.texte`
   et ne lance aucun OCR ; un indice OCR ou index reste une piste, et la relecture
   de l’acte reste nécessaire pour la preuve. `enregistrer_document` met à jour
   les métadonnées ou une page lue, y compris
-  `resultat=aucun_resultat`, sans déduire de niveau de preuve. Cette écriture
+  `resultat=aucun_resultat`, sans déduire de niveau de preuve ; `importer_documents` fait de même par lot. Une
+  image peut rester dans son archive (`F:/registre.zip!/image.jpg`) et `archive` note
+  l'archive du document entier : voir `../recherche-genealogique/references/documents.md`. Cette écriture
   utilise le droit d’agent de l’application, mais son verrou, sa copie horaire et
   son journal `journal_documents` restent dans `documents.db`, séparé de `arbre.db`.
 - **Jobs Filae asynchrones** (phase 3d, règle de Michel du 31/12/2026) : une
@@ -321,21 +324,24 @@ Le jeton se lit dans le fichier `arbre-gpui.mcp-token` à côté de `arbre.db`.
 
 ### Phases 2/2b : outils d’écriture avec droits permanents par agent
 
-Les outils d'**écriture** (30 au total) exigent un droit permanent par agent :
+Les outils d'**écriture** (32 au total) exigent un droit permanent par agent :
 `enregistrer_lecture` (source + lecture + cibles person/events),
 `ajouter_affirmation` (claim, certitude A/B/C — la certitude **A** « acte lu »
 est refusée sans `lecture_id` liée) et `journaliser_recherche` (entrée
 `research_log`) pour la base ; `detacher_branche`, `rattacher_branche`,
 `valider_affirmation` (unique ou par lot), `contrer_affirmation`,
-`rattacher_image`, `remplacer_lecture`, `ajouter_relation`, `creer_personne`,
+`rattacher_image`, `modifier_source`, `remplacer_lecture`, `ajouter_relation`, `creer_personne`,
 `modifier_personne`, `ajouter_evenement`, `modifier_evenement`,
 `supprimer_evenement`, `supprimer_personne`, `fusionner_personnes` et
 `annuler_ecriture` pour les éditions ; `creer_lieu`, `modifier_lieu`,
 `creer_recit`, `modifier_recit`, `relier_chronique`, `prouver_chronique`,
 `illustrer_chronique` et `supprimer_chronique` pour les lieux et récits ; `filae_job_start` et
 `filae_job_cancel` pour les jobs Filae et `sync_control` pour suspendre, reprendre
-ou arrêter une synchro Filae/Geneanet ; `enregistrer_document` pour le catalogue
-documents séparé.
+ou arrêter une synchro Filae/Geneanet ; `enregistrer_document` et
+`importer_documents` pour le catalogue documents séparé.
+
+Un nouvel outil d'écriture n'est pas couvert par un accord donné avant lui :
+l'application redemande l'accord au premier appel.
 
 Le flux d’une écriture est le suivant :
 
@@ -376,7 +382,7 @@ cargo clippy --all-targets -- -D warnings
 cargo run -- --check
 ```
 
-Les **282 tests unitaires** couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
+Les **tests unitaires** (`cargo test`) couvrent notamment la lecture SQLite en lecture seule, la configuration atomique, le MRU (plafonné à 10 avec épinglage), la résolution du chemin au démarrage, la synchronisation de `data/schema.sql`, la création et la validation de base, la rotation GFS des sauvegardes, l’enregistrement de `racine_person_id`, l’import/export GEDCOM (`CONC`/`CONT`, aller-retour complet avec `_ROOT`/`QUAY`, masquage des vivants et notes, refus des `@xref@` en double sans écriture, fusion avec sauvegarde préalable), l’export Atlas HTML autonome et son masquage, l’export SVG de l’éventail, les chiffres honnêtes et familles de métiers, ainsi que les modèles historiques de vues, preuves, carte, actes et parenté. Ils vérifient les modèles et algorithmes ; le rendu, les dialogues natifs, les modales, le glisser-déposer et les gestes GPUI doivent aussi être contrôlés visuellement.
 
 ## Confidentialité
 

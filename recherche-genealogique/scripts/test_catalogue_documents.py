@@ -168,6 +168,14 @@ class CatalogueDocumentsTest(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 catalogue.sha256_fichier(base, f"{racine / 'r.zip'}!/absente.jpg")
 
+    def test_chemins_reseau_refuses(self):
+        with catalogue.closing(catalogue.ouvrir(self.base)) as base:
+            for chemin in (r"\\serveur\p\a.zip", "//serveur/p/a.zip", r"\\?\UNC\serveur\p\a.zip"):
+                with self.assertRaisesRegex(ValueError, "réseau"):
+                    catalogue.sha256_fichier(base, chemin + "!/b.jpg")
+                with self.assertRaisesRegex(ValueError, "réseau"):
+                    catalogue.noter_archive(base, "doc2", chemin)
+
     def test_cli_accepte_base_et_json(self):
         sortie = io.StringIO()
         with redirect_stdout(sortie):

@@ -466,6 +466,26 @@ fn image_dans_un_zip_est_verifiee_empreintee_et_retrouvee_par_son_nom() {
 }
 
 #[test]
+fn chemins_reseau_sont_refuses_avant_tout_acces() {
+    for chemin in [
+        r"\\serveur\partage\a.zip",
+        "//serveur/partage/a.zip",
+        r"\\?\UNC\serveur\partage\a.zip",
+        r"\\.\C:\a.zip",
+        r"\/serveur/partage/a.zip",
+    ] {
+        for valeur in [
+            json!({"cle": "doc2", "archive": chemin}),
+            json!({"cle": "doc2", "vue": 1, "fichier": chemin}),
+            json!({"cle": "doc2", "vue": 1, "fichier": format!("{chemin}!/b.jpg")}),
+        ] {
+            let refus = preparer("enregistrer_document", &BaseJetable::args(valeur));
+            assert!(refus.is_err(), "{chemin}");
+        }
+    }
+}
+
+#[test]
 fn image_dans_une_archive_7z_est_notee_sans_empreinte() {
     let base = BaseJetable::nouvelle();
     std::fs::write(base.dossier.join("lot.7z"), b"7z").unwrap();

@@ -142,6 +142,11 @@ fn verifier_syntaxe_fichier(brut: &str) -> Result<String> {
         !normalize.contains("://"),
         "paramètre fichier : URL refusée, utiliser url_image"
     );
+    // Le simple accès à \\serveur\partage enverrait l'identité Windows à ce serveur.
+    ensure!(
+        !normalize.starts_with("//"),
+        "paramètre fichier : chemin réseau refusé, utiliser une lettre de lecteur"
+    );
     if chemin.as_bytes().get(1) == Some(&b':') {
         ensure!(
             matches!(chemin.as_bytes().get(2), Some(b'/') | Some(b'\\')),
@@ -264,8 +269,14 @@ impl OperationDocument {
             .vue
             .map(|numero| format!("vue {numero}"))
             .unwrap_or_else(|| "métadonnées du document".to_string());
+        let chemin = self
+            .archive
+            .as_ref()
+            .or(self.vue_champs.fichier.as_ref())
+            .map(|chemin| format!(", fichier {}", preparation::tronque(chemin, 200)))
+            .unwrap_or_default();
         format!(
-            "Catalogue documents : {} ({}), résultat {}",
+            "Catalogue documents : {} ({}), résultat {}{chemin}",
             self.cle,
             vue,
             self.resultat.nom()

@@ -135,9 +135,10 @@ Champs principaux :
 - `statut` : `a_lire`, `partiel`, `lu` ou `inaccessible`.
 - `nature` : `transcription`, `index`, `resume` ou `ocr`.
 - `fichier` : chemin d'un fichier local existant, absolu — y compris sur un
-  autre disque ou un partage réseau — ou relatif à la racine du catalogue. Le
+  autre disque — ou relatif à la racine du catalogue. Le
   script calcule alors son SHA-256, **sans le limiter à `travail/`**. Les
   chemins de lecteur relatifs (`C:image.jpg`) sont refusés : utiliser `C:/...`.
+  Les chemins réseau (`\\serveur\partage`) aussi : passer par une lettre de lecteur.
 - Image **dans une archive** : `fichier` = `F:/registre.zip!/image_0082.jpg`.
   Un zip est ouvert pour vérifier l'image et calculer son empreinte ; pour 7z,
   rar et tar, le nom est noté sans être vérifié. Inutile d'extraire.

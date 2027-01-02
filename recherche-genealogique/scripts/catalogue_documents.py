@@ -327,6 +327,9 @@ def chemin_local(base, nom):
             "fichier doit être un chemin local ; utilise url_image "
             f"pour une ressource en ligne : {nom}"
         )
+    # Le simple accès à \\serveur\partage enverrait l'identité Windows à ce serveur.
+    if texte.replace("\\", "/").startswith("//"):
+        raise ValueError(f"chemin réseau refusé, utilise une lettre de lecteur : {nom}")
     if re.match(r"^[A-Za-z]:($|[^/\\])", texte):
         raise ValueError(
             f"chemin de lecteur relatif refusé, utilise un chemin absolu : {nom}"

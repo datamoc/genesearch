@@ -238,7 +238,7 @@ impl ChampsVue {
 enum Resultat {
     NonSpecifie,
     Trouve,
-    AucunResultat,
+    Aucun,
 }
 
 impl Resultat {
@@ -246,7 +246,7 @@ impl Resultat {
         match self {
             Resultat::NonSpecifie => "non_specifie",
             Resultat::Trouve => "trouve",
-            Resultat::AucunResultat => "aucun_resultat",
+            Resultat::Aucun => "aucun_resultat",
         }
     }
 }
@@ -379,7 +379,7 @@ fn operation_depuis_args(args: &Option<JsonObject>) -> Result<OperationDocument>
     let resultat_brut = match resultat_brut.as_deref() {
         None => Resultat::NonSpecifie,
         Some("trouve") => Resultat::Trouve,
-        Some("aucun_resultat") => Resultat::AucunResultat,
+        Some("aucun_resultat") => Resultat::Aucun,
         Some(_) => bail!("résultat invalide"),
     };
     let contenu_vue = vue_champs.a_contenu();
@@ -400,7 +400,7 @@ fn operation_depuis_args(args: &Option<JsonObject>) -> Result<OperationDocument>
                 bail!("préciser resultat ou fournir au moins un champ de la vue")
             }
             Resultat::Trouve => Resultat::Trouve,
-            Resultat::AucunResultat => Resultat::AucunResultat,
+            Resultat::Aucun => Resultat::Aucun,
         }
     };
     if resultat == Resultat::Trouve {
@@ -412,7 +412,7 @@ fn operation_depuis_args(args: &Option<JsonObject>) -> Result<OperationDocument>
             );
         }
     }
-    if resultat == Resultat::AucunResultat {
+    if resultat == Resultat::Aucun {
         ensure!(
             vue_champs.texte.is_none()
                 && vue_champs.nature.is_none()
@@ -1094,7 +1094,7 @@ fn verifier_operations_avant_sauvegarde(
                     non_vide
                 }
             };
-            if operation.resultat == Resultat::AucunResultat {
+            if operation.resultat == Resultat::Aucun {
                 ensure!(
                     !texte_non_vide,
                     "une transcription existe déjà sur cette vue ; ne pas la remplacer \
@@ -1356,7 +1356,7 @@ fn upsert_vue(
         champs.push(("source_id", SqlValue::Integer(valeur)));
     }
     champs.push(("lecteur", SqlValue::Text(lecteur.to_string())));
-    if operation.resultat == Resultat::AucunResultat {
+    if operation.resultat == Resultat::Aucun {
         let texte_existant: Option<String> = tx
             .query_row(
                 "SELECT texte FROM vues WHERE cle = ?1 AND vue = ?2",

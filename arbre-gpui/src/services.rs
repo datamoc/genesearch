@@ -912,10 +912,18 @@ mod tests {
         let report = analyze_backup_rotation(&dir, now).expect("analyze");
         assert_eq!(report.kept.len(), 2);
         assert_eq!(report.to_delete.len(), 2);
-        assert!(report.kept.iter().any(|path| path
-            .ends_with("arbre_20261225_103000.db")));
-        assert!(report.kept.iter().any(|path| path
-            .ends_with("documents_20261225_103000.db")));
+        assert!(
+            report
+                .kept
+                .iter()
+                .any(|path| path.ends_with("arbre_20261225_103000.db"))
+        );
+        assert!(
+            report
+                .kept
+                .iter()
+                .any(|path| path.ends_with("documents_20261225_103000.db"))
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
